@@ -137,12 +137,22 @@ def _parse_csv(raw: str, default: tuple[str, ...]) -> tuple[str, ...]:
     return items or default
 
 
+def _safe_writable_dir(preferred: Path, fallback_name: str) -> Path:
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        return preferred
+    except OSError:
+        import tempfile
+
+        tmp_dir = Path(tempfile.gettempdir()) / fallback_name
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        return tmp_dir
+
+
 def load_settings() -> Settings:
     app_env = os.getenv("APP_ENV", "development").strip().lower()
-    uploads_dir = BASE_DIR / "static" / "uploads"
-    uploads_dir.mkdir(parents=True, exist_ok=True)
-    private_uploads_dir = BASE_DIR / "private_uploads"
-    private_uploads_dir.mkdir(parents=True, exist_ok=True)
+    uploads_dir = _safe_writable_dir(BASE_DIR / "static" / "uploads", "shanza_uploads")
+    private_uploads_dir = _safe_writable_dir(BASE_DIR / "private_uploads", "shanza_private_uploads")
 
     auth_secret = os.getenv("AUTH_SECRET", DEFAULT_DEV_AUTH_SECRET).strip()
     if app_env == "production" and (
@@ -164,10 +174,18 @@ def load_settings() -> Settings:
     cors_origins_list = list(_parse_csv(os.getenv("CORS_ORIGINS", ""), default_origins))
     trusted_hosts_list = list(_parse_csv(os.getenv("TRUSTED_HOSTS", ""), ()))
 
-    # Automatically recognize free PaaS hostnames (Render, Koyeb, Railway, Fly.io, Hugging Face Spaces)
+    # Automatically recognize free PaaS hostnames (Render, Koyeb, Railway, Fly.io, Hugging Face, Vercel)
     paas_hosts: list[str] = []
-    for env_key in ("RENDER_EXTERNAL_HOSTNAME", "KOYEB_PUBLIC_DOMAIN", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
-        val = os.getenv(env_key, "").strip()
+    for env_key in (
+        "RENDER_EXTERNAL_HOSTNAME",
+        "KOYEB_PUBLIC_DOMAIN",
+        "RAILWAY_PUBLIC_DOMAIN",
+        "SPACE_HOST",
+        "VERCEL_URL",
+        "VERCEL_PROJECT_PRODUCTION_URL",
+        "VERCEL_BRANCH_URL",
+    ):
+        val = os.getenv(env_key, "").strip().removeprefix("https://").removeprefix("http://").strip("/")
         if val:
             paas_hosts.append(val)
     fly_app = os.getenv("FLY_APP_NAME", "").strip()
