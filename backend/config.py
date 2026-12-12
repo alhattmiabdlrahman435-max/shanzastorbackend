@@ -164,9 +164,9 @@ def load_settings() -> Settings:
     cors_origins_list = list(_parse_csv(os.getenv("CORS_ORIGINS", ""), default_origins))
     trusted_hosts_list = list(_parse_csv(os.getenv("TRUSTED_HOSTS", ""), ()))
 
-    # Automatically recognize free PaaS hostnames (Render, Koyeb, Railway, Fly.io)
+    # Automatically recognize free PaaS hostnames (Render, Koyeb, Railway, Fly.io, Hugging Face Spaces)
     paas_hosts: list[str] = []
-    for env_key in ("RENDER_EXTERNAL_HOSTNAME", "KOYEB_PUBLIC_DOMAIN", "RAILWAY_PUBLIC_DOMAIN"):
+    for env_key in ("RENDER_EXTERNAL_HOSTNAME", "KOYEB_PUBLIC_DOMAIN", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
         val = os.getenv(env_key, "").strip()
         if val:
             paas_hosts.append(val)

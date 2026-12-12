@@ -1,3 +1,12 @@
+---
+title: SHANZA Store API
+emoji: 🛍️
+colorFrom: yellow
+colorTo: gray
+sdk: docker
+app_port: 8001
+---
+
 # SHANZA (TStore) — لوحة التحكم الإدارية (Python FastAPI + PostgreSQL)
 
 لوحة تحكم إدارية متكاملة لمتجر **SHANZA (TStore)** مبنية بـ **Python (FastAPI)** و **PostgreSQL** مع واجهة عربية أصيلة (`RTL` كافتراضي + دعم `EN / LTR`)، مصممة وفق وثيقة تحليل المتطلبات (**SRS**) ومخطط قاعدة البيانات (**ERD**).
