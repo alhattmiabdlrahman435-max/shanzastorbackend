@@ -1,0 +1,2274 @@
+/**
+ * SHANZA (TStore) Admin Dashboard - Alpine.js Application Controller
+ */
+function shanzaApp() {
+  const I18N = window.SHANZA_I18N;
+
+  return {
+    // Core UI & Auth State
+    lang: localStorage.getItem('shanza_lang') || 'ar',
+    darkMode: localStorage.getItem('shanza_dark') === 'true',
+    sidebarOpen: false,
+    activeTab: 'overview',
+    loadingAuth: true,
+    user: null,
+    loginForm: { email: '', password: '' },
+    showPassword: false,
+    loginLoading: false,
+    loginError: '',
+    dbModeBanner: null,
+
+    // Toast & Confirmation Dialog (Apple HIG)
+    toast: { visible: false, message: '', type: 'success' },
+    confirmModal: { open: false, title: '', message: '', confirmLabel: '', isDestructive: true, onConfirm: null },
+    _toastTimer: null,
+    _supportPollTimer: null,
+
+    // Charts
+    _revChart: null,
+    _statusChart: null,
+    _govChart: null,
+
+    // Interactive Delivery & Picker Maps (Leaflet + Esri World Street / Satellite / Topo — Zero API Key)
+    _orderMap: null,
+    _orderMapTile: null,
+    _orderMapMarker: null,
+    _orderMapAccuracy: null,
+    _orderMapLayer: 'street',
+    _orderMapCenter: [15.3694, 44.1910],
+    _orderMapZoom: 13,
+    _manualMap: null,
+    _manualMapTile: null,
+    _manualMapMarker: null,
+    _manualMapLayer: 'street',
+    manualMapSearch: '',
+    manualMapSearchResults: [],
+
+    // Data Stores
+    dashboardDays: 30,
+    dashboardData: { kpis: {}, charts: {}, top_products: [], low_stock_products: [], recent_orders: [], badges: {} },
+
+    orders: [],
+    ordersPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+    ordersFilter: { search: '', status: '', payment_status: '', payment_method: '', governorate: '', source: '' },
+    selectedOrderDetail: null,
+    showOrderDrawer: false,
+    showInvoiceModal: false,
+    showProductDetailViewModal: false,
+    activeProductDetail: null,
+    statusTransitionForm: { status: '', note: '' },
+    deliveryForm: { assigned_driver_name: '', assigned_driver_phone: '', tracking_number: '', admin_notes: '' },
+    showManualOrderModal: false,
+    manualOrderForm: {
+      customer_name: '', customer_phone: '', governorate: 'صنعاء', district: '', address_line1: '', address_line2: '',
+      latitude: null, longitude: null,
+      payment_method: 'cash', payment_reference: '', coupon_code: '', source: 'whatsapp', notes: '',
+      items: [{ product_id: '', product_name: '', price: 0, quantity: 1 }],
+    },
+
+    transfers: [],
+    transfersFilter: { payment_status: 'needs_action', payment_method: '' },
+    paymentAccounts: [],
+    showPaymentAccountModal: false,
+    paymentAccountForm: {},
+    verifyModal: { open: false, order: null, payment_status: 'paid', note: '' },
+
+    products: [],
+    productsPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+    productsFilter: { search: '', category_id: '', brand_id: '', stock_status: 'all', is_yemeni: '' },
+    showProductModal: false,
+    showImageUrlInput: false,
+    customImageUrl: '',
+    productForm: {},
+    productFormError: '',
+    savingProduct: false,
+    productAttrRows: [],
+    productVariations: [],
+    variationForm: { sku: '', price: 0, sale_price: null, stock: 0, image_url: '', attrText: '{"اللون":"أسود","المقاس":"M"}' },
+
+    movements: [],
+    movementsPagination: { page: 1, page_size: 25, total: 0, total_pages: 1 },
+    adjustForm: { product_id: '', variation_id: '', change_qty: 10, reason: 'restock', notes: '' },
+
+    categories: [],
+    categoryTree: [],
+    brands: [],
+    showCategoryModal: false,
+    showCategoryUrlInput: false,
+    categoryForm: {},
+    showBrandModal: false,
+    showBrandUrlInput: false,
+    brandForm: {},
+
+    shippingZones: [],
+    zonesSearch: '',
+    showZoneModal: false,
+    zoneForm: {},
+
+    banners: [],
+    showBannerModal: false,
+    showBannerUrlInput: false,
+    bannerForm: {},
+
+    coupons: [],
+    showCouponModal: false,
+    couponForm: {},
+    couponUsagesModal: { open: false, code: '', items: [] },
+
+    flashSales: [],
+    showFlashSaleModal: false,
+    flashSaleForm: {},
+    flashSaleItemModal: { open: false, sale_id: '', product_id: '', flash_price: 0, stock_limit: 20, sort_order: 1 },
+
+    customers: [],
+    customersPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+    customersFilter: { search: '', is_blocked: '' },
+    customerDetail: null,
+    showCustomerModal: false,
+    blockModal: { open: false, customer: null, is_blocked: true, blocked_reason: '' },
+
+    reviews: [],
+    reviewsPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+    reviewsFilter: { rating: '', is_hidden: '', has_reply: '', search: '' },
+    reviewReplyModal: { open: false, review: null, admin_reply: '' },
+
+    conversations: [],
+    convFilter: { status: '', priority: '', search: '', assigned_to_me: false },
+    activeConv: null,
+    activeMessages: [],
+    cannedReplies: [],
+    chatReplyText: '',
+
+    campaigns: [],
+    campaignForm: { title: '', body: '', type: 'promotion', target_audience: 'all', target_value: '' },
+
+    inAppMessages: [],
+    inAppSummary: { total: 0, active: 0, draft: 0, paused: 0, total_impressions: 0, total_clicks: 0, avg_ctr: 0 },
+    inAppFilter: { status: '', layout: '' },
+    inAppComposerOpen: false,
+    inAppPreviewMode: 'both',
+    inAppShowUrlInputs: { portrait: false, landscape: false },
+    inAppDeviceTestModal: { open: false, data: null },
+    inAppForm: {
+      id: null,
+      campaign_name: '',
+      description: '',
+      layout: 'card',
+      bg_color: '#FFFFFF',
+      text_color: '#1E1915',
+      title: '',
+      body: '',
+      portrait_image_url: '',
+      landscape_image_url: '',
+      same_landscape_image: true,
+      primary_button_text: 'تسوق الآن',
+      primary_button_text_color: '#654321',
+      primary_button_action: '',
+      secondary_button_text: 'إغلاق',
+      secondary_button_text_color: '#77716A',
+      secondary_button_action: '',
+      target_audience: 'all',
+      target_value: '',
+      trigger_event: 'on_app_open',
+      frequency_limit: 'once_per_device',
+      status: 'active',
+      starts_at: '',
+      ends_at: '',
+    },
+
+    settingsSubTab: 'store',
+    staffList: [],
+    showStaffModal: false,
+    staffCreateForm: { email: '', password: '', full_name: '', phone: '', role: 'order_operator' },
+    staffEditModal: { open: false, staff: null, role: '', is_blocked: false, blocked_reason: '' },
+    storeSettings: [],
+    auditLogs: [],
+    auditPagination: { page: 1, page_size: 30, total: 0, total_pages: 1 },
+    auditFilter: { entity_type: '', action: '' },
+    transfersPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+    customerResetCode: null,
+    allProductsPicker: [],
+    systemStatus: null,
+    showProfileModal: false,
+    profileForm: { full_name: '', phone: '', avatar_url: '' },
+    passwordForm: { current_password: '', new_password: '' },
+
+    // ==================== LIFECYCLE ====================
+    async init() {
+      this.applyThemeAndDir();
+      if (!this._unhandledBound) {
+        this._unhandledBound = true;
+        window.addEventListener('unhandledrejection', (event) => {
+          const msg = event?.reason?.message || (typeof event?.reason === 'string' ? event.reason : '');
+          if (msg) this.showToast(msg, 'error');
+        });
+        window.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape') {
+            this.showCustomerModal = false;
+            this.showProductModal = false;
+            this.showProductDetailViewModal = false;
+            this.showOrderDetailModal = false;
+            this.showInvoiceModal = false;
+            this.showManualOrderModal = false;
+            this.showStaffModal = false;
+            this.showProfileModal = false;
+            this.showFlashSaleModal = false;
+            this.showCouponModal = false;
+            this.showBannerModal = false;
+          }
+        });
+      }
+      await this.checkHealthAndSession();
+    },
+
+    escapeHtml(raw) {
+      return String(raw ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    },
+
+    storeSettingValue(key) {
+      const hit = (this.storeSettings || []).find((s) => s.key === key);
+      return hit ? hit.value : null;
+    },
+
+    orderBarcodeBars(orderNumber) {
+      const text = String(orderNumber || 'SHANZA').toUpperCase();
+      const bars = [];
+      let x = 8;
+      // Start guard
+      bars.push({ x, w: 2 }); x += 4;
+      bars.push({ x, w: 1 }); x += 3;
+      for (let i = 0; i < text.length && x < 164; i++) {
+        const code = text.charCodeAt(i);
+        const w1 = (code % 3) + 1;
+        const g1 = ((code >> 2) % 2) + 1;
+        const w2 = ((code >> 3) % 3) + 1;
+        const g2 = ((code >> 5) % 2) + 1;
+        bars.push({ x, w: w1 }); x += w1 + g1;
+        if (x < 164) {
+          bars.push({ x, w: w2 }); x += w2 + g2;
+        }
+      }
+      // End guard
+      bars.push({ x: Math.min(x, 166), w: 2 });
+      return bars;
+    },
+
+    async ensureAllProductsPicker() {
+      if (this.allProductsPicker.length > 0) return;
+      try {
+        const res = await this.api('/api/products?page=1&page_size=200');
+        this.allProductsPicker = res.data || [];
+      } catch (_) {
+        this.allProductsPicker = this.products || [];
+      }
+    },
+
+    applyThemeAndDir() {
+      document.documentElement.lang = this.lang;
+      document.documentElement.dir = this.lang === 'ar' ? 'rtl' : 'ltr';
+      document.documentElement.classList.toggle('dark', this.darkMode);
+    },
+
+    toggleLang() {
+      this.lang = this.lang === 'ar' ? 'en' : 'ar';
+      localStorage.setItem('shanza_lang', this.lang);
+      this.applyThemeAndDir();
+      if (this.activeTab === 'overview') {
+        this.$nextTick(() => this.renderCharts());
+      }
+    },
+
+    toggleDark() {
+      this.darkMode = !this.darkMode;
+      localStorage.setItem('shanza_dark', String(this.darkMode));
+      this.applyThemeAndDir();
+      if (this.activeTab === 'overview') {
+        this.$nextTick(() => this.renderCharts());
+      }
+    },
+
+    t(key) {
+      return (I18N.TEXT[this.lang] && I18N.TEXT[this.lang][key]) || key;
+    },
+
+    can(permission) {
+      return Boolean(this.user && Array.isArray(this.user.permissions) && this.user.permissions.includes(permission));
+    },
+
+    formatMoney(val) {
+      const num = Number(val || 0);
+      const formatted = num.toLocaleString(this.lang === 'ar' ? 'en-US' : 'en-US', {
+        maximumFractionDigits: num % 1 === 0 ? 0 : 2,
+      });
+      return `${formatted} ${this.t('currency')}`;
+    },
+
+    formatDate(val) {
+      if (!val) return '—';
+      try {
+        const d = new Date(val);
+        return d.toLocaleString(this.lang === 'ar' ? 'ar-YE-u-nu-latn' : 'en-US', {
+          year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+        });
+      } catch {
+        return String(val);
+      }
+    },
+
+    statusMeta(status) {
+      return I18N.STATUS_LABELS[status] || { ar: status, en: status, badge: 'ts-badge ts-badge-neutral' };
+    },
+
+    payStatusMeta(status) {
+      return I18N.PAYMENT_STATUS_LABELS[status] || { ar: status, en: status, badge: 'ts-badge ts-badge-neutral' };
+    },
+
+    orderTimelineSteps() {
+      return [
+        { key: 'pending', ar: 'قيد المراجعة', en: 'Pending', icon: 'clock' },
+        { key: 'confirmed', ar: 'تم التأكيد', en: 'Confirmed', icon: 'check-circle-2' },
+        { key: 'processing', ar: 'قيد التجهيز', en: 'Processing', icon: 'package' },
+        { key: 'shipped', ar: 'خرج للتوصيل', en: 'Shipped', icon: 'truck' },
+        { key: 'delivered', ar: 'تم التسليم', en: 'Delivered', icon: 'badge-check' },
+      ];
+    },
+
+    orderTimelineIndex(status) {
+      const idx = ['pending', 'confirmed', 'processing', 'shipped', 'delivered'].indexOf(status);
+      return idx === -1 ? 0 : idx;
+    },
+
+    async navigateFilteredOrders(status = '', paymentStatus = '') {
+      this.ordersFilter = { ...this.ordersFilter, status, payment_status: paymentStatus };
+      await this.setActiveTab('orders');
+    },
+
+    askConfirm({ title, message, confirmLabel, isDestructive = true, onConfirm }) {
+      this.confirmModal = {
+        open: true,
+        title: title || this.t('confirmDeleteTitle'),
+        message: message || '',
+        confirmLabel: confirmLabel || this.t('confirmDeleteBtn'),
+        isDestructive,
+        onConfirm,
+      };
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async runConfirmModal() {
+      const cb = this.confirmModal.onConfirm;
+      this.confirmModal.open = false;
+      this.confirmModal.onConfirm = null;
+      if (typeof cb === 'function') {
+        try {
+          await cb();
+        } catch (e) {
+          this.showToast(e.message, 'error');
+        }
+      }
+    },
+
+    payMethodLabel(code) {
+      const m = I18N.PAYMENT_METHOD_LABELS[code];
+      return m ? m[this.lang] : (code || '—');
+    },
+
+    roleLabel(role) {
+      const r = I18N.ROLE_LABELS[role];
+      return r ? r[this.lang] : role;
+    },
+
+    reasonLabel(reason) {
+      const r = I18N.INVENTORY_REASONS[reason];
+      return r ? r[this.lang] : reason;
+    },
+
+    governorates() {
+      return I18N.YEMEN_GOVERNORATES;
+    },
+
+    showToast(message, type = 'success') {
+      this.toast = { visible: true, message, type };
+      clearTimeout(this._toastTimer);
+      this._toastTimer = setTimeout(() => { this.toast.visible = false; }, 3800);
+    },
+
+    async api(url, options = {}) {
+      const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+      const defaultHeaders = isFormData ? {} : { 'Content-Type': 'application/json' };
+      const res = await fetch(url, {
+        ...options,
+        headers: { ...defaultHeaders, ...(options.headers || {}) },
+      });
+      if (res.status === 401 && !url.includes('/api/auth/login')) {
+        this.user = null;
+        throw new Error(this.lang === 'ar' ? 'انتهت الجلسة، يرجى تسجيل الدخول' : 'Session expired');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        let errMsg = `HTTP ${res.status}`;
+        if (typeof data.detail === 'string') {
+          errMsg = data.detail;
+        } else if (Array.isArray(data.detail)) {
+          errMsg = data.detail.map((d) => (typeof d === 'string' ? d : (d?.msg || JSON.stringify(d)))).join(' | ');
+        } else if (data.detail && typeof data.detail === 'object') {
+          errMsg = data.detail.message || JSON.stringify(data.detail);
+        } else if (data.message) {
+          errMsg = String(data.message);
+        }
+        throw new Error(errMsg);
+      }
+      return data;
+    },
+
+    async checkHealthAndSession() {
+      this.loadingAuth = true;
+      try {
+        const health = await fetch('/api/health').then((r) => r.json()).catch(() => ({}));
+        this.dbModeBanner = health.db_mode || null;
+        const me = await fetch('/api/auth/me');
+        if (me.ok) {
+          const payload = await me.json();
+          this.user = payload.user;
+          this.profileForm = {
+            full_name: this.user.full_name || '',
+            phone: this.user.phone || '',
+            avatar_url: this.user.avatar_url || '',
+          };
+          await this.loadInitialWorkspace();
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        this.loadingAuth = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    async handleLogin() {
+      this.loginError = '';
+      this.loginLoading = true;
+      try {
+        const res = await this.api('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify(this.loginForm),
+        });
+        this.user = res.user;
+        this.profileForm = {
+          full_name: this.user.full_name || '',
+          phone: this.user.phone || '',
+          avatar_url: this.user.avatar_url || '',
+        };
+        this.showToast(this.lang === 'ar' ? `مرحباً ${this.user.full_name}` : `Welcome ${this.user.full_name}`);
+        await this.loadInitialWorkspace();
+      } catch (e) {
+        this.loginError = e.message;
+      } finally {
+        this.loginLoading = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    async handleLogout() {
+      clearInterval(this._supportPollTimer);
+      await fetch('/api/auth/logout', { method: 'POST' });
+      this.user = null;
+      this.loginForm.password = '';
+    },
+
+    async loadInitialWorkspace() {
+      await Promise.allSettled([
+        this.loadDashboard(),
+        this.loadCategoriesAndBrands(),
+        this.api('/api/settings').then((r) => { this.storeSettings = r.data || []; }).catch(() => {}),
+      ]);
+      this.setActiveTab('overview');
+    },
+
+    async setActiveTab(tab) {
+      this.activeTab = tab;
+      this.sidebarOpen = false;
+      clearInterval(this._supportPollTimer);
+
+      try {
+        if (tab === 'overview') await this.loadDashboard();
+        else if (tab === 'orders') await this.loadOrders();
+        else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts()]);
+        else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands()]);
+        else if (tab === 'inventory') await Promise.all([this.loadMovements(), this.loadProducts()]);
+        else if (tab === 'categories') await this.loadCategoriesAndBrands();
+        else if (tab === 'shipping') await this.loadShippingZones();
+        else if (tab === 'banners') await this.loadBanners();
+        else if (tab === 'coupons') await this.loadCoupons();
+        else if (tab === 'flash_sales') await Promise.all([this.loadFlashSales(), this.loadProducts()]);
+        else if (tab === 'customers') await this.loadCustomers();
+        else if (tab === 'reviews') await this.loadReviews();
+        else if (tab === 'support') {
+          await Promise.all([this.loadConversations(), this.loadCannedReplies()]);
+          this._supportPollTimer = setInterval(() => {
+            if (this.activeTab === 'support' && this.user) {
+              this.loadConversations(true);
+              if (this.activeConv) this.openConversation(this.activeConv.id, true);
+            }
+          }, 8000);
+        }
+        else if (tab === 'notifications') await this.loadCampaigns();
+        else if (tab === 'in_app_messages') await this.loadInAppMessages();
+        else if (tab === 'settings') await this.loadSettingsTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    // ==================== 1. DASHBOARD ====================
+    async loadDashboard() {
+      const res = await this.api(`/api/dashboard/metrics?days=${this.dashboardDays}`);
+      this.dashboardData = res;
+      this.$nextTick(() => this.renderCharts());
+    },
+
+    renderCharts() {
+      const textColor = this.darkMode ? '#AFA79D' : '#77716A';
+      const gridColor = this.darkMode ? '#3B332A' : '#EAE5DC';
+      const primaryColor = this.darkMode ? '#C39A45' : '#654321';
+      const successColor = this.darkMode ? '#34A873' : '#27865B';
+      const secondaryColor = this.darkMode ? '#D4735B' : '#A64B35';
+      const infoColor = this.darkMode ? '#5A94C4' : '#3B729F';
+      const errorColor = this.darkMode ? '#E55C5C' : '#D64545';
+      const accentColor = this.darkMode ? '#D8B263' : '#C39A45';
+      const fontStack = 'GoogleSans, GretaArabic, Cairo, sans-serif';
+      const daily = this.dashboardData.charts?.daily_sales || [];
+
+      const revEl = document.getElementById('chartRevenue');
+      if (revEl) {
+        if (this._revChart) this._revChart.destroy();
+        this._revChart = new ApexCharts(revEl, {
+          series: [
+            { name: this.lang === 'ar' ? 'المبيعات' : 'Revenue', data: daily.map((d) => Number(d.revenue || 0)) },
+            { name: this.lang === 'ar' ? 'الطلبات' : 'Orders', data: daily.map((d) => Number(d.orders_count || 0)) },
+          ],
+          chart: { type: 'area', height: 290, toolbar: { show: false }, background: 'transparent', fontFamily: fontStack },
+          colors: [primaryColor, successColor],
+          stroke: { curve: 'smooth', width: 2.5 },
+          fill: { type: 'gradient', gradient: { opacityFrom: 0.34, opacityTo: 0.04 } },
+          xaxis: { categories: daily.map((d) => d.day), labels: { style: { colors: textColor, fontSize: '11px' } } },
+          yaxis: [
+            { labels: { style: { colors: textColor, fontSize: '11px' } } },
+            { opposite: true, labels: { style: { colors: textColor, fontSize: '11px' } } },
+          ],
+          grid: { borderColor: gridColor, strokeDashArray: 4 },
+          dataLabels: { enabled: false },
+          legend: { labels: { colors: textColor } },
+          theme: { mode: this.darkMode ? 'dark' : 'light' },
+        });
+        this._revChart.render();
+      }
+
+      const statusEl = document.getElementById('chartStatuses');
+      const byStatus = this.dashboardData.charts?.orders_by_status || [];
+      if (statusEl) {
+        if (this._statusChart) this._statusChart.destroy();
+        this._statusChart = new ApexCharts(statusEl, {
+          series: byStatus.length ? byStatus.map((s) => s.count) : [1],
+          labels: byStatus.length ? byStatus.map((s) => this.statusMeta(s.status)[this.lang]) : [this.lang === 'ar' ? 'لا توجد طلبات' : 'No orders'],
+          chart: { type: 'donut', height: 265, background: 'transparent', fontFamily: fontStack },
+          colors: [accentColor, infoColor, primaryColor, secondaryColor, successColor, errorColor, textColor],
+          legend: { position: 'bottom', labels: { colors: textColor } },
+          stroke: { colors: [this.darkMode ? '#241F1A' : '#FFFFFF'], width: 2 },
+          plotOptions: { pie: { donut: { size: '68%' } } },
+          theme: { mode: this.darkMode ? 'dark' : 'light' },
+        });
+        this._statusChart.render();
+      }
+
+      const govEl = document.getElementById('chartGovernorates');
+      const byGov = this.dashboardData.charts?.orders_by_governorate || [];
+      if (govEl) {
+        if (this._govChart) this._govChart.destroy();
+        this._govChart = new ApexCharts(govEl, {
+          series: [{ name: this.lang === 'ar' ? 'الطلبات' : 'Orders', data: byGov.map((g) => g.orders_count) }],
+          chart: { type: 'bar', height: 245, toolbar: { show: false }, background: 'transparent', fontFamily: fontStack },
+          colors: [secondaryColor],
+          plotOptions: { bar: { borderRadius: 8, horizontal: true } },
+          xaxis: { categories: byGov.map((g) => g.governorate), labels: { style: { colors: textColor } } },
+          yaxis: { labels: { style: { colors: textColor } } },
+          grid: { borderColor: gridColor, strokeDashArray: 4 },
+          theme: { mode: this.darkMode ? 'dark' : 'light' },
+        });
+        this._govChart.render();
+      }
+    },
+
+    // ==================== 2. ORDERS ====================
+    async loadOrders(page = this.ordersPagination.page) {
+      const qs = new URLSearchParams({ page, page_size: this.ordersPagination.page_size });
+      Object.entries(this.ordersFilter).forEach(([k, v]) => { if (v) qs.set(k, v); });
+      const res = await this.api(`/api/orders?${qs.toString()}`);
+      this.orders = res.data;
+      this.ordersPagination = res.pagination;
+    },
+
+    async openOrderDrawer(orderId) {
+      const res = await this.api(`/api/orders/${orderId}`);
+      this.selectedOrderDetail = res;
+      this.statusTransitionForm = {
+        status: (res.allowed_next_statuses && res.allowed_next_statuses[0]) || '',
+        note: '',
+      };
+      this.deliveryForm = {
+        assigned_driver_name: res.data.assigned_driver_name || '',
+        assigned_driver_phone: res.data.assigned_driver_phone || '',
+        tracking_number: res.data.tracking_number || '',
+        admin_notes: res.data.admin_notes || '',
+      };
+      this.showOrderDrawer = true;
+      this.$nextTick(() => {
+        lucide.createIcons();
+        setTimeout(() => this.initOrderDeliveryMap(), 100);
+      });
+    },
+
+    yemenGovernorateCenter(gov) {
+      const centers = {
+        'صنعاء': [15.3694, 44.1910],
+        'أمانة العاصمة': [15.3694, 44.1910],
+        'عدن': [12.7855, 45.0187],
+        'الحديدة': [14.7978, 42.9545],
+        'تعز': [13.5789, 44.0178],
+        'إب': [13.9759, 44.1709],
+        'حضرموت': [14.5425, 49.1242],
+        'ذمار': [14.5426, 44.4051],
+        'مأرب': [15.4622, 45.3258],
+        'عمران': [15.6594, 43.9439],
+        'حجة': [15.6917, 43.6028],
+        'المحويت': [15.4701, 43.5448],
+        'صعدة': [16.9402, 43.7639],
+        'البيضاء': [13.9852, 45.5727],
+        'لحج': [13.0578, 44.8831],
+        'أبين': [13.1287, 45.3806],
+        'الضالع': [13.6957, 44.7314],
+        'شبوة': [14.5378, 46.8316],
+        'المهرة': [16.2079, 52.1760],
+        'ريمة': [14.6881, 43.7131],
+        'الجوف': [16.2000, 44.8000],
+        'سقطرى': [12.6486, 54.0189],
+      };
+      return centers[(gov || '').trim()] || [15.3694, 44.1910];
+    },
+
+    hasOrderCoords(orderData) {
+      const addr = orderData?.shipping_address;
+      if (!addr) return false;
+      const lat = Number(addr.latitude);
+      const lng = Number(addr.longitude);
+      return Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
+    },
+
+    _buildTileLayer(layerKey) {
+      if (typeof L === 'undefined') return null;
+      if (layerKey === 'satellite') {
+        const imagery = L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 18, maxZoom: 19, attribution: '© Esri World Imagery' }
+        );
+        const labels = L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 18, maxZoom: 19 }
+        );
+        return L.layerGroup([imagery, labels]);
+      }
+      if (layerKey === 'topo') {
+        return L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 18, maxZoom: 19, attribution: '© Esri World Topo' }
+        );
+      }
+      return L.tileLayer(
+        'https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        { maxNativeZoom: 18, maxZoom: 19, attribution: '© Esri World Street Map' }
+      );
+    },
+
+    _createShanzaPinIcon() {
+      return L.divIcon({
+        className: 'shanza-map-pin',
+        iconSize: [38, 46],
+        iconAnchor: [19, 44],
+        popupAnchor: [0, -40],
+        html: `<svg width="38" height="46" viewBox="0 0 38 46" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M19 1C9.06 1 1 9.06 1 19C1 32.5 19 45 19 45C19 45 37 32.5 37 19C37 9.06 28.94 1 19 1Z" fill="#654321" stroke="#FFFFFF" stroke-width="2.5"/>
+          <circle cx="19" cy="18.5" r="7" fill="#C39A45" stroke="#FFFFFF" stroke-width="2"/>
+        </svg>`,
+      });
+    },
+
+    async initOrderDeliveryMap() {
+      const container = document.getElementById('orderDeliveryMap');
+      if (!container || typeof L === 'undefined') return;
+      const orderData = this.selectedOrderDetail?.data;
+      const addr = orderData?.shipping_address || {};
+
+      if (this._orderMap) {
+        this._orderMap.remove();
+        this._orderMap = null;
+        this._orderMapMarker = null;
+        this._orderMapAccuracy = null;
+      }
+
+      const exact = this.hasOrderCoords(orderData);
+      let coords = exact
+        ? [Number(addr.latitude), Number(addr.longitude)]
+        : this.yemenGovernorateCenter(addr.city);
+      let zoom = exact ? 17 : 13;
+
+      this._orderMapCenter = coords;
+      this._orderMapZoom = zoom;
+
+      const map = L.map(container, { zoomControl: true, attributionControl: false }).setView(coords, zoom);
+      const tile = this._buildTileLayer(this._orderMapLayer);
+      if (tile) tile.addTo(map);
+
+      const pin = L.marker(coords, { icon: this._createShanzaPinIcon() }).addTo(map);
+      const safeName = this.escapeHtml(addr.full_name || orderData?.customer_name || 'العميل');
+      const safeCity = this.escapeHtml(addr.city || '');
+      const safeState = this.escapeHtml(addr.state || '');
+      const safeLine1 = this.escapeHtml(addr.address_line1 || '');
+      const safeLine2 = this.escapeHtml(addr.address_line2 || '');
+      const popupLines = [
+        `<strong>${safeName}</strong>`,
+        `${safeCity}${safeState ? ' - ' + safeState : ''}`,
+        safeLine1,
+        safeLine2 ? `المعلم: ${safeLine2}` : '',
+      ].filter(Boolean).join('<br>');
+      pin.bindPopup(`<div dir="rtl" style="font-size:11px;line-height:1.5">${popupLines}</div>`).openPopup();
+
+      if (exact) {
+        this._orderMapAccuracy = L.circle(coords, {
+          radius: 35,
+          color: '#654321',
+          fillColor: '#C39A45',
+          fillOpacity: 0.16,
+          weight: 1.5,
+        }).addTo(map);
+      } else if (addr.city) {
+        try {
+          const query = [addr.state, addr.city, 'اليمن'].filter(Boolean).join(' ');
+          const resp = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&countryCode=YEM&langCode=AR&maxLocations=1&SingleLine=${encodeURIComponent(query)}`);
+          const data = await resp.json();
+          const hit = data?.candidates?.[0];
+          if (hit?.location && this._orderMap === map) {
+            const gLat = Number(hit.location.y);
+            const gLon = Number(hit.location.x);
+            if (Number.isFinite(gLat) && Number.isFinite(gLon)) {
+              coords = [gLat, gLon];
+              zoom = addr.state ? 14 : 13;
+              this._orderMapCenter = coords;
+              this._orderMapZoom = zoom;
+              map.setView(coords, zoom);
+              pin.setLatLng(coords);
+            }
+          }
+        } catch (_) {}
+      }
+
+      this._orderMap = map;
+      this._orderMapTile = tile;
+      this._orderMapMarker = pin;
+      setTimeout(() => map.invalidateSize(), 120);
+    },
+
+    setOrderMapLayer(layerKey) {
+      this._orderMapLayer = layerKey;
+      if (!this._orderMap || typeof L === 'undefined') return;
+      if (this._orderMapTile) this._orderMap.removeLayer(this._orderMapTile);
+      this._orderMapTile = this._buildTileLayer(layerKey);
+      if (this._orderMapTile) this._orderMapTile.addTo(this._orderMap);
+    },
+
+    recenterOrderMap() {
+      if (this._orderMap && this._orderMapCenter) {
+        this._orderMap.flyTo(this._orderMapCenter, this._orderMapZoom, { duration: 0.5 });
+        if (this._orderMapMarker) this._orderMapMarker.openPopup();
+      }
+    },
+
+    async copyOrderCoords() {
+      const addr = this.selectedOrderDetail?.data?.shipping_address;
+      if (!addr || addr.latitude == null || addr.longitude == null) return;
+      const text = `${Number(addr.latitude).toFixed(6)}, ${Number(addr.longitude).toFixed(6)}`;
+      try {
+        await navigator.clipboard.writeText(text);
+        this.showToast(`تم نسخ الإحداثيات: ${text}`);
+      } catch (_) {
+        this.showToast(text);
+      }
+    },
+
+    openOrderExternalMap(provider = 'google') {
+      const addr = this.selectedOrderDetail?.data?.shipping_address;
+      if (!addr || addr.latitude == null || addr.longitude == null) return;
+      const lat = Number(addr.latitude).toFixed(6);
+      const lng = Number(addr.longitude).toFixed(6);
+      const url = provider === 'osm'
+        ? `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=18/${lat}/${lng}`
+        : `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+
+    async openProductDetailView(item) {
+      if (!item) return;
+      this.activeProductDetail = { ...item };
+      this.showProductDetailViewModal = true;
+      if (item.product_id) {
+        try {
+          const res = await this.api(`/api/products/${item.product_id}`);
+          if (res?.data) {
+            this.activeProductDetail = {
+              ...res.data,
+              ...item,
+              current_product_stock: res.data.stock ?? item.current_product_stock,
+            };
+          }
+        } catch (_) {}
+      }
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async submitOrderStatusTransition(nextStatus) {
+      if (!this.selectedOrderDetail) return;
+      const orderId = this.selectedOrderDetail.data.id;
+      await this.api(`/api/orders/${orderId}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: nextStatus, note: this.statusTransitionForm.note || null }),
+      });
+      this.showToast(this.lang === 'ar' ? 'تم تحديث حالة الطلب وإشعار العميل' : 'Order status updated');
+      await Promise.all([this.openOrderDrawer(orderId), this.loadOrders(), this.loadDashboard()]);
+    },
+
+    async saveOrderDelivery() {
+      if (!this.selectedOrderDetail) return;
+      const orderId = this.selectedOrderDetail.data.id;
+      await this.api(`/api/orders/${orderId}/delivery`, {
+        method: 'PUT',
+        body: JSON.stringify(this.deliveryForm),
+      });
+      this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات التوصيل والمندوب' : 'Delivery details saved');
+      await this.openOrderDrawer(orderId);
+    },
+
+    openManualOrderModal() {
+      this.manualMapSearch = '';
+      this.manualMapSearchResults = [];
+      this.showManualOrderModal = true;
+      this.$nextTick(() => {
+        lucide.createIcons();
+        setTimeout(() => this.initManualOrderMap(), 120);
+      });
+    },
+
+    initManualOrderMap() {
+      const container = document.getElementById('manualOrderMap');
+      if (!container || typeof L === 'undefined') return;
+      if (this._manualMap) {
+        this._manualMap.remove();
+        this._manualMap = null;
+        this._manualMapMarker = null;
+      }
+      const hasCoords = this.manualOrderForm.latitude != null && this.manualOrderForm.longitude != null;
+      const center = hasCoords
+        ? [Number(this.manualOrderForm.latitude), Number(this.manualOrderForm.longitude)]
+        : this.yemenGovernorateCenter(this.manualOrderForm.governorate);
+      const map = L.map(container, { zoomControl: true, attributionControl: false }).setView(center, hasCoords ? 16 : 13);
+      const tile = this._buildTileLayer(this._manualMapLayer);
+      if (tile) tile.addTo(map);
+      const marker = L.marker(center, { draggable: true, icon: this._createShanzaPinIcon() }).addTo(map);
+
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng();
+        this.setManualOrderLocation(pos.lat, pos.lng, true);
+      });
+      map.on('click', (e) => {
+        this.setManualOrderLocation(e.latlng.lat, e.latlng.lng, true);
+      });
+
+      this._manualMap = map;
+      this._manualMapTile = tile;
+      this._manualMapMarker = marker;
+      setTimeout(() => map.invalidateSize(), 120);
+    },
+
+    setManualMapLayer(layerKey) {
+      this._manualMapLayer = layerKey;
+      if (!this._manualMap || typeof L === 'undefined') return;
+      if (this._manualMapTile) this._manualMap.removeLayer(this._manualMapTile);
+      this._manualMapTile = this._buildTileLayer(layerKey);
+      if (this._manualMapTile) this._manualMapTile.addTo(this._manualMap);
+    },
+
+    onManualOrderGovernorateChange() {
+      if (this._manualMap && this.manualOrderForm.latitude == null) {
+        const center = this.yemenGovernorateCenter(this.manualOrderForm.governorate);
+        this._manualMap.flyTo(center, 13, { duration: 0.4 });
+        if (this._manualMapMarker) this._manualMapMarker.setLatLng(center);
+      }
+    },
+
+    async setManualOrderLocation(lat, lng, shouldReverseGeocode = false) {
+      this.manualOrderForm.latitude = Number(lat.toFixed(6));
+      this.manualOrderForm.longitude = Number(lng.toFixed(6));
+      if (this._manualMapMarker) this._manualMapMarker.setLatLng([lat, lng]);
+      if (this._manualMap) this._manualMap.panTo([lat, lng]);
+      if (!shouldReverseGeocode) return;
+      try {
+        const resp = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?f=json&location=${lng},${lat}&langCode=AR`);
+        const data = await resp.json();
+        const a = data?.address || {};
+        const street = [a.Address || a.StreetName, a.Neighborhood].filter(Boolean).join(' - ');
+        const district = a.District || a.Subregion || '';
+        const landmark = a.PlaceName && a.PlaceName !== a.District && a.PlaceName !== a.City ? a.PlaceName : '';
+        if (!this.manualOrderForm.address_line1 && street) this.manualOrderForm.address_line1 = street;
+        if (!this.manualOrderForm.district && district) this.manualOrderForm.district = district;
+        if (!this.manualOrderForm.address_line2 && landmark) this.manualOrderForm.address_line2 = landmark;
+      } catch (_) {}
+    },
+
+    async searchManualOrderMap() {
+      const q = (this.manualMapSearch || '').trim();
+      if (!q) return;
+      try {
+        const fullQ = `${q} ${this.manualOrderForm.governorate || ''}`.trim();
+        const resp = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&countryCode=YEM&langCode=AR&maxLocations=5&SingleLine=${encodeURIComponent(fullQ)}`);
+        const data = await resp.json();
+        const hits = (data?.candidates || []).map((c) => ({
+          display_name: c.address,
+          lat: c.location?.y,
+          lon: c.location?.x,
+        })).filter((h) => h.lat != null && h.lon != null);
+        this.manualMapSearchResults = hits;
+        if (!this.manualMapSearchResults.length) {
+          this.showToast('لم يتم العثور على نتائج مطابقة، جرّب اسماً أقصر أو حرّك الدبوس يدوياً', 'warning');
+        }
+      } catch (_) {
+        this.showToast('تعذر البحث عبر الخريطة', 'error');
+      }
+    },
+
+    pickManualSearchResult(res) {
+      const lat = Number(res.lat);
+      const lng = Number(res.lon);
+      this.manualMapSearchResults = [];
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        if (this._manualMap) this._manualMap.setView([lat, lng], 17);
+        this.setManualOrderLocation(lat, lng, true);
+      }
+    },
+
+    locateManualOrderGPS() {
+      if (!navigator.geolocation) {
+        this.showToast('المتصفح لا يدعم تحديد الموقع GPS', 'warning');
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          if (this._manualMap) this._manualMap.setView([lat, lng], 17);
+          this.setManualOrderLocation(lat, lng, true);
+          this.showToast(`تم تحديد موقعك بدقة ±${Math.round(pos.coords.accuracy)} م`);
+        },
+        () => this.showToast('تعذر الحصول على إذن الموقع من المتصفح', 'warning'),
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    },
+
+    addManualOrderItem() {
+      this.manualOrderForm.items.push({ product_id: '', product_name: '', price: 0, quantity: 1 });
+    },
+
+    onManualProductPicked(idx) {
+      const item = this.manualOrderForm.items[idx];
+      const prod = this.products.find((p) => p.id === item.product_id);
+      if (prod) {
+        item.product_name = prod.name_ar || prod.name;
+        item.price = Number(prod.sale_price ?? prod.price ?? 0);
+      }
+    },
+
+    async submitManualOrder() {
+      await this.api('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify(this.manualOrderForm),
+      });
+      this.showManualOrderModal = false;
+      this.manualOrderForm = {
+        customer_name: '', customer_phone: '', governorate: 'صنعاء', district: '', address_line1: '', address_line2: '',
+        latitude: null, longitude: null,
+        payment_method: 'cash', payment_reference: '', coupon_code: '', source: 'whatsapp', notes: '',
+        items: [{ product_id: '', product_name: '', price: 0, quantity: 1 }],
+      };
+      this.showToast(this.lang === 'ar' ? 'تم إنشاء الطلب وتخصيص المخزون بنجاح' : 'Order created');
+      await Promise.all([this.loadOrders(), this.loadDashboard()]);
+    },
+
+    async printInvoice(orderOrId = null, autoPrint = false) {
+      try {
+        if (orderOrId) {
+          const id = typeof orderOrId === 'object' ? orderOrId.id : orderOrId;
+          if (!this.selectedOrderDetail || this.selectedOrderDetail.data?.id !== id) {
+            const res = await this.api(`/api/orders/${id}`);
+            this.selectedOrderDetail = res;
+          }
+        }
+        if (!this.selectedOrderDetail) return;
+        this.showInvoiceModal = true;
+        this.$nextTick(() => {
+          lucide.createIcons();
+          if (autoPrint) {
+            setTimeout(() => this.triggerPrint(), 300);
+          }
+        });
+      } catch (e) {
+        this.showToast(e.message || 'تعذر تحميل بيانات الفاتورة', 'error');
+      }
+    },
+
+    triggerPrint() {
+      const receiptEl = document.getElementById('printableInvoiceArea');
+      if (!receiptEl) {
+        window.print();
+        return;
+      }
+
+      // Calculate exact receipt height in millimeters: (px * 25.4 / 96) + 4mm safety buffer
+      const heightMm = Math.ceil(receiptEl.offsetHeight * 0.2646) + 4;
+
+      // Dynamically inject exact @page size so Chrome/Safari print preview
+      // adapts the paper canvas directly to 80mm x {heightMm}mm without A4 fallback!
+      let styleEl = document.getElementById('thermalPagePrintStyle');
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'thermalPagePrintStyle';
+        document.head.appendChild(styleEl);
+      }
+      styleEl.innerHTML = `
+        @page {
+          size: 80mm ${heightMm}mm !important;
+          margin: 0 !important;
+        }
+      `;
+
+      setTimeout(() => {
+        window.print();
+      }, 80);
+    },
+
+    // ==================== 3. PAYMENTS ====================
+    async loadTransfers(page = this.transfersPagination.page) {
+      const qs = new URLSearchParams({ page, page_size: 20 });
+      if (this.transfersFilter.payment_status) qs.set('payment_status', this.transfersFilter.payment_status);
+      if (this.transfersFilter.payment_method) qs.set('payment_method', this.transfersFilter.payment_method);
+      const res = await this.api(`/api/payments/transfers?${qs.toString()}`);
+      this.transfers = res.data;
+      if (res.pagination) this.transfersPagination = res.pagination;
+    },
+
+    async deletePaymentAccount(acc) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف وسيلة الدفع' : 'Delete Payment Account',
+        message: this.lang === 'ar' ? `هل تريد حذف وسيلة الدفع "${acc.name_ar}"؟` : `Delete "${acc.name_en}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/payments/accounts/${acc.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف وسيلة الدفع' : 'Payment account deleted');
+          await this.loadPaymentAccounts();
+        },
+      });
+    },
+
+    openVerifyModal(order, status) {
+      this.verifyModal = { open: true, order, payment_status: status, note: '' };
+    },
+
+    async confirmCashPayment(order) {
+      if (!order?.id) return;
+      this.askConfirm({
+        title: 'تأكيد استلام الدفع عند الاستلام',
+        message: `هل تم استلام مبلغ ${this.formatMoney(order.total)} نقداً للطلب ${order.order_number || ''}؟`,
+        confirmLabel: 'تأكيد الاستلام',
+        isDestructive: false,
+        onConfirm: async () => {
+          await this.api(`/api/payments/transfers/${order.id}/verify`, {
+            method: 'POST',
+            body: JSON.stringify({ payment_status: 'paid', note: 'تم استلام المبلغ نقداً عند التسليم' }),
+          });
+          this.showToast('تم تأكيد استلام الدفع عند الاستلام بنجاح');
+          const tasks = [this.loadTransfers(), this.loadOrders(), this.loadDashboard()];
+          if (this.showOrderDrawer && this.selectedOrderDetail?.data?.id === order.id) {
+            tasks.push(this.openOrderDrawer(order.id));
+          }
+          await Promise.all(tasks);
+        },
+      });
+    },
+
+    async submitVerifyPayment() {
+      const m = this.verifyModal;
+      await this.api(`/api/payments/transfers/${m.order.id}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ payment_status: m.payment_status, note: m.note }),
+      });
+      m.open = false;
+      this.showToast(this.lang === 'ar' ? 'تم توثيق قرار مراجعة الدفع' : 'Payment decision saved');
+      const tasks = [this.loadTransfers(), this.loadOrders(), this.loadDashboard()];
+      if (this.showOrderDrawer && this.selectedOrderDetail?.data?.id === m.order.id) {
+        tasks.push(this.openOrderDrawer(m.order.id));
+      }
+      await Promise.all(tasks);
+    },
+
+    async loadPaymentAccounts() {
+      const res = await this.api('/api/payments/accounts');
+      this.paymentAccounts = res.data;
+    },
+
+    openPaymentAccountModal(acc = null) {
+      this.paymentAccountForm = acc
+        ? { ...acc }
+        : { method_code: '', name_ar: '', name_en: '', account_name: 'SHANZA Store', account_number: '', instructions_ar: '', instructions_en: '', requires_receipt: true, sort_order: 10, is_active: true };
+      this.showPaymentAccountModal = true;
+    },
+
+    async savePaymentAccount() {
+      const f = this.paymentAccountForm;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/payments/accounts/${f.id}` : '/api/payments/accounts', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify(f),
+      });
+      this.showPaymentAccountModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ حساب الدفع' : 'Payment account saved');
+      await this.loadPaymentAccounts();
+    },
+
+    // ==================== 4. PRODUCTS & INVENTORY ====================
+    async loadProducts(page = this.productsPagination.page) {
+      const qs = new URLSearchParams({ page, page_size: this.productsPagination.page_size });
+      Object.entries(this.productsFilter).forEach(([k, v]) => { if (v && v !== 'all') qs.set(k, v); });
+      const res = await this.api(`/api/products?${qs.toString()}`);
+      this.products = res.data;
+      this.productsPagination = res.pagination;
+    },
+
+    async openProductModal(prod = null) {
+      this.showImageUrlInput = false;
+      this.customImageUrl = '';
+      this.productFormError = '';
+      this.savingProduct = false;
+      if (prod) {
+        const detail = await this.api(`/api/products/${prod.id}`);
+        const rawImgs = Array.isArray(detail.data.images)
+          ? detail.data.images.filter((u) => typeof u === 'string' && u.length > 1)
+          : [];
+        const thumb = detail.data.thumbnail || rawImgs[0] || '';
+        const mergedImgs = thumb && !rawImgs.includes(thumb) ? [thumb, ...rawImgs] : rawImgs;
+        this.productForm = { ...detail.data, is_yemeni: Boolean(detail.data.is_yemeni), thumbnail: thumb, images: mergedImgs };
+        this.productVariations = detail.variations || [];
+        const attrs = detail.data.attributes || {};
+        this.productAttrRows = Object.entries(attrs).map(([k, v]) => ({
+          key: k,
+          val: Array.isArray(v) ? v.join(', ') : String(v),
+        }));
+      } else {
+        this.productForm = {
+          sku: '', name: '', name_ar: '', name_en: '', description_ar: '', description_en: '',
+          price: 0, sale_price: null, cost_price: 0, category_id: '', brand_id: '',
+          stock: 10, low_stock_threshold: 10, has_variations: false,
+          thumbnail: '', images: [], is_featured: false, is_yemeni: false, is_active: true,
+        };
+        this.productAttrRows = [{ key: 'اللون', val: 'أسود, أبيض' }];
+        this.productVariations = [];
+      }
+      this.showProductModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async uploadImageFile(event, targetObj, targetField, bucket = 'general') {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('bucket', bucket);
+        const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
+        if (res.status === 401) {
+          this.user = null;
+          throw new Error(this.lang === 'ar' ? 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً' : 'Session expired');
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Upload failed');
+        targetObj[targetField] = data.url;
+        this.showToast(this.lang === 'ar' ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        event.target.value = '';
+      }
+    },
+
+    async uploadProductImages(event) {
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+      try {
+        const uploadedUrls = [];
+        for (const file of files) {
+          const fd = new FormData();
+          fd.append('file', file);
+          fd.append('bucket', 'product-images');
+          const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
+          if (res.status === 401) {
+            this.user = null;
+            throw new Error(this.lang === 'ar' ? 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً' : 'Session expired');
+          }
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || 'Upload failed');
+          uploadedUrls.push(data.url);
+        }
+        const existing = Array.isArray(this.productForm.images) ? this.productForm.images : [];
+        this.productForm.images = [...existing, ...uploadedUrls];
+        if (!this.productForm.thumbnail && uploadedUrls.length) {
+          this.productForm.thumbnail = uploadedUrls[0];
+        }
+        this.showToast(
+          this.lang === 'ar'
+            ? `تم رفع ${uploadedUrls.length} صورة بنجاح`
+            : `${uploadedUrls.length} image(s) uploaded`
+        );
+        this.$nextTick(() => lucide.createIcons());
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        event.target.value = '';
+      }
+    },
+
+    setMainProductImage(url) {
+      this.productForm.thumbnail = url;
+    },
+
+    removeProductImage(idx) {
+      const imgs = [...(this.productForm.images || [])];
+      const [removed] = imgs.splice(idx, 1);
+      this.productForm.images = imgs;
+      if (this.productForm.thumbnail === removed) {
+        this.productForm.thumbnail = imgs[0] || '';
+      }
+    },
+
+    addProductImageUrl() {
+      const url = (this.customImageUrl || '').trim();
+      if (!url) return;
+      const existing = Array.isArray(this.productForm.images) ? this.productForm.images : [];
+      if (!existing.includes(url)) {
+        this.productForm.images = [...existing, url];
+      }
+      if (!this.productForm.thumbnail) {
+        this.productForm.thumbnail = url;
+      }
+      this.customImageUrl = '';
+      this.showImageUrlInput = false;
+    },
+
+    async saveProduct() {
+      this.productFormError = '';
+      const resolvedName = (this.productForm.name_ar || this.productForm.name_en || this.productForm.name || '').trim();
+      if (!resolvedName) {
+        this.productFormError = this.lang === 'ar' ? 'يرجى إدخال اسم المنتج بالعربية أو الإنجليزية' : 'Please enter product name';
+        this.showToast(this.productFormError, 'error');
+        return;
+      }
+
+      const priceNum = Number(this.productForm.price);
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        this.productFormError = this.lang === 'ar' ? 'يرجى إدخال السعر الأساسي بشكل صحيح' : 'Please enter a valid price';
+        this.showToast(this.productFormError, 'error');
+        return;
+      }
+
+      const hasSale = this.productForm.sale_price !== '' && this.productForm.sale_price !== null && this.productForm.sale_price !== undefined;
+      const saleNum = hasSale ? Number(this.productForm.sale_price) : null;
+      if (saleNum !== null) {
+        if (!Number.isFinite(saleNum) || saleNum < 0) {
+          this.productFormError = this.lang === 'ar' ? 'سعر العرض غير صالح' : 'Invalid sale price';
+          this.showToast(this.productFormError, 'error');
+          return;
+        }
+        if (saleNum >= priceNum) {
+          this.productFormError = this.lang === 'ar' ? 'سعر العرض يجب أن يكون أقل من السعر الأساسي' : 'Sale price must be less than base price';
+          this.showToast(this.productFormError, 'error');
+          return;
+        }
+      }
+
+      const attrs = {};
+      for (const row of this.productAttrRows) {
+        if (row.key && row.key.trim()) {
+          const vals = row.val.split(',').map((s) => s.trim()).filter(Boolean);
+          attrs[row.key.trim()] = vals.length > 1 ? vals : (vals[0] || '');
+        }
+      }
+      const cleanImages = Array.isArray(this.productForm.images)
+        ? this.productForm.images.filter((u) => typeof u === 'string' && u.length > 1)
+        : [];
+      const cleanThumb = this.productForm.thumbnail || cleanImages[0] || null;
+      const payload = {
+        ...this.productForm,
+        thumbnail: cleanThumb,
+        images: cleanImages,
+        name: resolvedName,
+        sale_price: saleNum,
+        price: priceNum,
+        cost_price: Number(this.productForm.cost_price || 0),
+        stock: Number(this.productForm.stock || 0),
+        low_stock_threshold: Number(this.productForm.low_stock_threshold || 10),
+        category_id: this.productForm.category_id || null,
+        brand_id: this.productForm.brand_id || null,
+        is_yemeni: Boolean(this.productForm.is_yemeni),
+        attributes: attrs,
+      };
+      const isEdit = Boolean(this.productForm.id);
+      this.savingProduct = true;
+      try {
+        const res = await this.api(isEdit ? `/api/products/${this.productForm.id}` : '/api/products', {
+          method: isEdit ? 'PUT' : 'POST',
+          body: JSON.stringify(payload),
+        });
+        this.productForm.id = res.data.id;
+        this.showProductModal = false;
+        this.showToast(this.lang === 'ar' ? 'تم حفظ المنتج بنجاح' : 'Product saved');
+        await this.loadProducts();
+      } catch (e) {
+        this.productFormError = e?.message || (this.lang === 'ar' ? 'تعذر حفظ المنتج' : 'Failed to save product');
+        this.showToast(this.productFormError, 'error');
+      } finally {
+        this.savingProduct = false;
+      }
+    },
+
+    async addVariation() {
+      if (!this.productForm.id) return;
+      let parsedAttrs = {};
+      try { parsedAttrs = JSON.parse(this.variationForm.attrText || '{}'); } catch {
+        this.showToast(this.lang === 'ar' ? 'صيغة JSON لسمات المتغير غير صحيحة' : 'Invalid JSON attributes', 'error');
+        return;
+      }
+      await this.api(`/api/products/${this.productForm.id}/variations`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sku: this.variationForm.sku || null,
+          price: Number(this.variationForm.price || this.productForm.price || 0),
+          sale_price: this.variationForm.sale_price ? Number(this.variationForm.sale_price) : null,
+          stock: Number(this.variationForm.stock || 0),
+          image_url: this.variationForm.image_url || null,
+          attributes: parsedAttrs,
+        }),
+      });
+      const detail = await this.api(`/api/products/${this.productForm.id}`);
+      this.productVariations = detail.variations;
+      this.productForm.stock = detail.data.stock;
+      this.showToast(this.lang === 'ar' ? 'تمت إضافة المتغير ومزامنة المخزون' : 'Variation added');
+    },
+
+    async deleteVariation(varId) {
+      await this.api(`/api/variations/${varId}`, { method: 'DELETE' });
+      const detail = await this.api(`/api/products/${this.productForm.id}`);
+      this.productVariations = detail.variations;
+      this.productForm.stock = detail.data.stock;
+    },
+
+    async deleteProduct(prod) {
+      const name = prod.name_ar || prod.name;
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف المنتج' : 'Delete Product',
+        message: this.lang === 'ar' ? `هل أنت متأكد من حذف "${name}"؟ لا يمكن التراجع عن هذا الإجراء.` : `Are you sure you want to delete "${name}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/products/${prod.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف المنتج' : 'Product deleted');
+          await this.loadProducts();
+        },
+      });
+    },
+
+    async loadMovements(page = this.movementsPagination.page) {
+      const res = await this.api(`/api/inventory/movements?page=${page}&page_size=25`);
+      this.movements = res.data;
+      this.movementsPagination = res.pagination;
+    },
+
+    async submitInventoryAdjust() {
+      await this.api('/api/inventory/adjust', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: this.adjustForm.product_id,
+          variation_id: this.adjustForm.variation_id || null,
+          change_qty: Number(this.adjustForm.change_qty),
+          reason: this.adjustForm.reason,
+          notes: this.adjustForm.notes,
+        }),
+      });
+      this.adjustForm.notes = '';
+      this.showToast(this.lang === 'ar' ? 'تم تعديل المخزون وتسجيل الحركة' : 'Inventory adjusted');
+      await Promise.all([this.loadMovements(), this.loadProducts()]);
+    },
+
+    // ==================== 5. CATEGORIES & BRANDS ====================
+    async loadCategoriesAndBrands() {
+      const [cRes, bRes] = await Promise.all([this.api('/api/categories'), this.api('/api/brands')]);
+      this.categories = cRes.data;
+      this.categoryTree = cRes.tree || [];
+      this.brands = bRes.data;
+    },
+
+    openCategoryModal(cat = null) {
+      this.showCategoryUrlInput = false;
+      this.categoryForm = cat ? { ...cat } : { name: '', name_ar: '', name_en: '', slug: '', description: '', image_url: '', parent_id: '', sort_order: 0, is_active: true };
+      this.showCategoryModal = true;
+    },
+
+    async saveCategory() {
+      const f = this.categoryForm;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/categories/${f.id}` : '/api/categories', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify({ ...f, name: f.name || f.name_ar || f.name_en, parent_id: f.parent_id || null }),
+      });
+      this.showCategoryModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ التصنيف' : 'Category saved');
+      await this.loadCategoriesAndBrands();
+    },
+
+    async deleteCategory(cat) {
+      const name = cat.name_ar || cat.name;
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف التصنيف' : 'Delete Category',
+        message: this.lang === 'ar' ? `هل تريد حذف التصنيف "${name}"؟` : `Delete category "${name}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/categories/${cat.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف التصنيف' : 'Category deleted');
+          await this.loadCategoriesAndBrands();
+        },
+      });
+    },
+
+    openBrandModal(b = null) {
+      this.showBrandUrlInput = false;
+      this.brandForm = b ? { ...b } : { name: '', name_ar: '', name_en: '', slug: '', description: '', logo_url: '', is_featured: false, is_active: true };
+      this.showBrandModal = true;
+    },
+
+    async saveBrand() {
+      const f = this.brandForm;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/brands/${f.id}` : '/api/brands', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify({ ...f, name: f.name || f.name_en || f.name_ar }),
+      });
+      this.showBrandModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ الماركة' : 'Brand saved');
+      await this.loadCategoriesAndBrands();
+    },
+
+    async deleteBrand(b) {
+      const name = b.name_ar || b.name;
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف العلامة التجارية' : 'Delete Brand',
+        message: this.lang === 'ar' ? `هل تريد حذف الماركة "${name}"؟` : `Delete brand "${name}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/brands/${b.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف الماركة' : 'Brand deleted');
+          await this.loadCategoriesAndBrands();
+        },
+      });
+    },
+
+    // ==================== 6. SHIPPING ZONES ====================
+    async loadShippingZones() {
+      const qs = this.zonesSearch ? `?search=${encodeURIComponent(this.zonesSearch)}` : '';
+      const res = await this.api(`/api/shipping/zones${qs}`);
+      this.shippingZones = res.data;
+    },
+
+    groupedShippingZones() {
+      const map = new Map();
+      for (const z of (this.shippingZones || [])) {
+        const gov = z.governorate || 'أخرى';
+        if (!map.has(gov)) {
+          map.set(gov, { governorate: gov, zones: [], activeCount: 0 });
+        }
+        const entry = map.get(gov);
+        entry.zones.push(z);
+        if (z.is_active) entry.activeCount += 1;
+      }
+      return Array.from(map.values());
+    },
+
+    suggestedDistrictsFor(governorate) {
+      const clean = (governorate || '').trim();
+      return (window.SHANZA_I18N.YEMEN_DISTRICTS && window.SHANZA_I18N.YEMEN_DISTRICTS[clean]) || [];
+    },
+
+    openZoneModal(z = null, presetGovernorate = null) {
+      if (z) {
+        this.zoneForm = { ...z, district: z.district || '', districtsList: [], districtInput: '' };
+      } else {
+        const defaultGov = presetGovernorate || 'صنعاء';
+        const existingForGov = (this.shippingZones || []).find((x) => x.governorate === defaultGov);
+        this.zoneForm = {
+          governorate: defaultGov,
+          district: '',
+          districtInput: '',
+          districtsList: [],
+          shipping_fee: existingForGov ? existingForGov.shipping_fee : 1000,
+          free_shipping_threshold: existingForGov ? existingForGov.free_shipping_threshold : 35000,
+          estimated_days_min: existingForGov ? existingForGov.estimated_days_min : 1,
+          estimated_days_max: existingForGov ? existingForGov.estimated_days_max : 3,
+          is_active: true,
+        };
+      }
+      this.showZoneModal = true;
+    },
+
+    addZoneDistrictTag() {
+      const raw = (this.zoneForm.districtInput || '').trim();
+      if (!raw) return;
+      const parts = raw.split(/[,،\n]+/).map((s) => s.trim()).filter(Boolean);
+      const list = Array.isArray(this.zoneForm.districtsList) ? [...this.zoneForm.districtsList] : [];
+      for (const p of parts) {
+        if (!list.includes(p)) list.push(p);
+      }
+      this.zoneForm.districtsList = list;
+      this.zoneForm.districtInput = '';
+    },
+
+    removeZoneDistrictTag(idx) {
+      const list = [...(this.zoneForm.districtsList || [])];
+      list.splice(idx, 1);
+      this.zoneForm.districtsList = list;
+    },
+
+    toggleZoneSuggestion(name) {
+      const list = Array.isArray(this.zoneForm.districtsList) ? [...this.zoneForm.districtsList] : [];
+      const i = list.indexOf(name);
+      if (i >= 0) list.splice(i, 1);
+      else list.push(name);
+      this.zoneForm.districtsList = list;
+    },
+
+    addAllSuggestedDistricts() {
+      const suggested = this.suggestedDistrictsFor(this.zoneForm.governorate);
+      const list = Array.isArray(this.zoneForm.districtsList) ? [...this.zoneForm.districtsList] : [];
+      for (const s of suggested) {
+        if (!list.includes(s)) list.push(s);
+      }
+      this.zoneForm.districtsList = list;
+    },
+
+    async saveZone() {
+      const f = this.zoneForm;
+      const isEdit = Boolean(f.id);
+      const freeThreshold = f.free_shipping_threshold === '' || f.free_shipping_threshold === null ? null : Number(f.free_shipping_threshold);
+      if (isEdit) {
+        await this.api(`/api/shipping/zones/${f.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            governorate: (f.governorate || '').trim(),
+            district: (f.district || '').trim() || null,
+            shipping_fee: Number(f.shipping_fee || 0),
+            free_shipping_threshold: freeThreshold,
+            estimated_days_min: Number(f.estimated_days_min ?? 1),
+            estimated_days_max: Number(f.estimated_days_max ?? 3),
+            is_active: Boolean(f.is_active),
+          }),
+        });
+      } else {
+        this.addZoneDistrictTag();
+        const districts = Array.isArray(this.zoneForm.districtsList) ? this.zoneForm.districtsList : [];
+        await this.api('/api/shipping/zones/batch', {
+          method: 'POST',
+          body: JSON.stringify({
+            governorate: (f.governorate || '').trim(),
+            districts,
+            shipping_fee: Number(f.shipping_fee || 0),
+            free_shipping_threshold: freeThreshold,
+            estimated_days_min: Number(f.estimated_days_min ?? 1),
+            estimated_days_max: Number(f.estimated_days_max ?? 3),
+            is_active: Boolean(f.is_active),
+          }),
+        });
+      }
+      this.showZoneModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ منطقة الشحن' : 'Shipping zone saved');
+      await this.loadShippingZones();
+    },
+
+    async toggleZoneActive(z) {
+      await this.api(`/api/shipping/zones/${z.id}/toggle`, { method: 'PATCH' });
+      this.showToast(z.is_active ? 'تم إيقاف المنطقة' : 'تم تفعيل المنطقة');
+      await this.loadShippingZones();
+    },
+
+    async deleteZone(z) {
+      const label = z.district ? `${z.governorate} - ${z.district}` : `${z.governorate} (كافة المديريات)`;
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف منطقة التوصيل' : 'Delete Shipping Zone',
+        message: this.lang === 'ar' ? `هل تريد حذف "${label}"؟` : `Delete "${label}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/shipping/zones/${z.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف المنطقة' : 'Zone deleted');
+          await this.loadShippingZones();
+        },
+      });
+    },
+
+    async deleteGovernorate(governorate) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف المحافظة بالكامل' : 'Delete Governorate',
+        message: this.lang === 'ar'
+          ? `سيتم حذف محافظة "${governorate}" وجميع مديرياتها نهائياً، هل أنت متأكد؟`
+          : `Delete governorate "${governorate}" and all its districts?`,
+        onConfirm: async () => {
+          await this.api(`/api/shipping/zones/by-governorate/${encodeURIComponent(governorate)}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف المحافظة ومديرياتها' : 'Governorate deleted');
+          await this.loadShippingZones();
+        },
+      });
+    },
+
+    // ==================== 7. BANNERS, COUPONS & FLASH SALES ====================
+    async loadBanners() {
+      const res = await this.api('/api/banners');
+      this.banners = res.data;
+    },
+
+    openBannerModal(b = null) {
+      this.showBannerUrlInput = false;
+      this.bannerForm = b ? { ...b } : { image_url: '', title: '', subtitle: '', action_type: 'none', action_url: '', sort_order: 1, is_active: true, start_date: '', end_date: '' };
+      this.showBannerModal = true;
+    },
+
+    async saveBanner() {
+      const f = this.bannerForm;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/banners/${f.id}` : '/api/banners', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify(f),
+      });
+      this.showBannerModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ البانر' : 'Banner saved');
+      await this.loadBanners();
+    },
+
+    async deleteBanner(b) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف البانر الإعلاني' : 'Delete Banner',
+        message: this.lang === 'ar' ? 'هل أنت متأكد من حذف هذا البانر الإعلاني؟' : 'Are you sure you want to delete this banner?',
+        onConfirm: async () => {
+          await this.api(`/api/banners/${b.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف البانر' : 'Banner deleted');
+          await this.loadBanners();
+        },
+      });
+    },
+
+    async loadCoupons() {
+      const res = await this.api('/api/coupons');
+      this.coupons = res.data;
+    },
+
+    openCouponModal(c = null) {
+      this.couponForm = c ? { ...c } : { code: '', description: '', discount_type: 'percentage', discount_value: 10, min_order_amount: 0, max_discount: null, usage_limit: 500, per_user_limit: 1, is_active: true };
+      this.showCouponModal = true;
+    },
+
+    async saveCoupon() {
+      const f = this.couponForm;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/coupons/${f.id}` : '/api/coupons', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify({
+          ...f,
+          discount_value: Number(f.discount_value),
+          min_order_amount: Number(f.min_order_amount || 0),
+          max_discount: f.max_discount ? Number(f.max_discount) : null,
+          usage_limit: f.usage_limit ? Number(f.usage_limit) : null,
+          per_user_limit: f.per_user_limit ? Number(f.per_user_limit) : null,
+        }),
+      });
+      this.showCouponModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ الكوبون' : 'Coupon saved');
+      await this.loadCoupons();
+    },
+
+    async deleteCoupon(c) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف كود الخصم' : 'Delete Coupon',
+        message: this.lang === 'ar' ? `هل تريد حذف الكوبون "${c.code}"؟` : `Delete coupon "${c.code}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/coupons/${c.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف الكوبون' : 'Coupon deleted');
+          await this.loadCoupons();
+        },
+      });
+    },
+
+    async viewCouponUsages(c) {
+      const res = await this.api(`/api/coupons/${c.id}/usages`);
+      this.couponUsagesModal = { open: true, code: c.code, items: res.data };
+    },
+
+    async loadFlashSales() {
+      const res = await this.api('/api/flash-sales');
+      this.flashSales = res.data;
+    },
+
+    openFlashSaleModal(s = null) {
+      const now = new Date();
+      const end = new Date(now.getTime() + 48 * 3600 * 1000);
+      this.flashSaleForm = s
+        ? { ...s, starts_at: s.starts_at?.slice(0, 16), ends_at: s.ends_at?.slice(0, 16) }
+        : { title: '', description: '', starts_at: now.toISOString().slice(0, 16), ends_at: end.toISOString().slice(0, 16), is_active: true };
+      this.showFlashSaleModal = true;
+    },
+
+    async saveFlashSale() {
+      const f = this.flashSaleForm;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/flash-sales/${f.id}` : '/api/flash-sales', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify({ ...f, starts_at: new Date(f.starts_at).toISOString(), ends_at: new Date(f.ends_at).toISOString() }),
+      });
+      this.showFlashSaleModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم حفظ حملة العرض الخاطف' : 'Flash sale saved');
+      await this.loadFlashSales();
+    },
+
+    async deleteFlashSale(fs) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف حملة العرض الخاطف' : 'Delete Flash Sale',
+        message: this.lang === 'ar' ? `هل تريد حذف حملة "${fs.title}"؟` : `Delete "${fs.title}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/flash-sales/${fs.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف الحملة' : 'Flash sale deleted');
+          await this.loadFlashSales();
+        },
+      });
+    },
+
+    async openFlashSaleItemModal(sale) {
+      await this.ensureAllProductsPicker();
+      const list = this.allProductsPicker.length ? this.allProductsPicker : this.products;
+      this.flashSaleItemModal = { open: true, sale_id: sale.id, product_id: list[0]?.id || '', flash_price: 0, stock_limit: 20, sort_order: 1 };
+    },
+
+    async saveFlashSaleItem() {
+      const m = this.flashSaleItemModal;
+      await this.api(`/api/flash-sales/${m.sale_id}/items`, {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: m.product_id,
+          flash_price: Number(m.flash_price),
+          stock_limit: m.stock_limit ? Number(m.stock_limit) : null,
+          sort_order: Number(m.sort_order || 0),
+        }),
+      });
+      m.open = false;
+      this.showToast(this.lang === 'ar' ? 'تمت إضافة المنتج للعرض' : 'Item added to flash sale');
+      await this.loadFlashSales();
+    },
+
+    async removeFlashSaleItem(saleId, itemId) {
+      await this.api(`/api/flash-sales/${saleId}/items/${itemId}`, { method: 'DELETE' });
+      await this.loadFlashSales();
+    },
+
+    // ==================== 8. CUSTOMERS & REVIEWS ====================
+    async loadCustomers(page = this.customersPagination.page) {
+      const qs = new URLSearchParams({ page, page_size: 20 });
+      if (this.customersFilter.search) qs.set('search', this.customersFilter.search);
+      if (this.customersFilter.is_blocked !== '') qs.set('is_blocked', this.customersFilter.is_blocked);
+      const res = await this.api(`/api/customers?${qs.toString()}`);
+      this.customers = res.data;
+      this.customersPagination = res.pagination;
+    },
+
+    async openCustomerDetail(id) {
+      this.customerResetCode = null;
+      const res = await this.api(`/api/customers/${id}`);
+      this.customerDetail = res.data;
+      this.showCustomerModal = true;
+    },
+
+    async issueCustomerResetCode(customerId) {
+      const res = await this.api(`/api/customers/${customerId}/reset-code`, { method: 'POST' });
+      this.customerResetCode = res.data;
+      if (navigator.clipboard && res.data?.code) {
+        navigator.clipboard.writeText(res.data.code).catch(() => {});
+      }
+      this.showToast(
+        this.lang === 'ar'
+          ? `تم إصدار رمز الاستعادة (${res.data.code}) ونسخه للحافظة (صالح 15 دقيقة)`
+          : `Reset code ${res.data.code} copied (valid 15 min)`
+      );
+    },
+
+    openBlockModal(cust) {
+      this.blockModal = { open: true, customer: cust, is_blocked: !cust.is_blocked, blocked_reason: cust.blocked_reason || '' };
+    },
+
+    async submitBlockCustomer() {
+      const m = this.blockModal;
+      await this.api(`/api/customers/${m.customer.id}/block`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_blocked: m.is_blocked, blocked_reason: m.blocked_reason }),
+      });
+      m.open = false;
+      this.showToast(this.lang === 'ar' ? 'تم تحديث حالة العميل' : 'Customer updated');
+      await this.loadCustomers();
+    },
+
+    async loadReviews(page = this.reviewsPagination.page) {
+      const qs = new URLSearchParams({ page, page_size: 20 });
+      Object.entries(this.reviewsFilter).forEach(([k, v]) => { if (v !== '') qs.set(k, v); });
+      const res = await this.api(`/api/reviews?${qs.toString()}`);
+      this.reviews = res.data;
+      this.reviewsPagination = res.pagination;
+    },
+
+    openReviewReplyModal(rev) {
+      this.reviewReplyModal = { open: true, review: rev, admin_reply: rev.admin_reply || '' };
+    },
+
+    async submitReviewReply() {
+      const m = this.reviewReplyModal;
+      await this.api(`/api/reviews/${m.review.id}/reply`, {
+        method: 'PUT',
+        body: JSON.stringify({ admin_reply: m.admin_reply }),
+      });
+      m.open = false;
+      this.showToast(this.lang === 'ar' ? 'تم نشر رد المتجر' : 'Store reply published');
+      await this.loadReviews();
+    },
+
+    async toggleReviewVisibility(rev) {
+      await this.api(`/api/reviews/${rev.id}/visibility`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_hidden: !rev.is_hidden }),
+      });
+      await this.loadReviews();
+    },
+
+    async deleteReview(rev) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف التقييم' : 'Delete Review',
+        message: this.lang === 'ar' ? 'هل تريد حذف هذا التقييم نهائياً؟' : 'Are you sure you want to delete this review?',
+        onConfirm: async () => {
+          await this.api(`/api/reviews/${rev.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف التقييم' : 'Review deleted');
+          await this.loadReviews();
+        },
+      });
+    },
+
+    // ==================== 9. LIVE SUPPORT & NOTIFICATIONS ====================
+    async loadCannedReplies() {
+      const res = await this.api('/api/support/canned-replies');
+      this.cannedReplies = res.data;
+    },
+
+    async loadConversations(silent = false) {
+      const qs = new URLSearchParams();
+      if (this.convFilter.status) qs.set('status', this.convFilter.status);
+      if (this.convFilter.priority) qs.set('priority', this.convFilter.priority);
+      if (this.convFilter.search) qs.set('search', this.convFilter.search);
+      if (this.convFilter.assigned_to_me) qs.set('assigned_to_me', 'true');
+      const res = await this.api(`/api/support/conversations?${qs.toString()}`);
+      this.conversations = res.data;
+      if (!silent && this.conversations.length && !this.activeConv) {
+        await this.openConversation(this.conversations[0].id);
+      }
+    },
+
+    async openConversation(convId, silent = false) {
+      const res = await this.api(`/api/support/conversations/${convId}/messages`);
+      this.activeConv = res.conversation;
+      this.activeMessages = res.messages;
+      if (!silent) {
+        await this.loadConversations(true);
+      }
+      this.$nextTick(() => {
+        const box = document.getElementById('supportMessagesBox');
+        if (box) box.scrollTop = box.scrollHeight;
+      });
+    },
+
+    async sendSupportReply() {
+      if (!this.activeConv || !this.chatReplyText.trim()) return;
+      await this.api(`/api/support/conversations/${this.activeConv.id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: this.chatReplyText.trim(), message_type: 'text' }),
+      });
+      this.chatReplyText = '';
+      await Promise.all([this.openConversation(this.activeConv.id), this.loadDashboard()]);
+    },
+
+    async updateConversationMeta(updates) {
+      if (!this.activeConv) return;
+      await this.api(`/api/support/conversations/${this.activeConv.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(updates),
+      });
+      this.showToast(this.lang === 'ar' ? 'تم تحديث التذكرة' : 'Ticket updated');
+      await Promise.all([this.openConversation(this.activeConv.id), this.loadConversations(true)]);
+    },
+
+    async loadCampaigns() {
+      const res = await this.api('/api/notifications/campaigns');
+      this.campaigns = res.data;
+    },
+
+    async sendCampaign() {
+      await this.api('/api/notifications/campaigns', {
+        method: 'POST',
+        body: JSON.stringify(this.campaignForm),
+      });
+      this.campaignForm = { title: '', body: '', type: 'promotion', target_audience: 'all', target_value: '' };
+      this.showToast(this.lang === 'ar' ? 'تم إرسال حملة الإشعارات بنجاح' : 'Campaign sent');
+      await this.loadCampaigns();
+    },
+
+    // ==================== 9B. IN-APP MESSAGING ====================
+    defaultInAppForm() {
+      return {
+        id: null,
+        campaign_name: '',
+        description: '',
+        layout: 'card',
+        bg_color: '#FFFFFF',
+        text_color: '#1E1915',
+        title: '',
+        body: '',
+        portrait_image_url: '',
+        landscape_image_url: '',
+        same_landscape_image: true,
+        primary_button_text: this.lang === 'ar' ? 'تسوق الآن' : 'Shop now',
+        primary_button_text_color: '#654321',
+        primary_button_action: '',
+        secondary_button_text: this.lang === 'ar' ? 'إغلاق' : 'Dismiss',
+        secondary_button_text_color: '#77716A',
+        secondary_button_action: '',
+        target_audience: 'all',
+        target_value: '',
+        trigger_event: 'on_app_open',
+        frequency_limit: 'once_per_device',
+        status: 'active',
+        starts_at: '',
+        ends_at: '',
+      };
+    },
+
+    toDateTimeLocalInput(isoVal) {
+      if (!isoVal) return '';
+      try {
+        const d = new Date(isoVal);
+        if (Number.isNaN(d.getTime())) return '';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      } catch {
+        return '';
+      }
+    },
+
+    async loadInAppMessages() {
+      const qs = new URLSearchParams();
+      if (this.inAppFilter.status) qs.set('status', this.inAppFilter.status);
+      if (this.inAppFilter.layout) qs.set('layout', this.inAppFilter.layout);
+      const q = qs.toString();
+      const res = await this.api(`/api/in-app-messages${q ? `?${q}` : ''}`);
+      this.inAppMessages = res.data || [];
+      this.inAppSummary = res.summary || this.inAppSummary;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    openInAppComposer(msg = null, duplicate = false) {
+      if (msg) {
+        const defaults = this.defaultInAppForm();
+        this.inAppForm = {
+          ...defaults,
+          ...msg,
+          id: duplicate ? null : msg.id,
+          campaign_name: duplicate ? `${msg.campaign_name} (نسخة)` : (msg.campaign_name || ''),
+          description: msg.description || '',
+          title: msg.title || '',
+          body: msg.body || '',
+          portrait_image_url: msg.portrait_image_url || '',
+          landscape_image_url: msg.landscape_image_url || '',
+          same_landscape_image: msg.same_landscape_image !== false,
+          primary_button_text: msg.primary_button_text || '',
+          primary_button_text_color: msg.primary_button_text_color || '#654321',
+          primary_button_action: msg.primary_button_action || '',
+          secondary_button_text: msg.secondary_button_text || '',
+          secondary_button_text_color: msg.secondary_button_text_color || '#77716A',
+          secondary_button_action: msg.secondary_button_action || '',
+          target_value: msg.target_value || '',
+          status: duplicate ? 'draft' : (msg.status || 'active'),
+          starts_at: this.toDateTimeLocalInput(msg.starts_at),
+          ends_at: this.toDateTimeLocalInput(msg.ends_at),
+        };
+      } else {
+        this.inAppForm = this.defaultInAppForm();
+      }
+      this.inAppShowUrlInputs = { portrait: false, landscape: false };
+      this.inAppComposerOpen = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    closeInAppComposer() {
+      this.inAppComposerOpen = false;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async uploadInAppImage(event, kind = 'portrait') {
+      const file = event.target?.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('bucket', 'in-app-messages');
+      try {
+        const data = await this.api('/api/uploads/image', { method: 'POST', body: fd });
+        if (kind === 'portrait') {
+          this.inAppForm.portrait_image_url = data.url;
+          if (this.inAppForm.same_landscape_image) {
+            this.inAppForm.landscape_image_url = data.url;
+          }
+        } else {
+          this.inAppForm.landscape_image_url = data.url;
+        }
+        this.showToast(this.lang === 'ar' ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        event.target.value = '';
+      }
+    },
+
+    effectiveLandscapeImage(msg = this.inAppForm) {
+      if (!msg) return '';
+      if (msg.same_landscape_image !== false) {
+        return msg.portrait_image_url || '';
+      }
+      return msg.landscape_image_url || msg.portrait_image_url || '';
+    },
+
+    async saveInAppCampaign(overrideStatus = null) {
+      const f = this.inAppForm;
+      const payload = {
+        ...f,
+        status: overrideStatus || f.status || 'active',
+        starts_at: f.starts_at ? new Date(f.starts_at).toISOString() : null,
+        ends_at: f.ends_at ? new Date(f.ends_at).toISOString() : null,
+        landscape_image_url: f.same_landscape_image ? f.portrait_image_url : f.landscape_image_url,
+      };
+      delete payload.id;
+      const isEdit = Boolean(f.id);
+      await this.api(isEdit ? `/api/in-app-messages/${f.id}` : '/api/in-app-messages', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      this.inAppComposerOpen = false;
+      this.showToast(
+        this.lang === 'ar'
+          ? (payload.status === 'draft' ? 'تم حفظ الحملة كمسودة' : 'تم نشر وحفظ حملة الرسالة داخل التطبيق')
+          : 'In-app campaign saved'
+      );
+      await this.loadInAppMessages();
+    },
+
+    async toggleInAppStatus(msg, newStatus) {
+      await this.api(`/api/in-app-messages/${msg.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: newStatus }),
+      });
+      this.showToast(this.lang === 'ar' ? 'تم تحديث حالة الحملة' : 'Campaign status updated');
+      await this.loadInAppMessages();
+    },
+
+    deleteInAppMessage(msg) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف حملة الرسائل' : 'Delete In-App Campaign',
+        message: this.lang === 'ar'
+          ? `سيتم حذف الحملة «${msg.campaign_name}» نهائياً.`
+          : `Delete campaign "${msg.campaign_name}" permanently.`,
+        onConfirm: async () => {
+          await this.api(`/api/in-app-messages/${msg.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف الحملة' : 'Campaign deleted');
+          await this.loadInAppMessages();
+        },
+      });
+    },
+
+    openInAppDeviceTest(msg = null) {
+      this.inAppDeviceTestModal = {
+        open: true,
+        data: msg ? { ...msg } : { ...this.inAppForm },
+      };
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    inAppLayoutMeta(layout) {
+      const map = {
+        card: { ar: 'بطاقة (Card)', en: 'Card', icon: 'credit-card' },
+        modal: { ar: 'نافذة منبثقة (Modal)', en: 'Modal', icon: 'square' },
+        image_only: { ar: 'صورة فقط (Image only)', en: 'Image only', icon: 'image' },
+        top_banner: { ar: 'شريط علوي (Top banner)', en: 'Top banner', icon: 'panel-top' },
+      };
+      return map[layout] || map.card;
+    },
+
+    inAppStatusMeta(status) {
+      const map = {
+        active: { ar: 'نشطة', en: 'Active', badge: 'ts-badge ts-badge-success' },
+        draft: { ar: 'مسودة', en: 'Draft', badge: 'ts-badge ts-badge-neutral' },
+        paused: { ar: 'متوقفة مؤقتاً', en: 'Paused', badge: 'ts-badge ts-badge-warning' },
+        ended: { ar: 'منتهية', en: 'Ended', badge: 'ts-badge ts-badge-error' },
+      };
+      return map[status] || map.draft;
+    },
+
+    inAppTriggerLabel(trigger) {
+      const map = {
+        on_app_open: { ar: 'عند فتح التطبيق', en: 'On App Open' },
+        on_home_view: { ar: 'عند عرض الرئيسية', en: 'On Home View' },
+        on_add_to_cart: { ar: 'عند الإضافة للسلة', en: 'On Add to Cart' },
+        on_checkout: { ar: 'عند صفحة الدفع', en: 'On Checkout' },
+        on_order_placed: { ar: 'بعد إتمام الطلب', en: 'After Order Placed' },
+      };
+      return (map[trigger] && map[trigger][this.lang]) || trigger;
+    },
+
+    inAppAudienceLabel(msg) {
+      const map = {
+        all: { ar: 'جميع العملاء', en: 'All users' },
+        governorate: { ar: `محافظة: ${msg.target_value || ''}`, en: `Gov: ${msg.target_value || ''}` },
+        new_customers: { ar: 'العملاء الجدد', en: 'New customers' },
+        vip_customers: { ar: 'كبار المشترين (VIP)', en: 'VIP customers' },
+        user: { ar: 'عميل محدد', en: 'Specific user' },
+      };
+      return (map[msg.target_audience] && map[msg.target_audience][this.lang]) || msg.target_audience;
+    },
+
+    // ==================== 10. SETTINGS, STAFF, AUDIT ====================
+    async loadSettingsTab() {
+      if (this.settingsSubTab === 'staff' && !this.can('staff.read')) {
+        this.settingsSubTab = 'store';
+      } else if (this.settingsSubTab === 'audit' && !this.can('audit.read')) {
+        this.settingsSubTab = 'store';
+      }
+
+      const tasks = {
+        settings: this.api('/api/settings'),
+        system: this.api('/api/system/status'),
+        staff: this.can('staff.read') ? this.api('/api/staff') : Promise.resolve(null),
+        audit: this.can('audit.read') ? this.api(`/api/audit-logs?page=${this.auditPagination.page}`) : Promise.resolve(null),
+      };
+
+      const [setRes, sysRes, staffRes, auditRes] = await Promise.allSettled([
+        tasks.settings,
+        tasks.system,
+        tasks.staff,
+        tasks.audit,
+      ]);
+      if (setRes.status === 'fulfilled' && setRes.value) this.storeSettings = setRes.value.data;
+      if (sysRes.status === 'fulfilled' && sysRes.value) this.systemStatus = sysRes.value.data;
+      if (staffRes.status === 'fulfilled' && staffRes.value) this.staffList = staffRes.value.data;
+      if (auditRes.status === 'fulfilled' && auditRes.value) {
+        this.auditLogs = auditRes.value.data;
+        this.auditPagination = auditRes.value.pagination;
+      }
+    },
+
+    async createStaffAccount() {
+      await this.api('/api/staff', {
+        method: 'POST',
+        body: JSON.stringify(this.staffCreateForm),
+      });
+      this.showStaffModal = false;
+      this.staffCreateForm = { email: '', password: '', full_name: '', phone: '', role: 'order_operator' };
+      this.showToast(this.lang === 'ar' ? 'تم إنشاء حساب الموظف بنجاح' : 'Staff account created');
+      await this.loadSettingsTab();
+    },
+
+    openEditStaffModal(s) {
+      this.staffEditModal = { open: true, staff: s, role: s.role, is_blocked: s.is_blocked, blocked_reason: s.blocked_reason || '' };
+    },
+
+    async saveStaffEdit() {
+      const m = this.staffEditModal;
+      await this.api(`/api/staff/${m.staff.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ role: m.role, is_blocked: m.is_blocked, blocked_reason: m.blocked_reason }),
+      });
+      m.open = false;
+      this.showToast(this.lang === 'ar' ? 'تم تحديث صلاحيات الموظف' : 'Staff updated');
+      await this.loadSettingsTab();
+    },
+
+    async saveSettingRow(setting) {
+      let parsed = setting.value;
+      if (typeof setting._raw === 'string') {
+        try { parsed = JSON.parse(setting._raw); } catch {
+          this.showToast('صيغة JSON غير صالحة', 'error');
+          return;
+        }
+      }
+      await this.api(`/api/settings/${setting.key}`, {
+        method: 'PUT',
+        body: JSON.stringify({ value: parsed, description: setting.description }),
+      });
+      this.showToast(this.lang === 'ar' ? 'تم حفظ الإعداد' : 'Setting saved');
+      await this.loadSettingsTab();
+    },
+
+    async loadAuditLogs(page = this.auditPagination.page) {
+      const qs = new URLSearchParams({ page, page_size: 30 });
+      if (this.auditFilter.entity_type) qs.set('entity_type', this.auditFilter.entity_type);
+      if (this.auditFilter.action) qs.set('action', this.auditFilter.action);
+      const res = await this.api(`/api/audit-logs?${qs.toString()}`);
+      this.auditLogs = res.data;
+      this.auditPagination = res.pagination;
+    },
+
+    async saveOwnProfile() {
+      const res = await this.api('/api/auth/me', {
+        method: 'PUT',
+        body: JSON.stringify(this.profileForm),
+      });
+      this.user.full_name = res.data.full_name;
+      this.user.phone = res.data.phone;
+      this.showToast(this.lang === 'ar' ? 'تم تحديث ملفك الشخصي' : 'Profile updated');
+    },
+
+    async saveOwnPassword() {
+      await this.api('/api/auth/me/password', {
+        method: 'PUT',
+        body: JSON.stringify(this.passwordForm),
+      });
+      this.passwordForm = { current_password: '', new_password: '' };
+      this.showProfileModal = false;
+      this.showToast(this.lang === 'ar' ? 'تم تغيير كلمة المرور بنجاح' : 'Password updated');
+    },
+  };
+}

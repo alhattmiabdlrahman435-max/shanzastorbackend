@@ -1,0 +1,798 @@
+"""Automated verification tests for SHANZA Admin Dashboard (API, RBAC, Validation, SQL)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import PropertyMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.config import ORDER_TRANSITIONS, RBAC_PERMISSIONS, STAFF_ROLES
+from backend.security import StaffPrincipal, create_access_token, hash_password, verify_password
+from server import app
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SQL_DIR = BASE_DIR / "sql"
+
+client = TestClient(app)
+
+
+def _make_principal(role: str, *, is_blocked: bool = False, uid: str = "00000000-0000-0000-0000-000000000099") -> StaffPrincipal:
+    return StaffPrincipal(
+        id=uid,
+        email=f"{role}@shanza.ye",
+        full_name=f"Test {role}",
+        phone="+967770000000",
+        avatar_url=None,
+        role=role,
+        is_blocked=is_blocked,
+    )
+
+
+def _auth_header(role: str) -> dict[str, str]:
+    token = create_access_token(_make_principal(role))
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_public_health_and_root_html() -> None:
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["ok"] is True
+
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "SHANZA" in root.text
+    assert "/static/js/app.js" in root.text
+
+
+def test_password_hashing_and_verification() -> None:
+    hashed = hash_password("Admin@123456")
+    assert hashed.startswith("$2")
+    assert verify_password("Admin@123456", hashed) is True
+    assert verify_password("wrong-password", hashed) is False
+    assert verify_password("Admin@123456", None) is False
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "/api/auth/me",
+        "/api/dashboard/metrics",
+        "/api/orders",
+        "/api/products",
+        "/api/payments/transfers",
+        "/api/shipping/zones",
+        "/api/staff",
+        "/api/audit-logs",
+        "/api/support/conversations",
+    ],
+)
+def test_protected_endpoints_require_authentication(endpoint: str) -> None:
+    resp = client.get(endpoint)
+    assert resp.status_code == 401
+
+
+def test_customer_and_blocked_staff_rejected_by_load_staff_profile() -> None:
+    from backend.db import DatabaseManager
+
+    with patch.object(DatabaseManager, "mode", new_callable=PropertyMock, return_value="postgres"):
+        with patch(
+            "backend.security.db.query_one",
+            return_value={
+                "id": "u1",
+                "email": "c@example.com",
+                "full_name": "Customer",
+                "phone": None,
+                "avatar_url": None,
+                "role": "customer",
+                "is_blocked": False,
+            },
+        ):
+            token = create_access_token(_make_principal("customer", uid="u1"))
+            resp = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+            assert resp.status_code == 403
+
+        with patch(
+            "backend.security.db.query_one",
+            return_value={
+                "id": "u2",
+                "email": "blocked@shanza.ye",
+                "full_name": "Blocked Staff",
+                "phone": None,
+                "avatar_url": None,
+                "role": "store_manager",
+                "is_blocked": True,
+            },
+        ):
+            token = create_access_token(_make_principal("store_manager", uid="u2"))
+            resp = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+            assert resp.status_code == 403
+
+
+def test_upload_image_extension_validation() -> None:
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin'))}"}
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        bad_resp = client.post(
+            "/api/uploads/image",
+            files={"file": ("malware.exe", b"MZ...", "application/octet-stream")},
+            data={"bucket": "product-images"},
+            headers=admin_headers,
+        )
+        assert bad_resp.status_code == 400
+
+
+def test_rbac_matrix_enforcement_across_roles() -> None:
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal(user_id.replace("role-", ""), uid=user_id)
+
+    def _token_for(role: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {create_access_token(_make_principal(role, uid=f'role-{role}'))}"}
+
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        # support_agent cannot manage staff, audit logs, verify payments, or create products
+        assert client.get("/api/staff", headers=_token_for("support_agent")).status_code == 403
+        assert client.get("/api/audit-logs", headers=_token_for("support_agent")).status_code == 403
+        assert (
+            client.post(
+                "/api/payments/transfers/ord-1/verify",
+                json={"payment_status": "paid"},
+                headers=_token_for("support_agent"),
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/products",
+                json={"name": "Test", "price": 100},
+                headers=_token_for("support_agent"),
+            ).status_code
+            == 403
+        )
+
+        # warehouse_staff cannot access customers or verify payments or broadcast campaigns
+        assert client.get("/api/customers", headers=_token_for("warehouse_staff")).status_code == 403
+        assert (
+            client.post(
+                "/api/payments/transfers/ord-1/verify",
+                json={"payment_status": "paid"},
+                headers=_token_for("warehouse_staff"),
+            ).status_code
+            == 403
+        )
+
+        # store_manager cannot create staff or delete orders (super_admin only)
+        assert (
+            client.post(
+                "/api/staff",
+                json={"email": "x@shanza.ye", "password": "Password123", "full_name": "X", "role": "support_agent"},
+                headers=_token_for("store_manager"),
+            ).status_code
+            == 403
+        )
+        assert client.delete("/api/orders/ord-1", headers=_token_for("store_manager")).status_code == 403
+
+        # support_agent cannot broadcast to 'all', only single user
+        assert (
+            client.post(
+                "/api/notifications/campaigns",
+                json={"title": "Hi", "body": "Promo", "target_audience": "all"},
+                headers=_token_for("support_agent"),
+            ).status_code
+            == 403
+        )
+
+
+def test_dashboard_metrics_hides_profit_from_non_managers() -> None:
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal(user_id.replace("role-", ""), uid=user_id)
+
+    mock_rpc_result = {
+        "ok": True,
+        "kpis": {
+            "total_revenue": 50000,
+            "estimated_profit": 15000,
+            "total_orders": 5,
+            "pending_orders": 2,
+            "awaiting_verification": 1,
+            "new_customers": 3,
+            "aov": 10000,
+            "low_stock_count": 1,
+            "unread_chats": 2,
+        },
+    }
+
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch("backend.routers.dashboard.db.call_rpc", return_value=mock_rpc_result),
+        patch("backend.routers.dashboard.db.query", return_value=[]),
+    ):
+        op_token = {"Authorization": f"Bearer {create_access_token(_make_principal('order_operator', uid='role-order_operator'))}"}
+        op_resp = client.get("/api/dashboard/metrics", headers=op_token)
+        assert op_resp.status_code == 200
+        assert "estimated_profit" not in op_resp.json()["kpis"]
+
+        admin_token = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin', uid='role-super_admin'))}"}
+        admin_resp = client.get("/api/dashboard/metrics", headers=admin_token)
+        assert admin_resp.status_code == 200
+        assert admin_resp.json()["kpis"]["estimated_profit"] == 15000
+
+
+def test_domain_validation_rules() -> None:
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin'))}"}
+
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        # sale_price >= price rejected
+        bad_prod = client.post(
+            "/api/products",
+            json={"name": "Bad Price", "price": 100, "sale_price": 120},
+            headers=admin_headers,
+        )
+        assert bad_prod.status_code == 400
+
+        # percentage coupon > 100% rejected
+        bad_coupon = client.post(
+            "/api/coupons",
+            json={"code": "TOO_MUCH", "discount_type": "percentage", "discount_value": 150},
+            headers=admin_headers,
+        )
+        assert bad_coupon.status_code == 400
+
+        # rejecting payment without reason rejected
+        bad_verify = client.post(
+            "/api/payments/transfers/00000000-0000-0000-0000-000000000001/verify",
+            json={"payment_status": "failed", "note": "   "},
+            headers=admin_headers,
+        )
+        assert bad_verify.status_code == 400
+
+
+def test_order_state_machine_and_rbac_constants() -> None:
+    assert set(STAFF_ROLES) == {
+        "super_admin",
+        "store_manager",
+        "order_operator",
+        "warehouse_staff",
+        "support_agent",
+    }
+    assert set(ORDER_TRANSITIONS["pending"]) == {"confirmed", "cancelled"}
+    assert set(ORDER_TRANSITIONS["shipped"]) == {"delivered", "refunded"}
+    assert ORDER_TRANSITIONS["cancelled"] == ()
+    assert "super_admin" in RBAC_PERMISSIONS["staff.manage"]
+    assert "store_manager" not in RBAC_PERMISSIONS["staff.manage"]
+
+
+def test_sql_migration_files_completeness_and_integrity() -> None:
+    expected_files = [
+        "00_standalone_postgres_init.sql",
+        "01_incremental_migration.sql",
+        "02_rpcs_and_triggers.sql",
+        "03_rls_and_storage.sql",
+        "04_seed_yemen_and_admin.sql",
+        "README.md",
+    ]
+    for fname in expected_files:
+        path = SQL_DIR / fname
+        assert path.exists(), f"Missing SQL file: {fname}"
+        assert path.stat().st_size > 200
+
+    combined_sql = "\n".join((SQL_DIR / f).read_text(encoding="utf-8") for f in expected_files[:-1])
+
+    required_tables = [
+        "profiles", "addresses", "categories", "brands", "products",
+        "product_variations", "inventory_movements", "wishlist", "cart_items",
+        "shipping_zones", "payment_accounts", "coupons", "coupon_usages",
+        "orders", "order_items", "order_status_history", "reviews", "banners",
+        "flash_sales", "flash_sale_items", "support_conversations",
+        "chat_messages", "notification_campaigns", "notifications",
+        "store_settings", "admin_audit_logs",
+    ]
+    for tbl in required_tables:
+        assert tbl in combined_sql, f"Table {tbl} missing from SQL files"
+
+    required_rpcs = [
+        "is_staff()",
+        "has_role(",
+        "generate_order_number()",
+        "validate_coupon(",
+        "create_order_atomic(",
+        "update_order_status(",
+        "verify_order_payment(",
+        "adjust_inventory(",
+        "get_dashboard_metrics(",
+        "sync_chat_conversation()",
+    ]
+    for rpc in required_rpcs:
+        assert rpc in combined_sql, f"RPC {rpc} missing from SQL files"
+
+    yemen_governorates = [
+        "صنعاء", "عدن", "تعز", "إب", "حضرموت", "الحديدة", "مأرب", "ذمار",
+        "لحج", "شبوة", "صعدة", "حجة", "أبين", "المهرة", "سقطرى", "عمران",
+        "الضالع", "البيضاء", "المحويت", "ريمة", "الجوف",
+    ]
+    seed_sql = (SQL_DIR / "04_seed_yemen_and_admin.sql").read_text(encoding="utf-8")
+    for gov in yemen_governorates:
+        assert f"'{gov}'" in seed_sql, f"Governorate {gov} missing from seed SQL"
+    assert "admin@tstore.com" in seed_sql
+    assert "super_admin" in seed_sql
+
+    # Ensure dollar-quoting blocks ($$ / $p$) are balanced in every SQL file
+    for fname in expected_files[:-1]:
+        content = (SQL_DIR / fname).read_text(encoding="utf-8")
+        assert content.count("$$") % 2 == 0, f"Unbalanced $$ in {fname}"
+        assert content.count("$p$") % 2 == 0, f"Unbalanced $p$ in {fname}"
+
+
+def test_upload_valid_png_and_cleanup() -> None:
+    import io
+    from PIL import Image
+
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin'))}"}
+    buf = io.BytesIO()
+    Image.new("RGBA", (2, 2), (255, 0, 0, 255)).save(buf, format="PNG")
+    minimal_png = buf.getvalue()
+
+    uploaded_path: Path | None = None
+    try:
+        with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+            resp = client.post(
+                "/api/uploads/image",
+                files={"file": ("sample.png", minimal_png, "image/png")},
+                data={"bucket": "product-images"},
+                headers=admin_headers,
+            )
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["success"] is True
+        assert payload["bucket"] == "product-images"
+        assert payload["url"].startswith("/static/uploads/product-images/")
+        assert payload["url"].endswith(".png")
+
+        uploaded_path = BASE_DIR / payload["url"].lstrip("/")
+        assert uploaded_path.exists()
+
+        static_resp = client.get(payload["url"])
+        assert static_resp.status_code == 200
+        assert static_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        if uploaded_path and uploaded_path.exists():
+            uploaded_path.unlink()
+
+
+def test_ui_multi_image_gallery_and_material_outlined_fields() -> None:
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+    # Material Outlined Floating-Label CSS and form fields
+    for marker in (".md-field {", ".md-input {", ".md-label {", ".md-field--static", 'class="md-field"'):
+        assert marker in html, f"Missing Material field marker: {marker}"
+
+    # Multi-image product upload & gallery management
+    assert "multiple" in html
+    for fn in ("uploadProductImages(", "setMainProductImage(", "removeProductImage(", "addProductImageUrl("):
+        assert fn in html and fn in js, f"Missing multi-image handler: {fn}"
+
+    # Ensure previous string-spread bug in uploadImageFile is fixed
+    assert "[...(targetObj[targetField]" not in js
+    # Ensure saveProduct provides inline & toast error feedback plus loading state
+    assert "productFormError" in html and "productFormError" in js
+    assert "savingProduct" in html and "savingProduct" in js
+    assert "unhandledrejection" in js
+
+
+def test_tstore_customer_ui_ux_theme_and_assets() -> None:
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    i18n = (BASE_DIR / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
+
+    # TStore theme stylesheet & key customer-app UI/UX structures
+    assert "/static/css/tstore-theme.css" in html
+    for marker in ("ts-primary-header", "ts-heritage-banner", "ts-liquid-tabbar", "ts-yemeni-divider", "orderTimelineSteps()"):
+        assert marker in html, f"Missing TStore UI marker: {marker}"
+
+    assert "orderTimelineSteps()" in js
+    assert "ts-badge ts-badge-" in i18n
+
+    # Verify static CSS & bundled customer fonts are served by FastAPI
+    css_resp = client.get("/static/css/tstore-theme.css")
+    assert css_resp.status_code == 200
+    for token in ("#654321", "#FAF8F3", "#C39A45", "#A64B35", "GoogleSans", "GretaArabic"):
+        assert token in css_resp.text, f"Missing TStore color/font token: {token}"
+
+    for font_file in ("GoogleSans-Regular.ttf", "GretaArabic-SemiBold.ttf"):
+        font_resp = client.get(f"/static/fonts/{font_file}")
+        assert font_resp.status_code == 200
+        assert len(font_resp.content) > 10000
+
+
+def test_full_tstore_compatibility_contracts() -> None:
+    from backend.routers.notifications import CampaignCreateRequest
+    from backend.routers.settings import ALLOWED_UPLOAD_BUCKETS
+
+    # 1. Canonical notification type matches TStore NotificationType ('promotion') while tolerating 'promo'
+    default_req = CampaignCreateRequest(title="عرض العيد", body="خصم 25%")
+    assert default_req.type == "promotion"
+    promo_req = CampaignCreateRequest(title="عرض", body="نص", type="promo")
+    assert promo_req.type == "promo"
+
+    # 2. All TStore + Dashboard storage buckets must match
+    for bucket in (
+        "product-images",
+        "category-images",
+        "brand-logos",
+        "banner-images",
+        "in-app-messages",
+        "avatars",
+        "review-images",
+        "payment-receipts",
+        "chat-attachments",
+    ):
+        assert bucket in ALLOWED_UPLOAD_BUCKETS
+
+    # 3. Invoice / shipping address fallback in template accepts address_line1 & address
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    assert "shipping_address?.address_line1" in html
+    assert "shipping_address?.address" in html
+    assert '<option value="promotion">' in html
+
+
+def test_in_app_messaging_validation_rbac_and_ui() -> None:
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        role = user_id.replace("role-", "") if user_id.startswith("role-") else "super_admin"
+        return _make_principal(role, uid=user_id)
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin'))}"}
+    support_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('support_agent', uid='role-support_agent'))}"}
+
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        # Unauthenticated rejected on admin list
+        assert client.get("/api/in-app-messages").status_code == 401
+
+        # support_agent cannot create/modify marketing in-app messages (403)
+        assert (
+            client.post(
+                "/api/in-app-messages",
+                json={"campaign_name": "Promo", "layout": "card", "title": "Hi"},
+                headers=support_headers,
+            ).status_code
+            == 403
+        )
+
+        # Validation: invalid layout
+        assert (
+            client.post(
+                "/api/in-app-messages",
+                json={"campaign_name": "Bad Layout", "layout": "popup_weird", "title": "Hi"},
+                headers=admin_headers,
+            ).status_code
+            == 400
+        )
+
+        # Validation: invalid hex color
+        assert (
+            client.post(
+                "/api/in-app-messages",
+                json={"campaign_name": "Bad Color", "layout": "card", "title": "Hi", "bg_color": "red"},
+                headers=admin_headers,
+            ).status_code
+            == 400
+        )
+
+        # Validation: image_only requires portrait_image_url
+        assert (
+            client.post(
+                "/api/in-app-messages",
+                json={"campaign_name": "Image Only No Img", "layout": "image_only"},
+                headers=admin_headers,
+            ).status_code
+            == 400
+        )
+
+        # Validation: non-image_only requires title
+        assert (
+            client.post(
+                "/api/in-app-messages",
+                json={"campaign_name": "Card No Title", "layout": "card", "title": "  "},
+                headers=admin_headers,
+            ).status_code
+            == 400
+        )
+
+        # Validation: ends_at <= starts_at rejected
+        assert (
+            client.post(
+                "/api/in-app-messages",
+                json={
+                    "campaign_name": "Bad Dates",
+                    "layout": "card",
+                    "title": "Hi",
+                    "starts_at": "2026-12-10T10:00:00Z",
+                    "ends_at": "2026-12-09T10:00:00Z",
+                },
+                headers=admin_headers,
+            ).status_code
+            == 400
+        )
+
+    # UI composer, layouts, and device preview markers in templates & JS
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    i18n = (BASE_DIR / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
+
+    for marker in ("in_app_messages", "openInAppComposer(", "uploadInAppImage(", "openInAppDeviceTest(", "inAppPreviewMode"):
+        assert marker in html and marker in js, f"Missing In-App Messaging marker: {marker}"
+    assert "In-App Messaging" in i18n and "الرسائل داخل التطبيق" in i18n
+    assert "options.body instanceof FormData" in js
+    assert "Array.isArray(data.detail)" in js
+
+    # SQL migration completeness
+    inc_sql = (SQL_DIR / "01_incremental_migration.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS public.in_app_messages" in inc_sql
+
+
+def test_in_app_messaging_live_postgres_crud_and_tracking() -> None:
+    """End-to-end PostgreSQL roundtrip for In-App Messaging create, list, active, track, status, delete."""
+    from backend.db import db
+
+    if db.mode != "postgres":
+        pytest.skip("Requires local PostgreSQL mode")
+
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin', uid='d1000000-0000-0000-0000-000000000001'))}"}
+    created_id: str | None = None
+
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        try:
+            create_resp = client.post(
+                "/api/in-app-messages",
+                json={
+                    "campaign_name": "Pytest E2E In-App Campaign",
+                    "layout": "modal",
+                    "bg_color": "#FFFFFF",
+                    "text_color": "#1E1915",
+                    "title": "عرض خاص للتطبيق",
+                    "body": "خصم فوري على الطلب الأول",
+                    "portrait_image_url": "/static/placeholders/banner-default.svg",
+                    "same_landscape_image": True,
+                    "primary_button_text": "اطلب الآن",
+                    "primary_button_text_color": "#654321",
+                    "primary_button_action": "/offers",
+                    "target_audience": "all",
+                    "trigger_event": "on_app_open",
+                    "frequency_limit": "once_per_device",
+                    "status": "active",
+                },
+                headers=admin_headers,
+            )
+            assert create_resp.status_code == 200
+            created = create_resp.json()["data"]
+            created_id = created["id"]
+            assert created["layout"] == "modal"
+            assert created["status"] == "active"
+
+            # Public active endpoint includes the campaign
+            active_resp = client.get("/api/in-app-messages/active?trigger_event=on_app_open")
+            assert active_resp.status_code == 200
+            active_ids = [item["id"] for item in active_resp.json()["data"]]
+            assert created_id in active_ids
+
+            # Telemetry tracking increments counters
+            imp_resp = client.post(f"/api/in-app-messages/{created_id}/track", json={"event_type": "impression"})
+            assert imp_resp.status_code == 200
+            assert imp_resp.json()["data"]["impressions_count"] == 1
+
+            clk_resp = client.post(f"/api/in-app-messages/{created_id}/track", json={"event_type": "click"})
+            assert clk_resp.status_code == 200
+            assert clk_resp.json()["data"]["clicks_count"] == 1
+
+            # Pause campaign & verify hidden from active endpoint
+            pause_resp = client.patch(
+                f"/api/in-app-messages/{created_id}/status",
+                json={"status": "paused"},
+                headers=admin_headers,
+            )
+            assert pause_resp.status_code == 200
+            assert pause_resp.json()["data"]["status"] == "paused"
+
+            active_after_pause = client.get("/api/in-app-messages/active?trigger_event=on_app_open")
+            assert created_id not in [item["id"] for item in active_after_pause.json()["data"]]
+        finally:
+            if created_id:
+                client.delete(f"/api/in-app-messages/{created_id}", headers=admin_headers)
+
+
+def test_yemeni_product_flag_ui_and_live_postgres_filter() -> None:
+    """Verify is_yemeni UI controls, SQL schema, and end-to-end Postgres filtering."""
+    from backend.db import db
+
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    inc_sql = (SQL_DIR / "01_incremental_migration.sql").read_text(encoding="utf-8")
+
+    assert "productForm.is_yemeni" in html
+    assert "منتج يمني" in html
+    assert "productsFilter.is_yemeni" in html and "is_yemeni" in js
+    assert "is_yemeni" in inc_sql
+
+    if db.mode != "postgres":
+        pytest.skip("Requires local PostgreSQL mode")
+
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token(_make_principal('super_admin', uid='d1000000-0000-0000-0000-000000000001'))}"}
+    yemeni_id: str | None = None
+    regular_id: str | None = None
+
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        try:
+            y_resp = client.post(
+                "/api/products",
+                json={
+                    "name": "Yemeni Sidr Honey",
+                    "name_ar": "عسل سدر دوعني",
+                    "price": 25000,
+                    "stock": 10,
+                    "is_yemeni": True,
+                    "is_active": True,
+                },
+                headers=admin_headers,
+            )
+            assert y_resp.status_code == 200
+            yemeni_id = y_resp.json()["data"]["id"]
+            assert y_resp.json()["data"]["is_yemeni"] is True
+
+            r_resp = client.post(
+                "/api/products",
+                json={
+                    "name": "Regular Product",
+                    "price": 5000,
+                    "stock": 10,
+                    "is_yemeni": False,
+                    "is_active": True,
+                },
+                headers=admin_headers,
+            )
+            assert r_resp.status_code == 200
+            regular_id = r_resp.json()["data"]["id"]
+            assert r_resp.json()["data"]["is_yemeni"] is False
+
+            admin_list = client.get("/api/products?is_yemeni=true&page_size=200", headers=admin_headers)
+            assert admin_list.status_code == 200
+            admin_ids = {p["id"] for p in admin_list.json()["data"]}
+            assert yemeni_id in admin_ids
+            assert regular_id not in admin_ids
+
+            mobile_list = client.get("/api/mobile/products?is_yemeni=true&limit=100")
+            assert mobile_list.status_code == 200
+            mobile_ids = {p["id"] for p in mobile_list.json()["data"]}
+            assert yemeni_id in mobile_ids
+            assert regular_id not in mobile_ids
+
+            upd = client.put(
+                f"/api/products/{yemeni_id}",
+                json={
+                    "name": "Yemeni Sidr Honey",
+                    "name_ar": "عسل سدر دوعني",
+                    "price": 25000,
+                    "stock": 10,
+                    "is_yemeni": False,
+                    "is_active": True,
+                },
+                headers=admin_headers,
+            )
+            assert upd.status_code == 200
+            assert upd.json()["data"]["is_yemeni"] is False
+
+            mobile_after = client.get("/api/mobile/products?is_yemeni=true&limit=100")
+            assert mobile_after.status_code == 200
+            assert yemeni_id not in {p["id"] for p in mobile_after.json()["data"]}
+        finally:
+            if yemeni_id:
+                client.delete(f"/api/products/{yemeni_id}", headers=admin_headers)
+            if regular_id:
+                client.delete(f"/api/products/{regular_id}", headers=admin_headers)
+
+
+def test_cloud_postgres_url_normalization_readiness_and_supabase_storage() -> None:
+    """Verify cloud DB SSL normalization, readiness endpoint, PaaS hosts, and Supabase Storage upload/signing."""
+    from dataclasses import replace
+    from backend import config as cfg
+    from backend import uploads as up
+    from backend.db import normalize_database_url
+
+    # 1. Local hosts do not force sslmode; remote cloud hosts enforce sslmode=require
+    assert "sslmode" not in normalize_database_url("postgresql://postgres:pw@127.0.0.1:55432/shanza")
+    assert "sslmode" not in normalize_database_url("postgresql://postgres:pw@postgres:5432/shanza")
+    remote_norm = normalize_database_url("postgresql://postgres:pw@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres")
+    assert "sslmode=require" in remote_norm
+
+    # 2. Readiness endpoint reports DB status cleanly
+    ready_resp = client.get("/api/health/ready")
+    assert ready_resp.status_code in (200, 503)
+    assert "ok" in ready_resp.json()
+
+    # 3. PaaS hostname auto-detection in load_settings()
+    with patch.dict("os.environ", {"RENDER_EXTERNAL_HOSTNAME": "shanza-api.onrender.com", "TRUSTED_HOSTS": "api.shanza.ye"}):
+        loaded = cfg.load_settings()
+        assert "https://shanza-api.onrender.com" in loaded.cors_origins
+        assert "shanza-api.onrender.com" in loaded.trusted_hosts
+        assert "127.0.0.1" in loaded.trusted_hosts
+
+    # 4. Supabase Storage public & private upload + signed URL generation (mocked HTTP)
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color=(101, 67, 33)).save(buf, format="PNG")
+    minimal_png = buf.getvalue()
+    fake_settings = replace(
+        up.settings,
+        supabase_url="https://demo.supabase.co",
+        supabase_service_role_key="service-role-secret",
+        supabase_storage_enabled=True,
+        media_storage_backend="supabase",
+    )
+
+    def _fake_sb_req(method: str, path: str, **kwargs):
+        if path.startswith("/storage/v1/object/sign/"):
+            return 200, b'{"signedURL":"/object/sign/payment-receipts/demo.png?token=abc"}'
+        return 200, b"{}"
+
+    with (
+        patch.object(up, "settings", fake_settings),
+        patch.object(up, "_supabase_request", side_effect=_fake_sb_req),
+    ):
+        pub_saved = up.save_validated_image("product-images", minimal_png, "item.png")
+        assert pub_saved["url"].startswith("https://demo.supabase.co/storage/v1/object/public/product-images/")
+
+        priv_saved = up.save_validated_image("payment-receipts", minimal_png, "receipt.png")
+        assert priv_saved["storage_ref"].startswith("sb-private://payment-receipts/")
+        assert priv_saved["url"].startswith("https://demo.supabase.co/storage/v1/object/sign/payment-receipts/")
+
+        resigned = up.sign_media_url(priv_saved["storage_ref"])
+        assert resigned is not None and resigned.startswith("https://demo.supabase.co/storage/v1/object/sign/")
+
+    # 5. Pure PostgreSQL persistent media storage roundtrip (public & private buckets)
+    from backend.db import db
+
+    if db.mode == "postgres":
+        pg_settings = replace(up.settings, media_storage_backend="postgres", supabase_storage_enabled=False)
+        with patch.object(up, "settings", pg_settings):
+            pg_pub = up.save_validated_image("product-images", minimal_png, "pg_item.png")
+            assert pg_pub["url"].startswith("/api/media/public/product-images/")
+            pub_resp = client.get(pg_pub["url"])
+            assert pub_resp.status_code == 200
+            assert pub_resp.headers["content-type"] == "image/png"
+            assert len(pub_resp.content) > 0
+
+            pg_priv = up.save_validated_image("payment-receipts", minimal_png, "pg_receipt.png")
+            assert pg_priv["storage_ref"].startswith("private://payment-receipts/")
+            assert pg_priv["url"].startswith("/api/media/private/payment-receipts/")
+            unauth_priv = client.get(pg_priv["url"].split("?", 1)[0])
+            assert unauth_priv.status_code == 403
+            auth_priv = client.get(pg_priv["url"])
+            assert auth_priv.status_code == 200
+            assert auth_priv.headers["content-type"] == "image/png"
+
+            db.execute(
+                "DELETE FROM public.media_files WHERE filename IN (%s, %s)",
+                (pg_pub["filename"], pg_priv["filename"]),
+            )
+
+
+
+
+
+

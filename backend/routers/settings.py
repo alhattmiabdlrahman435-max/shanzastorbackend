@@ -1,0 +1,261 @@
+"""Store settings, admin audit logs, system diagnostics, and safe media uploads router."""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from backend.config import settings
+from backend.db import adapt_jsonb, db
+from backend.helpers import build_pagination, serialize_row, serialize_rows
+from backend.security import StaffPrincipal, extract_token, get_current_staff, decode_access_token, load_staff_profile, require_permission
+from backend.uploads import (
+    ALLOWED_UPLOAD_BUCKETS,
+    PRIVATE_BUCKETS,
+    load_media_from_postgres,
+    resolve_private_media_path,
+    resolve_public_media_path,
+    save_validated_image,
+    stream_read_upload,
+    verify_private_media_signature,
+)
+
+router = APIRouter(prefix="/api", tags=["Settings & System"])
+
+_BUCKET_UPLOAD_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "product-images": ("catalog.write",),
+    "category-images": ("catalog.write",),
+    "brand-logos": ("catalog.write",),
+    "banner-images": ("marketing.write",),
+    "in-app-messages": ("marketing.write",),
+    "payment-receipts": ("payments.verify", "orders.create"),
+    "chat-attachments": ("support.write",),
+    "avatars": ("settings.read",),
+    "review-images": ("catalog.write",),
+    "general": ("catalog.write", "marketing.write", "settings.write"),
+}
+
+
+@router.get("/health")
+def public_health() -> dict:
+    return {
+        "ok": True,
+        "service": "shanza-admin",
+        "db_mode": db.mode,
+        "storage": settings.media_storage_backend,
+    }
+
+
+@router.get("/health/ready")
+def readiness_health() -> JSONResponse:
+    health = db.check_health()
+    ready = bool(health.get("connected") and health.get("schema_ready"))
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"ok": ready, **health},
+    )
+
+
+@router.get("/system/status")
+def system_status(staff: StaffPrincipal = Depends(require_permission("settings.read"))) -> dict:
+    health = db.check_health()
+    return {"success": True, "data": health}
+
+
+@router.get("/settings")
+def list_settings(staff: StaffPrincipal = Depends(require_permission("settings.read"))) -> dict:
+    rows = db.query("SELECT * FROM public.store_settings ORDER BY key ASC", actor_id=staff.id)
+    return {"success": True, "data": serialize_rows(rows)}
+
+
+@router.put("/settings/{key}")
+def update_setting(
+    key: str,
+    payload: dict[str, Any] = Body(...),
+    staff: StaffPrincipal = Depends(require_permission("settings.write")),
+) -> dict:
+    value = payload.get("value", payload)
+    description = payload.get("description")
+    old = db.query_one("SELECT value FROM public.store_settings WHERE key = %s", (key,), actor_id=staff.id)
+    row = db.query_one(
+        """
+        INSERT INTO public.store_settings (key, value, description, updated_by, updated_at)
+        VALUES (%s, %s, %s, %s, NOW())
+        ON CONFLICT (key) DO UPDATE SET
+          value = EXCLUDED.value,
+          description = COALESCE(EXCLUDED.description, public.store_settings.description),
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()
+        RETURNING *
+        """,
+        (key, adapt_jsonb(value), description, staff.id),
+        actor_id=staff.id,
+    )
+    db.audit(
+        staff.id,
+        "setting.updated",
+        "store_setting",
+        key,
+        old_data=old["value"] if old else None,
+        new_data=value,
+    )
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.get("/audit-logs")
+def list_audit_logs(
+    entity_type: Optional[str] = None,
+    action: Optional[str] = None,
+    actor_id: Optional[str] = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=30, ge=1, le=200),
+    staff: StaffPrincipal = Depends(require_permission("audit.read")),
+) -> dict:
+    conditions = ["1=1"]
+    params: list[Any] = []
+    if entity_type:
+        conditions.append("al.entity_type = %s")
+        params.append(entity_type)
+    if action:
+        conditions.append("al.action ILIKE %s")
+        params.append(f"%{action.strip()}%")
+    if actor_id:
+        conditions.append("al.actor_id = %s")
+        params.append(actor_id)
+
+    where_sql = " AND ".join(conditions)
+    total_row = db.query_one(
+        f"SELECT COUNT(*)::int AS total FROM public.admin_audit_logs al WHERE {where_sql}",
+        tuple(params),
+        actor_id=staff.id,
+    )
+    total = total_row["total"] if total_row else 0
+    offset = (page - 1) * page_size
+
+    rows = db.query(
+        f"""
+        SELECT al.*, p.full_name AS actor_name, p.email AS actor_email, p.role AS actor_role
+        FROM public.admin_audit_logs al
+        LEFT JOIN public.profiles p ON p.id = al.actor_id
+        WHERE {where_sql}
+        ORDER BY al.created_at DESC
+        LIMIT %s OFFSET %s
+        """,
+        (*params, page_size, offset),
+        actor_id=staff.id,
+    )
+    return build_pagination(rows, total, page, page_size)
+
+
+@router.post("/uploads/image")
+async def upload_image(
+    file: UploadFile = File(...),
+    bucket: str = Form(default="general"),
+    staff: StaffPrincipal = Depends(get_current_staff),
+) -> dict:
+    clean_bucket = bucket if bucket in ALLOWED_UPLOAD_BUCKETS else "general"
+    required_perms = _BUCKET_UPLOAD_PERMISSIONS.get(clean_bucket, ("catalog.write",))
+    if not any(staff.can(p) for p in required_perms):
+        raise HTTPException(
+            status_code=403,
+            detail=f"ليس لديك صلاحية رفع ملفات في المجلد ({clean_bucket})",
+        )
+
+    content = await stream_read_upload(file)
+    saved = save_validated_image(clean_bucket, content, file.filename)
+
+    return {
+        "success": True,
+        "bucket": saved["bucket"],
+        "filename": saved["filename"],
+        "url": saved["url"],
+    }
+
+
+@router.get("/media/public/{bucket}/{filename}")
+def serve_public_media(bucket: str, filename: str) -> Response:
+    if bucket not in ALLOWED_UPLOAD_BUCKETS or bucket in PRIVATE_BUCKETS:
+        raise HTTPException(status_code=404, detail="الملف غير موجود")
+
+    filepath = resolve_public_media_path(bucket, filename)
+    if filepath:
+        return FileResponse(
+            path=str(filepath),
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    pg_media = load_media_from_postgres(bucket, filename)
+    if pg_media and not pg_media.get("is_private"):
+        headers = {
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if pg_media.get("sha256"):
+            headers["ETag"] = f'"{pg_media["sha256"]}"'
+        return Response(
+            content=pg_media["data"],
+            media_type=str(pg_media["content_type"]),
+            headers=headers,
+        )
+
+    raise HTTPException(status_code=404, detail="الملف غير موجود")
+
+
+@router.get("/media/private/{bucket}/{filename}")
+def serve_private_media(
+    bucket: str,
+    filename: str,
+    request: Request,
+    exp: Optional[int] = Query(default=None),
+    sig: Optional[str] = Query(default=None),
+) -> Response:
+    if bucket not in PRIVATE_BUCKETS:
+        raise HTTPException(status_code=404, detail="الملف غير موجود")
+
+    authorized = False
+    if exp is not None and sig:
+        authorized = verify_private_media_signature(bucket, filename, exp, sig)
+
+    if not authorized:
+        token = extract_token(request)
+        if token:
+            try:
+                claims = decode_access_token(token)
+                if claims.get("scope") != "mobile" and claims.get("sub"):
+                    staff = load_staff_profile(str(claims["sub"]))
+                    needed = "payments.read" if bucket == "payment-receipts" else "support.read"
+                    if staff.can(needed):
+                        authorized = True
+            except Exception:
+                authorized = False
+
+    if not authorized:
+        raise HTTPException(status_code=403, detail="غير مصرح بالوصول إلى هذا الملف")
+
+    filepath = resolve_private_media_path(bucket, filename)
+    if filepath:
+        return FileResponse(
+            path=str(filepath),
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    pg_media = load_media_from_postgres(bucket, filename)
+    if pg_media:
+        return Response(
+            content=pg_media["data"],
+            media_type=str(pg_media["content_type"]),
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    raise HTTPException(status_code=404, detail="الملف غير موجود")

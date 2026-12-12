@@ -1,0 +1,13 @@
+.env
+.pgdata/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+static/uploads/*
+!static/uploads/.gitkeep
+private_uploads/
+firebase-service-account.json
+*firebase-adminsdk*.json
+store_cache.json
+deploy/backups/

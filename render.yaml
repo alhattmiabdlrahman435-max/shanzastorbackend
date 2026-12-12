@@ -1,0 +1,34 @@
+# Render Blueprint for SHANZA (TStore) FastAPI Backend + Admin Dashboard (Free Tier)
+# Connect your GitHub repo in Render -> Blueprints, then paste your PostgreSQL DATABASE_URL (e.g. Neon Free Tier).
+services:
+  - type: web
+    name: shanza-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: MEDIA_STORAGE_BACKEND
+        value: postgres
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: AUTH_TOKEN_TTL_HOURS
+        value: "24"
+      - key: MOBILE_ACCESS_TOKEN_TTL_HOURS
+        value: "12"
+      - key: REFRESH_TOKEN_TTL_DAYS
+        value: "30"
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TRUSTED_HOSTS
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false

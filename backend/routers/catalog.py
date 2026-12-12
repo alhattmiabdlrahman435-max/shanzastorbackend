@@ -1,0 +1,751 @@
+"""Catalog, variations, categories tree, brands, and inventory ledger router."""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from backend.config import INVENTORY_REASONS
+from backend.db import adapt_jsonb, db
+from backend.helpers import build_pagination, serialize_row, serialize_rows, slugify
+from backend.security import StaffPrincipal, require_permission
+
+router = APIRouter(prefix="/api", tags=["Catalog & Inventory"])
+
+
+# ==================== SCHEMAS ====================
+class CategoryPayload(BaseModel):
+    name: str = Field(..., min_length=1)
+    name_ar: Optional[str] = None
+    name_en: Optional[str] = None
+    slug: Optional[str] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    parent_id: Optional[str] = None
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class BrandPayload(BaseModel):
+    name: str = Field(..., min_length=1)
+    name_ar: Optional[str] = None
+    name_en: Optional[str] = None
+    slug: Optional[str] = None
+    description: Optional[str] = None
+    logo_url: Optional[str] = None
+    is_featured: bool = False
+    is_active: bool = True
+
+
+class ProductPayload(BaseModel):
+    sku: Optional[str] = None
+    name: str = Field(..., min_length=1)
+    name_ar: Optional[str] = None
+    name_en: Optional[str] = None
+    description: Optional[str] = None
+    description_ar: Optional[str] = None
+    description_en: Optional[str] = None
+    price: float = Field(..., ge=0)
+    sale_price: Optional[float] = Field(default=None, ge=0)
+    cost_price: float = Field(default=0, ge=0)
+    category_id: Optional[str] = None
+    brand_id: Optional[str] = None
+    stock: int = Field(default=0, ge=0)
+    low_stock_threshold: int = Field(default=10, ge=0)
+    has_variations: bool = False
+    thumbnail: Optional[str] = None
+    images: list[str] = Field(default_factory=list)
+    is_featured: bool = False
+    is_yemeni: bool = False
+    is_active: bool = True
+    attributes: Optional[dict[str, Any]] = None
+
+
+class VariationPayload(BaseModel):
+    sku: Optional[str] = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    price: float = Field(..., ge=0)
+    sale_price: Optional[float] = Field(default=None, ge=0)
+    stock: int = Field(default=0, ge=0)
+    image_url: Optional[str] = None
+    is_active: bool = True
+
+
+class InventoryAdjustRequest(BaseModel):
+    product_id: str
+    variation_id: Optional[str] = None
+    change_qty: int
+    reason: str
+    notes: str = Field(..., min_length=2)
+
+
+# ==================== CATEGORIES ====================
+@router.get("/categories")
+def list_categories(staff: StaffPrincipal = Depends(require_permission("catalog.read"))) -> dict:
+    rows = db.query(
+        """
+        SELECT c.*, COUNT(p.id)::int AS products_count
+        FROM public.categories c
+        LEFT JOIN public.products p ON p.category_id = c.id
+        GROUP BY c.id
+        ORDER BY c.sort_order ASC, c.created_at ASC
+        """,
+        actor_id=staff.id,
+    )
+    items = serialize_rows(rows)
+    by_id = {item["id"]: {**item, "children": []} for item in items}
+    roots: list[dict[str, Any]] = []
+    for item in items:
+        node = by_id[item["id"]]
+        pid = item.get("parent_id")
+        if pid and pid in by_id:
+            by_id[pid]["children"].append(node)
+        else:
+            roots.append(node)
+    return {"success": True, "data": items, "tree": roots}
+
+
+@router.post("/categories")
+def create_category(
+    payload: CategoryPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    slug = payload.slug or slugify(payload.name_en or payload.name)
+    row = db.query_one(
+        """
+        INSERT INTO public.categories (name, name_ar, name_en, slug, description, image_url, parent_id, sort_order, is_active)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING *
+        """,
+        (
+            payload.name.strip(),
+            payload.name_ar or payload.name.strip(),
+            payload.name_en or payload.name.strip(),
+            slug,
+            payload.description,
+            payload.image_url,
+            payload.parent_id or None,
+            payload.sort_order,
+            payload.is_active,
+        ),
+        actor_id=staff.id,
+    )
+    db.audit(staff.id, "category.created", "category", row["id"], new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.put("/categories/{cat_id}")
+def update_category(
+    cat_id: str,
+    payload: CategoryPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    if payload.parent_id == cat_id:
+        raise HTTPException(status_code=400, detail="لا يمكن أن يكون التصنيف أباً لنفسه")
+    slug = payload.slug or slugify(payload.name_en or payload.name)
+    row = db.query_one(
+        """
+        UPDATE public.categories
+        SET name = %s, name_ar = %s, name_en = %s, slug = %s, description = %s,
+            image_url = %s, parent_id = %s, sort_order = %s, is_active = %s, updated_at = NOW()
+        WHERE id = %s
+        RETURNING *
+        """,
+        (
+            payload.name.strip(),
+            payload.name_ar or payload.name.strip(),
+            payload.name_en or payload.name.strip(),
+            slug,
+            payload.description,
+            payload.image_url,
+            payload.parent_id or None,
+            payload.sort_order,
+            payload.is_active,
+            cat_id,
+        ),
+        actor_id=staff.id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="التصنيف غير موجود")
+    db.audit(staff.id, "category.updated", "category", cat_id, new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.delete("/categories/{cat_id}")
+def delete_category(
+    cat_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    deleted = db.query_one("DELETE FROM public.categories WHERE id = %s RETURNING id, name", (cat_id,), actor_id=staff.id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="التصنيف غير موجود")
+    db.audit(staff.id, "category.deleted", "category", cat_id, old_data=deleted)
+    return {"success": True, "id": cat_id}
+
+
+# ==================== BRANDS ====================
+@router.get("/brands")
+def list_brands(staff: StaffPrincipal = Depends(require_permission("catalog.read"))) -> dict:
+    rows = db.query(
+        """
+        SELECT b.*, COUNT(p.id)::int AS products_count
+        FROM public.brands b
+        LEFT JOIN public.products p ON p.brand_id = b.id
+        GROUP BY b.id
+        ORDER BY b.is_featured DESC, b.name ASC
+        """,
+        actor_id=staff.id,
+    )
+    return {"success": True, "data": serialize_rows(rows)}
+
+
+@router.post("/brands")
+def create_brand(
+    payload: BrandPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    slug = payload.slug or slugify(payload.name_en or payload.name)
+    row = db.query_one(
+        """
+        INSERT INTO public.brands (name, name_ar, name_en, slug, description, logo_url, is_featured, is_active)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING *
+        """,
+        (
+            payload.name.strip(),
+            payload.name_ar or payload.name.strip(),
+            payload.name_en or payload.name.strip(),
+            slug,
+            payload.description,
+            payload.logo_url,
+            payload.is_featured,
+            payload.is_active,
+        ),
+        actor_id=staff.id,
+    )
+    db.audit(staff.id, "brand.created", "brand", row["id"], new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.put("/brands/{brand_id}")
+def update_brand(
+    brand_id: str,
+    payload: BrandPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    slug = payload.slug or slugify(payload.name_en or payload.name)
+    row = db.query_one(
+        """
+        UPDATE public.brands
+        SET name = %s, name_ar = %s, name_en = %s, slug = %s, description = %s,
+            logo_url = %s, is_featured = %s, is_active = %s, updated_at = NOW()
+        WHERE id = %s
+        RETURNING *
+        """,
+        (
+            payload.name.strip(),
+            payload.name_ar or payload.name.strip(),
+            payload.name_en or payload.name.strip(),
+            slug,
+            payload.description,
+            payload.logo_url,
+            payload.is_featured,
+            payload.is_active,
+            brand_id,
+        ),
+        actor_id=staff.id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="العلامة التجارية غير موجودة")
+    db.audit(staff.id, "brand.updated", "brand", brand_id, new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.delete("/brands/{brand_id}")
+def delete_brand(
+    brand_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    deleted = db.query_one("DELETE FROM public.brands WHERE id = %s RETURNING id, name", (brand_id,), actor_id=staff.id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="العلامة التجارية غير موجودة")
+    db.audit(staff.id, "brand.deleted", "brand", brand_id, old_data=deleted)
+    return {"success": True, "id": brand_id}
+
+
+# ==================== PRODUCTS ====================
+@router.get("/products")
+def list_products(
+    search: Optional[str] = None,
+    category_id: Optional[str] = None,
+    brand_id: Optional[str] = None,
+    is_featured: Optional[bool] = None,
+    is_yemeni: Optional[bool] = None,
+    on_sale: Optional[bool] = None,
+    stock_status: str = Query(default="all"),
+    is_active: Optional[bool] = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    staff: StaffPrincipal = Depends(require_permission("catalog.read")),
+) -> dict:
+    conditions = ["1=1"]
+    params: list[Any] = []
+
+    if search:
+        like = f"%{search.strip()}%"
+        conditions.append("(p.name ILIKE %s OR p.name_ar ILIKE %s OR p.name_en ILIKE %s OR p.sku ILIKE %s)")
+        params.extend([like, like, like, like])
+    if category_id:
+        conditions.append("p.category_id = %s")
+        params.append(category_id)
+    if brand_id:
+        conditions.append("p.brand_id = %s")
+        params.append(brand_id)
+    if is_featured is not None:
+        conditions.append("p.is_featured = %s")
+        params.append(is_featured)
+    if is_yemeni is not None:
+        conditions.append("p.is_yemeni = %s")
+        params.append(is_yemeni)
+    if on_sale:
+        conditions.append("p.sale_price IS NOT NULL AND p.sale_price < p.price")
+    if is_active is not None:
+        conditions.append("p.is_active = %s")
+        params.append(is_active)
+    if stock_status == "low":
+        conditions.append("p.stock > 0 AND p.stock <= p.low_stock_threshold")
+    elif stock_status == "out":
+        conditions.append("p.stock <= 0")
+    elif stock_status == "in":
+        conditions.append("p.stock > p.low_stock_threshold")
+
+    where_sql = " AND ".join(conditions)
+    count_row = db.query_one(
+        f"SELECT COUNT(*)::int AS total FROM public.products p WHERE {where_sql}",
+        tuple(params),
+        actor_id=staff.id,
+    )
+    total = count_row["total"] if count_row else 0
+
+    offset = (page - 1) * page_size
+    rows = db.query(
+        f"""
+        SELECT
+          p.*,
+          c.name AS category_name, c.name_ar AS category_name_ar,
+          b.name AS brand_name, b.name_ar AS brand_name_ar,
+          (SELECT COUNT(*)::int FROM public.product_variations pv WHERE pv.product_id = p.id) AS variations_count
+        FROM public.products p
+        LEFT JOIN public.categories c ON c.id = p.category_id
+        LEFT JOIN public.brands b ON b.id = p.brand_id
+        WHERE {where_sql}
+        ORDER BY p.created_at DESC
+        LIMIT %s OFFSET %s
+        """,
+        (*params, page_size, offset),
+        actor_id=staff.id,
+    )
+    return build_pagination(rows, total, page, page_size)
+
+
+@router.get("/products/{product_id}")
+def get_product_detail(
+    product_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.read")),
+) -> dict:
+    product = db.query_one(
+        """
+        SELECT p.*, c.name AS category_name, c.name_ar AS category_name_ar,
+               b.name AS brand_name, b.name_ar AS brand_name_ar
+        FROM public.products p
+        LEFT JOIN public.categories c ON c.id = p.category_id
+        LEFT JOIN public.brands b ON b.id = p.brand_id
+        WHERE p.id = %s
+        """,
+        (product_id,),
+        actor_id=staff.id,
+    )
+    if not product:
+        raise HTTPException(status_code=404, detail="المنتج غير موجود")
+
+    variations = db.query(
+        "SELECT * FROM public.product_variations WHERE product_id = %s ORDER BY created_at ASC",
+        (product_id,),
+        actor_id=staff.id,
+    )
+    movements = db.query(
+        """
+        SELECT im.*, pr.full_name AS actor_name
+        FROM public.inventory_movements im
+        LEFT JOIN public.profiles pr ON pr.id = im.created_by
+        WHERE im.product_id = %s
+        ORDER BY im.created_at DESC
+        LIMIT 25
+        """,
+        (product_id,),
+        actor_id=staff.id,
+    )
+    return {
+        "success": True,
+        "data": serialize_row(product),
+        "variations": serialize_rows(variations),
+        "movements": serialize_rows(movements),
+    }
+
+
+@router.post("/products")
+def create_product(
+    payload: ProductPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    if payload.sale_price is not None and payload.sale_price >= payload.price:
+        raise HTTPException(status_code=400, detail="سعر العرض يجب أن يكون أقل من السعر الأساسي")
+
+    images = payload.images or ([payload.thumbnail] if payload.thumbnail else [])
+    thumbnail = payload.thumbnail or (images[0] if images else None)
+
+    with db.transaction(actor_id=staff.id) as conn:
+        row = conn.execute(
+            """
+            INSERT INTO public.products (
+              sku, name, name_ar, name_en, description, description_ar, description_en,
+              price, sale_price, cost_price, category_id, brand_id,
+              stock, low_stock_threshold, has_variations, thumbnail, images,
+              is_featured, is_yemeni, is_active, attributes
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                payload.sku or None,
+                payload.name.strip(),
+                payload.name_ar or payload.name.strip(),
+                payload.name_en or payload.name.strip(),
+                payload.description,
+                payload.description_ar or payload.description,
+                payload.description_en or payload.description,
+                payload.price,
+                payload.sale_price,
+                payload.cost_price,
+                payload.category_id or None,
+                payload.brand_id or None,
+                payload.stock,
+                payload.low_stock_threshold,
+                payload.has_variations,
+                thumbnail,
+                images,
+                payload.is_featured,
+                payload.is_yemeni,
+                payload.is_active,
+                adapt_jsonb(payload.attributes),
+            ),
+        ).fetchone()
+
+        if row and payload.stock > 0:
+            conn.execute(
+                """
+                INSERT INTO public.inventory_movements (product_id, change_qty, balance_after, reason, notes, created_by)
+                VALUES (%s, %s, %s, 'initial', 'رصيد افتتاحي عند إنشاء المنتج', %s)
+                """,
+                (row["id"], payload.stock, payload.stock, staff.id),
+            )
+
+    db.audit(staff.id, "product.created", "product", row["id"], new_data={"name": payload.name, "price": payload.price})
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.put("/products/{product_id}")
+def update_product(
+    product_id: str,
+    payload: ProductPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    if payload.sale_price is not None and payload.sale_price >= payload.price:
+        raise HTTPException(status_code=400, detail="سعر العرض يجب أن يكون أقل من السعر الأساسي")
+
+    images = payload.images or ([payload.thumbnail] if payload.thumbnail else [])
+    thumbnail = payload.thumbnail or (images[0] if images else None)
+
+    with db.transaction(actor_id=staff.id) as conn:
+        prev = conn.execute(
+            "SELECT stock FROM public.products WHERE id = %s FOR UPDATE",
+            (product_id,),
+        ).fetchone()
+        if not prev:
+            raise HTTPException(status_code=404, detail="المنتج غير موجود")
+
+        row = conn.execute(
+            """
+            UPDATE public.products
+            SET sku = %s, name = %s, name_ar = %s, name_en = %s,
+                description = %s, description_ar = %s, description_en = %s,
+                price = %s, sale_price = %s, cost_price = %s,
+                category_id = %s, brand_id = %s, stock = %s, low_stock_threshold = %s,
+                has_variations = %s, thumbnail = %s, images = %s,
+                is_featured = %s, is_yemeni = %s, is_active = %s, attributes = %s, updated_at = NOW()
+            WHERE id = %s
+            RETURNING *
+            """,
+            (
+                payload.sku or None,
+                payload.name.strip(),
+                payload.name_ar or payload.name.strip(),
+                payload.name_en or payload.name.strip(),
+                payload.description,
+                payload.description_ar or payload.description,
+                payload.description_en or payload.description,
+                payload.price,
+                payload.sale_price,
+                payload.cost_price,
+                payload.category_id or None,
+                payload.brand_id or None,
+                payload.stock,
+                payload.low_stock_threshold,
+                payload.has_variations,
+                thumbnail,
+                images,
+                payload.is_featured,
+                payload.is_yemeni,
+                payload.is_active,
+                adapt_jsonb(payload.attributes),
+                product_id,
+            ),
+        ).fetchone()
+        delta = int(payload.stock) - int(prev.get("stock") or 0)
+        if delta != 0:
+            conn.execute(
+                """
+                INSERT INTO public.inventory_movements (
+                  product_id, variation_id, order_id, change_qty, balance_after, reason, notes, created_by
+                )
+                VALUES (%s, NULL, NULL, %s, %s, 'adjustment', 'تعديل المخزون من بطاقة المنتج', %s)
+                """,
+                (product_id, delta, int(payload.stock), staff.id),
+            )
+
+    db.audit(staff.id, "product.updated", "product", product_id, new_data={"name": payload.name, "price": payload.price})
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.delete("/products/{product_id}")
+def delete_product(
+    product_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    deleted = db.query_one("DELETE FROM public.products WHERE id = %s RETURNING id, name", (product_id,), actor_id=staff.id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="المنتج غير موجود")
+    db.audit(staff.id, "product.deleted", "product", product_id, old_data=deleted)
+    return {"success": True, "id": product_id}
+
+
+# ==================== VARIATIONS ====================
+def _sync_parent_variations_stock(conn: Any, product_id: str) -> None:
+    conn.execute(
+        """
+        UPDATE public.products
+        SET
+          has_variations = EXISTS (SELECT 1 FROM public.product_variations WHERE product_id = %s),
+          stock = COALESCE((SELECT SUM(stock) FROM public.product_variations WHERE product_id = %s AND is_active = true), stock),
+          updated_at = NOW()
+        WHERE id = %s
+        """,
+        (product_id, product_id, product_id),
+    )
+
+
+@router.get("/products/{product_id}/variations")
+def list_variations(
+    product_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.read")),
+) -> dict:
+    rows = db.query(
+        "SELECT * FROM public.product_variations WHERE product_id = %s ORDER BY created_at ASC",
+        (product_id,),
+        actor_id=staff.id,
+    )
+    return {"success": True, "data": serialize_rows(rows)}
+
+
+@router.post("/products/{product_id}/variations")
+def create_variation(
+    product_id: str,
+    payload: VariationPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    if payload.sale_price is not None and payload.sale_price >= payload.price:
+        raise HTTPException(status_code=400, detail="سعر العرض يجب أن يكون أقل من السعر الأساسي")
+
+    with db.transaction(actor_id=staff.id) as conn:
+        row = conn.execute(
+            """
+            INSERT INTO public.product_variations (product_id, sku, attributes, price, sale_price, stock, image_url, is_active)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                product_id,
+                payload.sku or None,
+                adapt_jsonb(payload.attributes),
+                payload.price,
+                payload.sale_price,
+                payload.stock,
+                payload.image_url,
+                payload.is_active,
+            ),
+        ).fetchone()
+        _sync_parent_variations_stock(conn, product_id)
+
+    db.audit(staff.id, "variation.created", "product_variation", row["id"], new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.put("/variations/{variation_id}")
+def update_variation(
+    variation_id: str,
+    payload: VariationPayload,
+    staff: StaffPrincipal = Depends(require_permission("inventory.write")),
+) -> dict:
+    if payload.sale_price is not None and payload.sale_price >= payload.price:
+        raise HTTPException(status_code=400, detail="سعر العرض يجب أن يكون أقل من السعر الأساسي")
+
+    with db.transaction(actor_id=staff.id) as conn:
+        existing = conn.execute(
+            "SELECT * FROM public.product_variations WHERE id = %s FOR UPDATE",
+            (variation_id,),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="المتغير غير موجود")
+
+        # Warehouse staff without catalog.write can only adjust stock, not prices/SKU/attributes
+        if not staff.can("catalog.write"):
+            price_changed = float(existing["price"]) != float(payload.price)
+            sale_changed = (
+                float(existing["sale_price"]) if existing.get("sale_price") is not None else None
+            ) != payload.sale_price
+            if (
+                price_changed
+                or sale_changed
+                or (existing.get("sku") or None) != (payload.sku or None)
+                or (existing.get("attributes") or {}) != (payload.attributes or {})
+                or bool(existing.get("is_active", True)) != bool(payload.is_active)
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="صلاحيات المستودع تقتصر على تعديل كمية المخزون فقط، وليس السعر أو بيانات المتغير",
+                )
+
+        row = conn.execute(
+            """
+            UPDATE public.product_variations
+            SET sku = %s, attributes = %s, price = %s, sale_price = %s,
+                stock = %s, image_url = %s, is_active = %s, updated_at = NOW()
+            WHERE id = %s
+            RETURNING *
+            """,
+            (
+                payload.sku or None,
+                adapt_jsonb(payload.attributes),
+                payload.price,
+                payload.sale_price,
+                payload.stock,
+                payload.image_url,
+                payload.is_active,
+                variation_id,
+            ),
+        ).fetchone()
+        _sync_parent_variations_stock(conn, str(row["product_id"]))
+
+    db.audit(staff.id, "variation.updated", "product_variation", variation_id, new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.delete("/variations/{variation_id}")
+def delete_variation(
+    variation_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    with db.transaction(actor_id=staff.id) as conn:
+        deleted = conn.execute(
+            "DELETE FROM public.product_variations WHERE id = %s RETURNING id, product_id",
+            (variation_id,),
+        ).fetchone()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="المتغير غير موجود")
+        _sync_parent_variations_stock(conn, str(deleted["product_id"]))
+
+    db.audit(staff.id, "variation.deleted", "product_variation", variation_id)
+    return {"success": True, "id": variation_id}
+
+
+# ==================== INVENTORY LEDGER ====================
+@router.get("/inventory/movements")
+def list_inventory_movements(
+    product_id: Optional[str] = None,
+    reason: Optional[str] = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    staff: StaffPrincipal = Depends(require_permission("inventory.read")),
+) -> dict:
+    conditions = ["1=1"]
+    params: list[Any] = []
+    if product_id:
+        conditions.append("im.product_id = %s")
+        params.append(product_id)
+    if reason:
+        conditions.append("im.reason = %s")
+        params.append(reason)
+
+    where_sql = " AND ".join(conditions)
+    total_row = db.query_one(
+        f"SELECT COUNT(*)::int AS total FROM public.inventory_movements im WHERE {where_sql}",
+        tuple(params),
+        actor_id=staff.id,
+    )
+    total = total_row["total"] if total_row else 0
+    offset = (page - 1) * page_size
+
+    rows = db.query(
+        f"""
+        SELECT
+          im.*,
+          p.name AS product_name, p.name_ar AS product_name_ar, p.sku AS product_sku,
+          pv.attributes AS variation_attributes,
+          o.order_number,
+          pr.full_name AS actor_name
+        FROM public.inventory_movements im
+        LEFT JOIN public.products p ON p.id = im.product_id
+        LEFT JOIN public.product_variations pv ON pv.id = im.variation_id
+        LEFT JOIN public.orders o ON o.id = im.order_id
+        LEFT JOIN public.profiles pr ON pr.id = im.created_by
+        WHERE {where_sql}
+        ORDER BY im.created_at DESC
+        LIMIT %s OFFSET %s
+        """,
+        (*params, page_size, offset),
+        actor_id=staff.id,
+    )
+    return build_pagination(rows, total, page, page_size)
+
+
+@router.post("/inventory/adjust")
+def adjust_inventory(
+    payload: InventoryAdjustRequest,
+    staff: StaffPrincipal = Depends(require_permission("inventory.write")),
+) -> dict:
+    if payload.reason not in INVENTORY_REASONS:
+        raise HTTPException(status_code=400, detail="سبب تعديل المخزون غير صالح")
+    result = db.call_rpc(
+        "adjust_inventory",
+        [
+            payload.product_id,
+            payload.variation_id,
+            payload.change_qty,
+            payload.reason,
+            payload.notes.strip(),
+        ],
+        actor_id=staff.id,
+    )
+    return {"success": True, "data": result}

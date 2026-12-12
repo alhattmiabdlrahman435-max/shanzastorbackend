@@ -1,0 +1,740 @@
+/* ==========================================================================
+ * SHANZA (TStore) — Yemeni Heritage × Apple HIG (iOS 18) Design System
+ * Mirrored 1:1 from TStore Flutter Customer App (lib/core/theme/ & widgets/)
+ * ========================================================================== */
+
+/* 1. Bundled Customer App Fonts (GoogleSans + GretaArabic) */
+@font-face {
+  font-family: 'GoogleSans';
+  src: url('/static/fonts/GoogleSans-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'GoogleSans';
+  src: url('/static/fonts/GoogleSans-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'GoogleSans';
+  src: url('/static/fonts/GoogleSans-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'GoogleSans';
+  src: url('/static/fonts/GoogleSans-Bold.ttf') format('truetype');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'GretaArabic';
+  src: url('/static/fonts/GretaArabic-SemiBold.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* 2. Centralized Color & Elevation Tokens (AppColors / AppPalette / AppShadows) */
+:root {
+  /* Brand & Accent — Yemeni Heritage Palette (Light) */
+  --ts-primary: #654321;
+  --ts-primary-deep: #3E2713;
+  --ts-primary-hover: #533519;
+  --ts-primary-soft: #F3ECE4;
+  --ts-on-primary: #FFFFFF;
+
+  --ts-secondary: #A64B35;
+  --ts-secondary-soft: #FBF0ED;
+
+  --ts-accent: #C39A45;
+  --ts-accent-soft: #FDF8EE;
+
+  /* Surfaces & Neutrals (Warm Yemeni Ivory / Alabaster Plaster) */
+  --ts-bg: #FAF8F3;
+  --ts-surface: #FFFFFF;
+  --ts-surface-secondary: #F5F0E8;
+  --ts-surface-muted: #ECE6DC;
+  --ts-text-primary: #252525;
+  --ts-text-secondary: #77716A;
+  --ts-text-tertiary: #A09990;
+  --ts-border: #EAE5DC;
+  --ts-border-strong: #D6CEBF;
+
+  /* Semantic Colors (Light) */
+  --ts-success: #27865B;
+  --ts-success-soft: #EEF7F2;
+  --ts-warning: #C39A45;
+  --ts-warning-soft: #FDF8EE;
+  --ts-error: #D64545;
+  --ts-error-soft: #FDF0F0;
+  --ts-info: #3B729F;
+  --ts-info-soft: #EFF5F9;
+
+  /* Disabled */
+  --ts-disabled-bg: #ECE6DC;
+  --ts-disabled-fg: #A09990;
+
+  /* Radii (AppRadius) */
+  --ts-radius-xs: 6px;
+  --ts-radius-sm: 8px;
+  --ts-radius-md: 12px;
+  --ts-radius-lg: 16px;
+  --ts-radius-card-sm: 12px;
+  --ts-radius-card-md: 18px;
+  --ts-radius-card: 28px;
+  --ts-radius-card-lg: 32px;
+  --ts-radius-pill: 9999px;
+
+  /* Shadows (AppShadows) */
+  --ts-shadow-card: 0 4px 14px rgba(15, 23, 42, 0.05), 0 1px 4px rgba(15, 23, 42, 0.02);
+  --ts-shadow-floating: 0 4px 10px rgba(0, 0, 0, 0.12);
+  --ts-shadow-glass: 0 8px 24px rgba(0, 0, 0, 0.10), 0 2px 6px rgba(0, 0, 0, 0.04);
+
+  /* Glassmorphism (AppTabBar & Liquid Glass) */
+  --ts-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(245, 240, 232, 0.84) 100%);
+  --ts-glass-bar: rgba(250, 248, 243, 0.86);
+  --ts-glass-border: rgba(214, 206, 191, 0.72);
+  --ts-active-lens: rgba(101, 67, 33, 0.10);
+  --ts-active-lens-border: rgba(101, 67, 33, 0.16);
+}
+
+.dark {
+  /* Brand & Accent — Sana'ani Night (Dark) */
+  --ts-primary: #C39A45;
+  --ts-primary-deep: #A67E2E;
+  --ts-primary-hover: #D8B263;
+  --ts-primary-soft: rgba(195, 154, 69, 0.15);
+  --ts-on-primary: #1E1915;
+
+  --ts-secondary: #D4735B;
+  --ts-secondary-soft: rgba(166, 75, 53, 0.16);
+
+  --ts-accent: #D8B263;
+  --ts-accent-soft: rgba(195, 154, 69, 0.16);
+
+  /* Dark Surfaces & Neutrals (Deep Coffee Bean) */
+  --ts-bg: #181411;
+  --ts-surface: #241F1A;
+  --ts-surface-secondary: #1F1A16;
+  --ts-surface-muted: #332B24;
+  --ts-text-primary: #FAF6F0;
+  --ts-text-secondary: #AFA79D;
+  --ts-text-tertiary: #7C746A;
+  --ts-border: #3B332A;
+  --ts-border-strong: #4F4439;
+
+  /* Semantic Colors (Dark) */
+  --ts-success: #34A873;
+  --ts-success-soft: rgba(52, 168, 115, 0.15);
+  --ts-warning: #D8B263;
+  --ts-warning-soft: rgba(216, 178, 99, 0.15);
+  --ts-error: #E55C5C;
+  --ts-error-soft: rgba(229, 92, 92, 0.15);
+  --ts-info: #5A94C4;
+  --ts-info-soft: rgba(90, 148, 196, 0.15);
+
+  /* Disabled */
+  --ts-disabled-bg: #3B332A;
+  --ts-disabled-fg: #7C746A;
+
+  /* Shadows */
+  --ts-shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
+  --ts-shadow-floating: 0 4px 10px rgba(0, 0, 0, 0.40);
+  --ts-shadow-glass: 0 8px 24px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24);
+
+  /* Glassmorphism */
+  --ts-glass-bg: linear-gradient(180deg, rgba(31, 26, 22, 0.90) 0%, rgba(36, 31, 26, 0.84) 100%);
+  --ts-glass-bar: rgba(24, 20, 17, 0.86);
+  --ts-glass-border: rgba(255, 255, 255, 0.14);
+  --ts-active-lens: rgba(195, 154, 69, 0.20);
+  --ts-active-lens-border: rgba(195, 154, 69, 0.32);
+}
+
+/* 3. Base Typography & Scrollbars */
+[x-cloak] {
+  display: none !important;
+}
+
+html,
+body {
+  font-family: 'GoogleSans', 'GretaArabic', 'Cairo', system-ui, -apple-system, sans-serif;
+  background-color: var(--ts-bg);
+  color: var(--ts-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-latin {
+  font-family: 'GoogleSans', system-ui, -apple-system, sans-serif;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ts-border-strong);
+  border-radius: 9999px;
+}
+
+/* 4. Core Surface Cards (AppCard / AppStatCard) */
+.ts-card {
+  background-color: var(--ts-surface);
+  border: 1px solid var(--ts-border);
+  border-radius: var(--ts-radius-card);
+  box-shadow: var(--ts-shadow-card);
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.ts-card-md {
+  background-color: var(--ts-surface);
+  border: 1px solid var(--ts-border);
+  border-radius: var(--ts-radius-card-md);
+  box-shadow: var(--ts-shadow-card);
+}
+
+.ts-card-interactive {
+  cursor: pointer;
+}
+
+.ts-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--ts-border-strong);
+  box-shadow: 0 8px 22px rgba(101, 67, 33, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03);
+}
+
+.dark .ts-card-interactive:hover {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+.ts-card-interactive:active {
+  transform: scale(0.99);
+}
+
+.ts-subsurface {
+  background-color: var(--ts-surface-secondary);
+  border: 1px solid var(--ts-border);
+  border-radius: var(--ts-radius-md);
+}
+
+/* 5. Apple HIG Capsule Buttons (AppButton) */
+.ts-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: var(--ts-radius-pill);
+  background-color: var(--ts-primary);
+  color: var(--ts-on-primary);
+  font-weight: 700;
+  border: 1px solid transparent;
+  transition: background-color 160ms ease, transform 140ms ease, opacity 160ms ease, box-shadow 160ms ease;
+}
+
+.ts-btn-primary:hover:not(:disabled) {
+  background-color: var(--ts-primary-hover);
+  box-shadow: 0 4px 12px rgba(101, 67, 33, 0.22);
+}
+
+.ts-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ts-btn-primary:disabled {
+  background-color: var(--ts-disabled-bg);
+  color: var(--ts-disabled-fg);
+  cursor: not-allowed;
+}
+
+.ts-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--ts-radius-pill);
+  background-color: var(--ts-surface);
+  color: var(--ts-text-primary);
+  border: 1px solid var(--ts-border-strong);
+  font-weight: 600;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 140ms ease;
+}
+
+.ts-btn-secondary:hover:not(:disabled) {
+  background-color: var(--ts-surface-secondary);
+}
+
+.ts-btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ts-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ts-btn-accent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: var(--ts-radius-pill);
+  background-color: var(--ts-accent);
+  color: #1E1915;
+  font-weight: 700;
+  transition: filter 160ms ease, transform 140ms ease;
+}
+
+.ts-btn-accent:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.ts-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--ts-radius-pill);
+  background-color: var(--ts-error-soft);
+  color: var(--ts-error);
+  border: 1px solid var(--ts-error);
+  font-weight: 700;
+  transition: background-color 160ms ease, color 160ms ease, transform 140ms ease;
+}
+
+.ts-btn-danger:hover:not(:disabled) {
+  background-color: var(--ts-error);
+  color: #FFFFFF;
+}
+
+.ts-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: var(--ts-radius-pill);
+  background-color: var(--ts-surface);
+  color: var(--ts-text-primary);
+  border: 1px solid var(--ts-border);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 140ms ease;
+}
+
+.ts-icon-btn:hover {
+  background-color: var(--ts-surface-secondary);
+  border-color: var(--ts-border-strong);
+}
+
+/* Compact table/inline pill action button */
+.ts-pill-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--ts-radius-pill);
+  font-weight: 700;
+  transition: background-color 150ms ease, transform 140ms ease;
+}
+
+/* 6. Yemeni Architectural Header & Heritage Banner (PrimaryHeaderContainer & CurvedEdges) */
+.ts-primary-header {
+  background: linear-gradient(180deg, #654321 0%, #4E3219 100%);
+  position: relative;
+  overflow: hidden;
+  color: #FFFFFF;
+}
+
+.dark .ts-primary-header {
+  background: linear-gradient(180deg, #2A1F17 0%, #1E1610 100%);
+  border-bottom: 1px solid var(--ts-border);
+}
+
+.ts-heritage-banner {
+  background: linear-gradient(135deg, #654321 0%, #422814 100%);
+  border: 1px solid rgba(195, 154, 69, 0.35);
+  border-radius: var(--ts-radius-card);
+  box-shadow: 0 8px 24px rgba(101, 67, 33, 0.16);
+  position: relative;
+  overflow: hidden;
+  color: #FFFFFF;
+}
+
+.dark .ts-heritage-banner {
+  background: linear-gradient(135deg, #2C2219 0%, #1F1711 100%);
+  border-color: rgba(216, 178, 99, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+}
+
+/* Concave Bottom Curve matching CurvedEdges clipper */
+.ts-curved-bottom {
+  border-bottom-left-radius: 28px;
+  border-bottom-right-radius: 28px;
+}
+
+/* 7. YemeniDivider (Centered Rotated Diamond Motifs) */
+.ts-yemeni-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+}
+
+.ts-yemeni-divider-line {
+  flex: 1;
+  height: 1px;
+  background-color: var(--ts-border);
+}
+
+.ts-yemeni-diamonds {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ts-diamond-sm {
+  width: 5px;
+  height: 5px;
+  background-color: var(--ts-accent);
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.ts-diamond-lg {
+  width: 7px;
+  height: 7px;
+  background-color: var(--ts-primary);
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+}
+
+/* 8. Liquid Glass Top AppBar & Floating Bottom Tab Bar (AppTabBar) */
+.ts-glass-appbar {
+  background-color: var(--ts-glass-bar);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid var(--ts-border);
+}
+
+.ts-liquid-tabbar {
+  background: var(--ts-glass-bg);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border: 1px solid var(--ts-glass-border);
+  border-radius: 34px;
+  box-shadow: var(--ts-shadow-glass);
+}
+
+.ts-nav-pill-active {
+  background-color: var(--ts-active-lens);
+  border: 1px solid var(--ts-active-lens-border);
+  color: var(--ts-primary) !important;
+  font-weight: 700;
+}
+
+/* 9. SaleTag & WhatsApp Express Highlights */
+.ts-sale-tag {
+  background: linear-gradient(135deg, #FF3366 0%, #FF5E3A 100%);
+  color: #FFFFFF;
+  border-radius: var(--ts-radius-card-sm);
+  box-shadow: 0 3px 8px rgba(255, 51, 102, 0.35);
+}
+
+.ts-whatsapp-card {
+  background-color: rgba(37, 211, 102, 0.08);
+  border: 1.2px solid rgba(37, 211, 102, 0.28);
+  border-radius: var(--ts-radius-card);
+}
+
+.dark .ts-whatsapp-card {
+  background-color: rgba(37, 211, 102, 0.12);
+  border-color: rgba(37, 211, 102, 0.35);
+}
+
+/* 10. Semantic Status Badges (AppStatusBadge) */
+.ts-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--ts-radius-card-sm);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ts-badge-primary { background: var(--ts-primary-soft); color: var(--ts-primary); border: 1px solid rgba(101, 67, 33, 0.18); }
+.dark .ts-badge-primary { border-color: rgba(195, 154, 69, 0.25); }
+.ts-badge-secondary { background: var(--ts-secondary-soft); color: var(--ts-secondary); border: 1px solid rgba(166, 75, 53, 0.20); }
+.ts-badge-success { background: var(--ts-success-soft); color: var(--ts-success); border: 1px solid rgba(39, 134, 91, 0.22); }
+.ts-badge-warning { background: var(--ts-warning-soft); color: var(--ts-warning); border: 1px solid rgba(195, 154, 69, 0.25); }
+.ts-badge-error { background: var(--ts-error-soft); color: var(--ts-error); border: 1px solid rgba(214, 69, 69, 0.22); }
+.ts-badge-info { background: var(--ts-info-soft); color: var(--ts-info); border: 1px solid rgba(59, 114, 159, 0.22); }
+.ts-badge-neutral { background: var(--ts-surface-muted); color: var(--ts-text-secondary); border: 1px solid var(--ts-border); }
+
+/* 11. Standardized Text Inputs & Filter Inputs (AppTextField + Material Outlined) */
+.ts-filter-input {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--ts-radius-md);
+  background-color: var(--ts-surface-secondary);
+  border: 1px solid var(--ts-border);
+  color: var(--ts-text-primary);
+  font-size: 12px;
+  line-height: 1.4;
+  outline: none;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+select.ts-filter-input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline-end: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2377716A' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: left 12px center;
+  cursor: pointer;
+}
+
+html[dir="ltr"] select.ts-filter-input {
+  background-position: right 12px center;
+}
+
+.dark select.ts-filter-input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23AFA79D' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+select.ts-pill-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline-start: 16px;
+  padding-inline-end: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: left 12px center;
+}
+
+html[dir="ltr"] select.ts-pill-select {
+  background-position: right 12px center;
+}
+
+.ts-filter-input:focus {
+  border-color: var(--ts-primary);
+  background-color: var(--ts-surface);
+}
+
+/* Material Outlined Floating-Label Text Fields (preserved class API, TStore themed) */
+.md-field {
+  position: relative;
+  --md-bg: var(--ts-surface);
+  --md-fill: var(--ts-surface-secondary);
+  --md-border: var(--ts-border-strong);
+  --md-focus: var(--ts-primary);
+  --md-text: var(--ts-text-primary);
+  --md-label: var(--ts-text-secondary);
+}
+
+.dark .md-field {
+  --md-bg: var(--ts-surface);
+  --md-fill: var(--ts-surface-secondary);
+  --md-border: var(--ts-border-strong);
+  --md-focus: var(--ts-primary);
+  --md-text: var(--ts-text-primary);
+  --md-label: var(--ts-text-secondary);
+}
+
+.md-input {
+  width: 100%;
+  min-height: 48px;
+  background: var(--md-fill);
+  color: var(--md-text);
+  border: 1px solid var(--md-border);
+  border-radius: var(--ts-radius-md);
+  padding: 13px 14px 11px;
+  font-size: 13px;
+  line-height: 1.4;
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.md-input:hover:not(:focus) {
+  border-color: var(--ts-text-tertiary);
+}
+
+.md-input:focus {
+  background: var(--md-bg);
+  border-color: var(--md-focus);
+  border-width: 1.5px;
+  padding: 12.5px 13.5px 10.5px;
+  box-shadow: 0 0 0 3px var(--ts-primary-soft);
+}
+
+html[dir="rtl"] .md-input.md-input--trailing,
+html[dir="rtl"] .md-input.md-input--trailing:focus {
+  padding-left: 44px;
+}
+
+html[dir="ltr"] .md-input.md-input--trailing,
+html[dir="ltr"] .md-input.md-input--trailing:focus {
+  padding-right: 44px;
+}
+
+.md-label {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-label);
+  pointer-events: none;
+  transition: top 0.16s ease, transform 0.16s ease, font-size 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+  line-height: 1.25;
+  max-width: calc(100% - 24px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+textarea.md-input ~ .md-label {
+  top: 20px;
+}
+
+.md-input:focus ~ .md-label,
+.md-input:not(:placeholder-shown) ~ .md-label,
+.md-field--static .md-label {
+  top: 0;
+  transform: translateY(-50%);
+  background: var(--md-bg);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.md-input:focus ~ .md-label,
+.md-field--static:focus-within .md-label {
+  color: var(--md-focus);
+}
+
+/* 12. Tables */
+.ts-table-head {
+  background-color: var(--ts-surface-secondary);
+  color: var(--ts-text-secondary);
+  border-bottom: 1px solid var(--ts-border);
+}
+
+.ts-table-row {
+  border-bottom: 1px solid var(--ts-border);
+  transition: background-color 140ms ease;
+}
+
+.ts-table-row:last-child {
+  border-bottom: none;
+}
+
+.ts-table-row:hover {
+  background-color: var(--ts-surface-secondary);
+}
+
+/* 13. Motion & Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 14. Thermal Supermarket Receipt (80mm) & Print Rules */
+.pos-receipt-paper {
+  width: 100%;
+  max-width: 340px;
+  background-color: #ffffff;
+  color: #111111;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Cairo", Tahoma, sans-serif;
+  font-size: 11px;
+  line-height: 1.4;
+  box-shadow: 0 20px 45px -10px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  border-radius: 6px;
+  position: relative;
+}
+
+.pos-dashed-line {
+  border-top: 1px dashed #555555;
+  margin: 7px 0;
+}
+
+.pos-double-line {
+  border-top: 2px double #111111;
+  margin: 8px 0;
+}
+
+@media print {
+  @page {
+    size: 80mm 200mm;
+    margin: 0;
+  }
+  html, body {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  #printableInvoiceArea, #printableInvoiceArea * {
+    visibility: visible !important;
+  }
+  #printableInvoiceArea {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 !important;
+    padding: 4mm 3.5mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Cairo", Tahoma, sans-serif !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    page-break-inside: avoid !important;
+    page-break-after: avoid !important;
+    box-sizing: border-box !important;
+  }
+  .no-print, .no-print * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+}

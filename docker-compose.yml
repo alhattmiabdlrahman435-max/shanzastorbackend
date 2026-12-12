@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-shanza_store}
+      POSTGRES_USER: ${POSTGRES_USER:-shanza_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/00_standalone_postgres_init.sql:/docker-entrypoint-initdb.d/00_init.sql:ro
+      - ./sql/01_incremental_migration.sql:/docker-entrypoint-initdb.d/01_migration.sql:ro
+      - ./sql/02_rpcs_and_triggers.sql:/docker-entrypoint-initdb.d/02_rpcs.sql:ro
+      - ./sql/03_rls_and_storage.sql:/docker-entrypoint-initdb.d/03_rls.sql:ro
+      - ./sql/04_seed_production_only.sql:/docker-entrypoint-initdb.d/04_seed.sql:ro
+      - ./sql/05_mobile_api_support.sql:/docker-entrypoint-initdb.d/05_mobile.sql:ro
+      - ./sql/06_production_hardening.sql:/docker-entrypoint-initdb.d/06_hardening.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shanza_app} -d ${POSTGRES_DB:-shanza_store}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      COOKIE_SECURE: "true"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-shanza_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-shanza_store}
+    volumes:
+      - public_uploads:/app/static/uploads
+      - private_uploads:/app/private_uploads
+      - ./firebase-service-account.json:/app/firebase-service-account.json:ro
+    ports:
+      - "127.0.0.1:8001:8001"
+
+volumes:
+  pgdata:
+  public_uploads:
+  private_uploads:
