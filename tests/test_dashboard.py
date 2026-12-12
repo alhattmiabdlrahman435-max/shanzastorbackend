@@ -791,6 +791,14 @@ def test_cloud_postgres_url_normalization_readiness_and_supabase_storage() -> No
                 (pg_pub["filename"], pg_priv["filename"]),
             )
 
+    # 6. Inline JSON parsing for FIREBASE_SERVICE_ACCOUNT_JSON on PaaS hosts
+    from backend.fcm import _parse_firebase_cert_source
+
+    assert _parse_firebase_cert_source("") is None
+    assert _parse_firebase_cert_source("{not-json") is None
+    parsed_cert = _parse_firebase_cert_source('{"type":"service_account","private_key":"---KEY---"}')
+    assert isinstance(parsed_cert, dict) and parsed_cert["type"] == "service_account"
+
 
 
 

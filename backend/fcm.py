@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any
@@ -12,22 +13,38 @@ from backend.db import db
 logger = logging.getLogger("shanza.fcm")
 
 
+def _parse_firebase_cert_source(raw: str) -> str | dict[str, Any] | None:
+    clean = raw.strip()
+    if not clean:
+        return None
+    if clean.startswith("{"):
+        try:
+            parsed = json.loads(clean)
+            if isinstance(parsed, dict) and parsed.get("private_key"):
+                return parsed
+        except Exception as exc:
+            logger.warning("Invalid inline FIREBASE_SERVICE_ACCOUNT_JSON: %s", exc)
+            return None
+    return clean if os.path.isfile(clean) else None
+
+
 def _try_get_firebase_app():
-    cred_path = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip() or os.getenv(
+    raw_cred = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip() or os.getenv(
         "GOOGLE_APPLICATION_CREDENTIALS", ""
     ).strip()
-    if not cred_path:
+    if not raw_cred:
         default_path = BASE_DIR / "firebase-service-account.json"
         if default_path.is_file():
-            cred_path = str(default_path)
-    if not cred_path or not os.path.isfile(cred_path):
+            raw_cred = str(default_path)
+    cert_source = _parse_firebase_cert_source(raw_cred)
+    if cert_source is None:
         return None
     try:
         import firebase_admin  # type: ignore
         from firebase_admin import credentials  # type: ignore
 
         if not firebase_admin._apps:
-            cred = credentials.Certificate(cred_path)
+            cred = credentials.Certificate(cert_source)
             firebase_admin.initialize_app(cred)
         return firebase_admin.get_app()
     except Exception as exc:
