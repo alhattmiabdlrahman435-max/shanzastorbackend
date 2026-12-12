@@ -359,11 +359,14 @@ def update_order_status(
                 "is_read": False,
             },
         )
+        push_data = {"type": "order", "order_id": order_id, "status": payload.status, "note": clean_note}
+        if notif_row and notif_row.get("id"):
+            push_data["notification_id"] = str(notif_row["id"])
         send_push_to_users(
             [uid],
             title=push_title,
             body=push_body,
-            data={"type": "order", "order_id": order_id, "status": payload.status, "note": clean_note},
+            data=push_data,
         )
     return {"success": True, "data": res}
 

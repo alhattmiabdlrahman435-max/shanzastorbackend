@@ -166,11 +166,14 @@ def verify_transfer(
                 "is_read": False,
             },
         )
+        push_data = {"type": "order", "order_id": order_id, "payment_status": payload.payment_status}
+        if notif_row and notif_row.get("id"):
+            push_data["notification_id"] = str(notif_row["id"])
         send_push_to_users(
             [uid],
             title=(notif_row.get("title") if notif_row else default_title),
             body=default_body,
-            data={"type": "order", "order_id": order_id, "payment_status": payload.payment_status},
+            data=push_data,
         )
     return {"success": True, "data": res}
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ logger = logging.getLogger("shanza.fcm")
 _FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 _DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 _FCM_SEND_URL_TEMPLATE = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
-_ANDROID_CHANNEL_ID = "shanza_high_importance_v2"
+_ANDROID_CHANNEL_ID = "shanza_high_importance_v3"
 
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, Any] = {"cache_key": "", "access_token": "", "expires_at": 0.0}
@@ -139,6 +140,11 @@ def _get_access_token(creds: dict[str, Any]) -> str | None:
         return access_token
 
 
+def is_fcm_configured() -> bool:
+    """Return True when valid Firebase service account credentials are available."""
+    return _load_service_account() is not None
+
+
 def _build_fcm_v1_payload(
     token: str,
     *,
@@ -154,16 +160,28 @@ def _build_fcm_v1_payload(
             "data": data,
             "android": {
                 "priority": "HIGH",
+                "ttl": "86400s",
                 "notification": {
                     "channel_id": _ANDROID_CHANNEL_ID,
                     "sound": "default",
+                    "default_sound": True,
                     "default_vibrate_timings": True,
+                    "notification_priority": "PRIORITY_MAX",
+                    "visibility": "PUBLIC",
                 },
             },
             "apns": {
+                "headers": {
+                    "apns-priority": "10",
+                    "apns-push-type": "alert",
+                },
                 "payload": {
-                    "aps": {"sound": "default"},
-                }
+                    "aps": {
+                        "alert": {"title": title, "body": body},
+                        "sound": "default",
+                        "badge": 1,
+                    },
+                },
             },
         }
     }
@@ -237,20 +255,32 @@ def send_push_to_users(
         }
         str_data = {str(k): str(v) for k, v in (data or {}).items() if v is not None}
 
-        total_success = 0
-        invalid_tokens: list[str] = []
-        for token in tokens:
-            payload = _build_fcm_v1_payload(token, title=title, body=body, data=str_data)
+        def _send_one(device_token: str) -> tuple[str, int, str]:
+            payload = _build_fcm_v1_payload(device_token, title=title, body=body, data=str_data)
             status, resp_body = _http_post_bytes(
                 send_url,
                 json.dumps(payload).encode("utf-8"),
                 headers,
                 timeout=10,
             )
+            return device_token, status, resp_body
+
+        total_success = 0
+        invalid_tokens: list[str] = []
+        results: list[tuple[str, int, str]] = []
+        if len(tokens) == 1:
+            results.append(_send_one(tokens[0]))
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(tokens))) as executor:
+                futures = [executor.submit(_send_one, tok) for tok in tokens]
+                for fut in as_completed(futures):
+                    results.append(fut.result())
+
+        for device_token, status, resp_body in results:
             if 200 <= status < 300:
                 total_success += 1
             elif _is_invalid_token_error(status, resp_body):
-                invalid_tokens.append(token)
+                invalid_tokens.append(device_token)
             else:
                 logger.warning("FCM HTTP v1 send error (%s): %s", status, resp_body[:200])
 

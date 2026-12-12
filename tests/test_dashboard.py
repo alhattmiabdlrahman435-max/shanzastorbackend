@@ -848,7 +848,12 @@ def test_cloud_postgres_url_normalization_readiness_and_supabase_storage() -> No
     msg_reqs = [json.loads(b.decode("utf-8")) for url, b in fcm_calls if "messages:send" in url]
     assert len(msg_reqs) == 2
     assert msg_reqs[0]["message"]["data"] == {"route": "/orders", "order_id": "42"}
-    assert msg_reqs[0]["message"]["android"]["notification"]["channel_id"] == "shanza_high_importance_v2"
+    android_notif = msg_reqs[0]["message"]["android"]["notification"]
+    assert android_notif["channel_id"] == "shanza_high_importance_v3"
+    assert android_notif["default_sound"] is True
+    assert android_notif["notification_priority"] == "PRIORITY_MAX"
+    assert android_notif["visibility"] == "PUBLIC"
+    assert msg_reqs[0]["message"]["apns"]["headers"]["apns-priority"] == "10"
     mock_db_exec.assert_called_once()
     assert mock_db_exec.call_args[0][1] == (["stale-token"],)
 
@@ -987,6 +992,68 @@ def test_fast_upload_pipeline_cdn_caching_and_fra1_region() -> None:
             r_not_modified = client.get(saved["url"], headers={"If-None-Match": etag})
             assert r_not_modified.status_code == 304
             db.execute("DELETE FROM public.media_files WHERE filename = %s", (saved["filename"],))
+
+
+def test_notification_campaign_dispatches_synchronously_for_serverless() -> None:
+    """Ensure push campaigns dispatch FCM synchronously and report delivery status without background loss."""
+    from contextlib import contextmanager
+
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    class _FakeConn:
+        def execute(self, sql: str, params=None):
+            class _Res:
+                def __init__(self, one=None, many=None):
+                    self._one = one
+                    self._many = many or []
+
+                def fetchone(self):
+                    return self._one
+
+                def fetchall(self):
+                    return self._many
+
+            if "INSERT INTO public.notification_campaigns" in sql:
+                return _Res(one={"id": "00000000-0000-0000-0000-000000000099", "title": "عرض", "body": "خصم"})
+            if "FROM public.profiles" in sql:
+                return _Res(many=[{"id": "00000000-0000-0000-0000-000000000011"}])
+            if "UPDATE public.notification_campaigns" in sql:
+                return _Res(
+                    one={
+                        "id": "00000000-0000-0000-0000-000000000099",
+                        "title": "عرض",
+                        "body": "خصم",
+                        "sent_count": 1,
+                    }
+                )
+            return _Res()
+
+    @contextmanager
+    def _fake_tx(actor_id=None):
+        yield _FakeConn()
+
+    admin_headers = _auth_header("super_admin")
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch("backend.routers.notifications.db.transaction", side_effect=_fake_tx),
+        patch("backend.routers.notifications.db.audit"),
+        patch("backend.routers.notifications.realtime_hub.notify_user_sync"),
+        patch("backend.routers.notifications.is_fcm_configured", return_value=True),
+        patch("backend.routers.notifications.send_push_to_users", return_value=1) as mock_send,
+    ):
+        resp = client.post(
+            "/api/notifications/campaigns",
+            json={"title": "عرض حصري", "body": "خصم 25% الآن", "target_audience": "all"},
+            headers=admin_headers,
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is True
+    assert body["push_configured"] is True
+    assert body["push_sent_count"] == 1
+    mock_send.assert_called_once()
+
 
 
 

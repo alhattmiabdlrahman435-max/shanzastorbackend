@@ -2303,12 +2303,26 @@ function shanzaApp() {
     },
 
     async sendCampaign() {
-      await this.api('/api/notifications/campaigns', {
+      const res = await this.api('/api/notifications/campaigns', {
         method: 'POST',
         body: JSON.stringify(this.campaignForm),
       });
       this.campaignForm = { title: '', body: '', type: 'promotion', target_audience: 'all', target_value: '' };
-      this.showToast(this.lang === 'ar' ? 'تم إرسال حملة الإشعارات بنجاح' : 'Campaign sent');
+      if (res && res.push_configured === false) {
+        this.showToast(
+          this.lang === 'ar'
+            ? 'تم حفظ الحملة في سجل التطبيق، لكن إشعارات Push الخارجية تتطلب ضبط FIREBASE_SERVICE_ACCOUNT_JSON في السيرفر'
+            : 'Campaign saved in-app, but Push requires FIREBASE_SERVICE_ACCOUNT_JSON on server',
+          'warning',
+        );
+      } else {
+        const pushCount = Number(res?.push_sent_count ?? 0);
+        this.showToast(
+          this.lang === 'ar'
+            ? `تم إرسال الحملة (${pushCount} جهاز مفعّل للـ Push)`
+            : `Campaign sent (${pushCount} push devices reached)`,
+        );
+      }
       await this.loadCampaigns();
     },
 

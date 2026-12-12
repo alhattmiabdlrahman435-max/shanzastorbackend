@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.db import adapt_jsonb, db
-from backend.fcm import send_push_to_users
+from backend.fcm import is_fcm_configured, send_push_to_users
 from backend.helpers import serialize_row, serialize_rows
 from backend.realtime import realtime_hub
 from backend.security import StaffPrincipal, require_permission
@@ -43,7 +43,6 @@ def list_campaigns(staff: StaffPrincipal = Depends(require_permission("notificat
 @router.post("/campaigns")
 def send_campaign(
     payload: CampaignCreateRequest,
-    background_tasks: BackgroundTasks,
     staff: StaffPrincipal = Depends(require_permission("notifications.single")),
 ) -> dict:
     if payload.target_audience in ("all", "governorate") and not staff.can("notifications.broadcast"):
@@ -131,27 +130,29 @@ def send_campaign(
         new_data={"audience": payload.target_audience, "sent_count": len(recipient_ids)},
     )
 
-    def _dispatch_delivery(uids: list[str], title: str, body: str, ctype: str, data_dict: dict[str, Any]) -> None:
-        for uid in uids:
+    push_configured = is_fcm_configured()
+    push_sent_count = 0
+    clean_title = payload.title.strip()
+    clean_body = payload.body.strip()
+    data_dict = dict(payload.data)
+    uid_strs = [str(uid) for uid in recipient_ids]
+
+    if uid_strs:
+        for uid in uid_strs:
             realtime_hub.notify_user_sync(
                 uid,
                 "notification",
-                {"title": title, "body": body, "type": ctype, "data": data_dict},
+                {"title": clean_title, "body": clean_body, "type": campaign_type, "data": data_dict},
             )
-        send_push_to_users(
-            uids,
-            title=title,
-            body=body,
-            data={"type": ctype, **data_dict},
+        push_sent_count = send_push_to_users(
+            uid_strs,
+            title=clean_title,
+            body=clean_body,
+            data={"type": campaign_type, **data_dict},
         )
-
-    if recipient_ids:
-        background_tasks.add_task(
-            _dispatch_delivery,
-            [str(uid) for uid in recipient_ids],
-            payload.title.strip(),
-            payload.body.strip(),
-            campaign_type,
-            dict(payload.data),
-        )
-    return {"success": True, "data": serialize_row(updated)}
+    return {
+        "success": True,
+        "data": serialize_row(updated),
+        "push_sent_count": push_sent_count,
+        "push_configured": push_configured,
+    }

@@ -208,17 +208,18 @@ def send_support_message(
             (staff.id, conv_id),
         )
 
-        conn.execute(
+        notif_inserted = conn.execute(
             """
             INSERT INTO public.notifications (user_id, title, body, type, data)
             VALUES (%s, 'رسالة جديدة من دعم SHANZA', %s, 'chat', %s)
+            RETURNING id
             """,
             (
                 conv["customer_id"],
                 payload.content.strip()[:140],
                 adapt_jsonb({"conversation_id": conv_id}),
             ),
-        )
+        ).fetchone()
 
     msg_out = serialize_row(msg) or {}
     msg_out["sender"] = {"full_name": staff.full_name, "avatar_url": staff.avatar_url}
@@ -233,11 +234,14 @@ def send_support_message(
             "data": {"conversation_id": conv_id},
         },
     )
+    push_data = {"type": "chat", "conversation_id": conv_id}
+    if notif_inserted and notif_inserted.get("id"):
+        push_data["notification_id"] = str(notif_inserted["id"])
     send_push_to_users(
         [conv["customer_id"]],
         title="رسالة جديدة من دعم SHANZA",
         body=payload.content.strip()[:140],
-        data={"type": "chat", "conversation_id": conv_id},
+        data=push_data,
     )
     return {"success": True, "data": msg_out}
 
