@@ -111,7 +111,9 @@ function shanzaApp() {
     bannerForm: {},
     bannerModalError: '',
     bannerSaving: false,
-    uploadState: { active: false, bucket: '', message: '', error: '', fileName: '' },
+    localPreviewUrls: {},
+    pendingProductUploads: [],
+    uploadState: { active: false, slot: '', bucket: '', percent: 0, message: '', error: '', fileName: '' },
 
     coupons: [],
     showCouponModal: false,
@@ -1202,22 +1204,75 @@ function shanzaApp() {
         this.productVariations = [];
       }
       this.showProductModal = true;
+      this.pendingProductUploads = [];
       this.$nextTick(() => lucide.createIcons());
     },
 
-    async _parseUploadResponse(res) {
-      if (res.status === 401) {
+    displayMediaUrl(url, slotKey = '') {
+      if (slotKey && this.uploadState.active && this.uploadState.slot === slotKey) {
+        const activePreview = this.localPreviewUrls[`slot:${slotKey}`];
+        if (activePreview) return activePreview;
+      }
+      const cleanUrl = String(url || '').trim();
+      if (cleanUrl && this.localPreviewUrls[cleanUrl]) {
+        return this.localPreviewUrls[cleanUrl];
+      }
+      if (!cleanUrl && slotKey && this.localPreviewUrls[`slot:${slotKey}`]) {
+        return this.localPreviewUrls[`slot:${slotKey}`];
+      }
+      return cleanUrl;
+    },
+
+    _createInstantPreview(slotKey, file) {
+      try {
+        if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return '';
+        const key = `slot:${slotKey}`;
+        const prev = this.localPreviewUrls[key];
+        const blobUrl = URL.createObjectURL(file);
+        this.localPreviewUrls = { ...this.localPreviewUrls, [key]: blobUrl };
+        if (prev && prev.startsWith('blob:') && !Object.values(this.localPreviewUrls).includes(prev)) {
+          try { URL.revokeObjectURL(prev); } catch (_) {}
+        }
+        return blobUrl;
+      } catch (_) {
+        return '';
+      }
+    },
+
+    _bindPreviewToUrl(slotKey, remoteUrl) {
+      const slotPreview = this.localPreviewUrls[`slot:${slotKey}`];
+      const next = { ...this.localPreviewUrls };
+      delete next[`slot:${slotKey}`];
+      if (remoteUrl && slotPreview) {
+        next[remoteUrl] = slotPreview;
+      }
+      this.localPreviewUrls = next;
+    },
+
+    _clearSlotPreview(slotKey) {
+      const key = `slot:${slotKey}`;
+      if (!(key in this.localPreviewUrls)) return;
+      const prev = this.localPreviewUrls[key];
+      const next = { ...this.localPreviewUrls };
+      delete next[key];
+      this.localPreviewUrls = next;
+      if (prev && prev.startsWith('blob:') && !Object.values(next).includes(prev)) {
+        try { URL.revokeObjectURL(prev); } catch (_) {}
+      }
+    },
+
+    _parseXhrUploadPayload(status, rawText) {
+      if (status === 401) {
         this.user = null;
         throw new Error(this.lang === 'ar' ? 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً' : 'Session expired');
       }
-      if (res.status === 413) {
+      if (status === 413) {
         throw new Error(
           this.lang === 'ar'
             ? 'حجم الصورة يتجاوز الحد المسموح على الخادم (4MB)، يرجى اختيار صورة أصغر'
             : 'Image exceeds the 4MB server limit'
         );
       }
-      const rawText = await res.text().catch(() => '');
       let data = {};
       if (rawText) {
         try {
@@ -1226,12 +1281,12 @@ function shanzaApp() {
           data = {};
         }
       }
-      if (!res.ok) {
+      if (status < 200 || status >= 300) {
         let msg = typeof data.detail === 'string' ? data.detail : '';
         if (!msg && Array.isArray(data.detail)) {
           msg = data.detail.map((d) => (typeof d === 'string' ? d : (d?.msg || ''))).filter(Boolean).join(' | ');
         }
-        throw new Error(msg || (this.lang === 'ar' ? `فشل رفع الصورة (HTTP ${res.status})` : `Upload failed (HTTP ${res.status})`));
+        throw new Error(msg || (this.lang === 'ar' ? `فشل رفع الصورة (HTTP ${status})` : `Upload failed (HTTP ${status})`));
       }
       if (!data.url) {
         throw new Error(this.lang === 'ar' ? 'لم يُرجع الخادم رابط الصورة بعد الرفع' : 'Server returned no image URL');
@@ -1239,7 +1294,41 @@ function shanzaApp() {
       return data;
     },
 
-    async _prepareImageForUpload(file, { maxDimension = 1920, maxUploadBytes = 3.6 * 1024 * 1024 } = {}) {
+    _uploadFormDataWithProgress(formData, onProgress = null) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/uploads/image', true);
+        xhr.timeout = 45000;
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0 && typeof onProgress === 'function') {
+            const pct = Math.min(92, Math.max(20, Math.round(20 + (ev.loaded / ev.total) * 72)));
+            onProgress(pct);
+          }
+        };
+        xhr.onload = () => {
+          try {
+            if (typeof onProgress === 'function') onProgress(98);
+            resolve(this._parseXhrUploadPayload(xhr.status, xhr.responseText || ''));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        xhr.onerror = () => {
+          reject(new Error(this.lang === 'ar' ? 'تعذر الاتصال بالخادم أثناء رفع الصورة، حاول مجدداً' : 'Network error during upload'));
+        };
+        xhr.ontimeout = () => {
+          reject(new Error(this.lang === 'ar' ? 'انتهت مهلة رفع الصورة، حاول بصورة أصغر أو تحقق من الإنترنت' : 'Upload timed out'));
+        };
+        xhr.send(formData);
+      });
+    },
+
+    async _parseUploadResponse(res) {
+      const rawText = await res.text().catch(() => '');
+      return this._parseXhrUploadPayload(res.status, rawText);
+    },
+
+    async _prepareImageForUpload(file, { maxDimension = 1440, maxUploadBytes = 1.2 * 1024 * 1024 } = {}) {
       if (!file) throw new Error(this.lang === 'ar' ? 'لم يتم اختيار ملف' : 'No file selected');
       const extMatch = String(file.name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
       const ext = extMatch ? `.${extMatch[1]}` : '';
@@ -1253,12 +1342,12 @@ function shanzaApp() {
         );
       }
 
-      // Skip recompression for already compact images and animated GIFs
-      if ((ext === '.gif' || file.size <= 1.2 * 1024 * 1024) && allowedExts.includes(ext)) {
+      // Preserve animated GIFs and tiny already-optimized images (< 140 KB)
+      if ((ext === '.gif' || file.size <= 140 * 1024) && allowedExts.includes(ext)) {
         return file;
       }
 
-      // Re-encode / resize oversized or non-web images (e.g. HEIC/4K PNG) cleanly in browser canvas
+      // Fast client-side resize + WebP compression (preserves transparency, 5-15x smaller than PNG)
       try {
         const objectUrl = URL.createObjectURL(file);
         const img = await new Promise((resolve, reject) => {
@@ -1282,14 +1371,24 @@ function shanzaApp() {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('canvas_unavailable');
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
+        ctx.clearRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
         const baseName = String(file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
-        for (const quality of [0.88, 0.76, 0.62]) {
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
-          if (blob && (blob.size <= maxUploadBytes || quality === 0.62)) {
+        for (const quality of [0.84, 0.72, 0.58]) {
+          let blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', quality));
+          let outExt = 'webp';
+          let outType = 'image/webp';
+          if (!blob) {
+            ctx.globalCompositeOperation = 'destination-over';
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, width, height);
+            ctx.globalCompositeOperation = 'source-over';
+            blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+            outExt = 'jpg';
+            outType = 'image/jpeg';
+          }
+          if (blob && (blob.size <= maxUploadBytes || quality === 0.58)) {
             if (blob.size > 4 * 1024 * 1024) {
               throw new Error(
                 this.lang === 'ar'
@@ -1297,7 +1396,10 @@ function shanzaApp() {
                   : 'Image still exceeds 4MB after compression'
               );
             }
-            return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+            if (blob.size >= file.size && allowedExts.includes(ext) && file.size <= 3.5 * 1024 * 1024) {
+              return file;
+            }
+            return new File([blob], `${baseName}.${outExt}`, { type: outType });
           }
         }
       } catch (err) {
@@ -1322,43 +1424,73 @@ function shanzaApp() {
       return file;
     },
 
-    async uploadImageFile(event, targetObj, targetField, bucket = 'general') {
-      const file = event.target.files?.[0];
-      if (!file) return;
+    async _uploadSingleMedia({ file, bucket = 'general', slotKey = '', onUploaded, onError }) {
       const isAr = this.lang === 'ar';
-      if (bucket === 'banner-images') {
-        this.bannerModalError = '';
-      }
+      const slot = slotKey || bucket;
+      this._createInstantPreview(slot, file);
+      if (bucket === 'banner-images') this.bannerModalError = '';
       this.uploadState = {
         active: true,
+        slot,
         bucket,
-        message: isAr ? 'جاري تجهيز ورفع الصورة...' : 'Uploading image...',
+        percent: 8,
+        message: isAr ? 'جاري ضغط الصورة وتجهيزها...' : 'Optimizing image...',
         error: '',
         fileName: file.name,
       };
       try {
         const preparedFile = await this._prepareImageForUpload(file);
+        this.uploadState = {
+          ...this.uploadState,
+          percent: 20,
+          message: isAr ? 'جاري الرفع 20%...' : 'Uploading 20%...',
+        };
         const fd = new FormData();
         fd.append('file', preparedFile);
         fd.append('bucket', bucket);
-        const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
-        const data = await this._parseUploadResponse(res);
-        targetObj[targetField] = data.url;
+        const data = await this._uploadFormDataWithProgress(fd, (pct) => {
+          this.uploadState = {
+            ...this.uploadState,
+            percent: pct,
+            message: pct >= 95
+              ? (isAr ? 'جاري الحفظ في قاعدة البيانات...' : 'Saving to database...')
+              : (isAr ? `جاري الرفع ${pct}%...` : `Uploading ${pct}%...`),
+          };
+        });
+        this._bindPreviewToUrl(slot, data.url);
+        if (typeof onUploaded === 'function') onUploaded(data);
         this.uploadState = {
           active: false,
+          slot,
           bucket,
+          percent: 100,
           message: isAr ? `تم رفع الصورة بنجاح (${file.name})` : `Image uploaded (${file.name})`,
           error: '',
           fileName: file.name,
         };
         this.showToast(isAr ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
+        return data;
       } catch (e) {
+        this._clearSlotPreview(slot);
         const msg = e?.message || (isAr ? 'تعذر رفع الصورة' : 'Image upload failed');
-        this.uploadState = { active: false, bucket, message: '', error: msg, fileName: file.name };
-        if (bucket === 'banner-images') {
-          this.bannerModalError = msg;
-        }
+        this.uploadState = { active: false, slot, bucket, percent: 0, message: '', error: msg, fileName: file.name };
+        if (bucket === 'banner-images') this.bannerModalError = msg;
+        if (typeof onError === 'function') onError(msg);
         this.showToast(msg, 'error');
+        return null;
+      }
+    },
+
+    async uploadImageFile(event, targetObj, targetField, bucket = 'general') {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        await this._uploadSingleMedia({
+          file,
+          bucket,
+          slotKey: bucket,
+          onUploaded: (data) => { targetObj[targetField] = data.url; },
+        });
       } finally {
         event.target.value = '';
       }
@@ -1368,32 +1500,58 @@ function shanzaApp() {
       const files = Array.from(event.target.files || []);
       if (!files.length) return;
       const isAr = this.lang === 'ar';
+      this.pendingProductUploads = files.map((f, i) => ({
+        id: `${Date.now()}_${i}`,
+        name: f.name,
+        previewUrl: typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(f) : '',
+        percent: 5,
+      }));
       this.uploadState = {
         active: true,
+        slot: 'product-images',
         bucket: 'product-images',
-        message: isAr ? `جاري رفع ${files.length} صورة...` : `Uploading ${files.length} image(s)...`,
+        percent: 5,
+        message: isAr ? `جاري تجهيز ${files.length} صورة...` : `Preparing ${files.length} image(s)...`,
         error: '',
         fileName: files[0]?.name || '',
       };
       try {
         const uploadedUrls = [];
-        for (const file of files) {
+        for (let idx = 0; idx < files.length; idx++) {
+          const file = files[idx];
+          const pend = this.pendingProductUploads[idx];
           const preparedFile = await this._prepareImageForUpload(file);
           const fd = new FormData();
           fd.append('file', preparedFile);
           fd.append('bucket', 'product-images');
-          const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
-          const data = await this._parseUploadResponse(res);
+          const data = await this._uploadFormDataWithProgress(fd, (pct) => {
+            if (pend) pend.percent = pct;
+            const totalPct = Math.round(((idx * 100) + pct) / files.length);
+            this.uploadState = {
+              ...this.uploadState,
+              percent: totalPct,
+              message: isAr
+                ? `جاري رفع صورة ${idx + 1} من ${files.length} (${pct}%)...`
+                : `Uploading ${idx + 1}/${files.length} (${pct}%)...`,
+            };
+          });
+          if (pend?.previewUrl) {
+            this.localPreviewUrls = { ...this.localPreviewUrls, [data.url]: pend.previewUrl };
+          }
           uploadedUrls.push(data.url);
+          if (pend) pend.percent = 100;
         }
         const existing = Array.isArray(this.productForm.images) ? this.productForm.images : [];
         this.productForm.images = [...existing, ...uploadedUrls];
         if (!this.productForm.thumbnail && uploadedUrls.length) {
           this.productForm.thumbnail = uploadedUrls[0];
         }
+        this.pendingProductUploads = [];
         this.uploadState = {
           active: false,
+          slot: 'product-images',
           bucket: 'product-images',
+          percent: 100,
           message: isAr ? `تم رفع ${uploadedUrls.length} صورة بنجاح` : `${uploadedUrls.length} image(s) uploaded`,
           error: '',
           fileName: '',
@@ -1405,8 +1563,9 @@ function shanzaApp() {
         );
         this.$nextTick(() => lucide.createIcons());
       } catch (e) {
+        this.pendingProductUploads = [];
         const msg = e?.message || (isAr ? 'تعذر رفع صور المنتج' : 'Product image upload failed');
-        this.uploadState = { active: false, bucket: 'product-images', message: '', error: msg, fileName: '' };
+        this.uploadState = { active: false, slot: 'product-images', bucket: 'product-images', percent: 0, message: '', error: msg, fileName: '' };
         this.showToast(msg, 'error');
       } finally {
         event.target.value = '';
@@ -1597,6 +1756,10 @@ function shanzaApp() {
     },
 
     async saveCategory() {
+      if (this.uploadState.active && this.uploadState.slot === 'category-images') {
+        this.showToast(this.lang === 'ar' ? 'يرجى الانتظار حتى يكتمل رفع الصورة' : 'Wait for upload to complete', 'warning');
+        return;
+      }
       const f = this.categoryForm;
       const isEdit = Boolean(f.id);
       await this.api(isEdit ? `/api/categories/${f.id}` : '/api/categories', {
@@ -1628,6 +1791,10 @@ function shanzaApp() {
     },
 
     async saveBrand() {
+      if (this.uploadState.active && this.uploadState.slot === 'brand-logos') {
+        this.showToast(this.lang === 'ar' ? 'يرجى الانتظار حتى يكتمل رفع الشعار' : 'Wait for upload to complete', 'warning');
+        return;
+      }
       const f = this.brandForm;
       const isEdit = Boolean(f.id);
       await this.api(isEdit ? `/api/brands/${f.id}` : '/api/brands', {
@@ -1815,7 +1982,7 @@ function shanzaApp() {
       this.showBannerUrlInput = false;
       this.bannerModalError = '';
       this.bannerSaving = false;
-      this.uploadState = { active: false, bucket: '', message: '', error: '', fileName: '' };
+      this.uploadState = { active: false, slot: '', bucket: '', percent: 0, message: '', error: '', fileName: '' };
       this.bannerForm = b ? { ...b } : { image_url: '', title: '', subtitle: '', action_type: 'none', action_url: '', sort_order: 1, is_active: true, start_date: '', end_date: '' };
       this.showBannerModal = true;
     },
@@ -2239,22 +2406,23 @@ function shanzaApp() {
     async uploadInAppImage(event, kind = 'portrait') {
       const file = event.target?.files?.[0];
       if (!file) return;
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('bucket', 'in-app-messages');
+      const slotKey = kind === 'portrait' ? 'inapp-portrait' : 'inapp-landscape';
       try {
-        const data = await this.api('/api/uploads/image', { method: 'POST', body: fd });
-        if (kind === 'portrait') {
-          this.inAppForm.portrait_image_url = data.url;
-          if (this.inAppForm.same_landscape_image) {
-            this.inAppForm.landscape_image_url = data.url;
-          }
-        } else {
-          this.inAppForm.landscape_image_url = data.url;
-        }
-        this.showToast(this.lang === 'ar' ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
-      } catch (e) {
-        this.showToast(e.message, 'error');
+        await this._uploadSingleMedia({
+          file,
+          bucket: 'in-app-messages',
+          slotKey,
+          onUploaded: (data) => {
+            if (kind === 'portrait') {
+              this.inAppForm.portrait_image_url = data.url;
+              if (this.inAppForm.same_landscape_image) {
+                this.inAppForm.landscape_image_url = data.url;
+              }
+            } else {
+              this.inAppForm.landscape_image_url = data.url;
+            }
+          },
+        });
       } finally {
         event.target.value = '';
       }
@@ -2263,12 +2431,20 @@ function shanzaApp() {
     effectiveLandscapeImage(msg = this.inAppForm) {
       if (!msg) return '';
       if (msg.same_landscape_image !== false) {
-        return msg.portrait_image_url || '';
+        return this.displayMediaUrl(msg.portrait_image_url, 'inapp-portrait') || '';
       }
-      return msg.landscape_image_url || msg.portrait_image_url || '';
+      return (
+        this.displayMediaUrl(msg.landscape_image_url, 'inapp-landscape')
+        || this.displayMediaUrl(msg.portrait_image_url, 'inapp-portrait')
+        || ''
+      );
     },
 
     async saveInAppCampaign(overrideStatus = null) {
+      if (this.uploadState.active && this.uploadState.bucket === 'in-app-messages') {
+        this.showToast(this.lang === 'ar' ? 'يرجى الانتظار حتى يكتمل رفع الصورة' : 'Wait for upload to complete', 'warning');
+        return;
+      }
       const f = this.inAppForm;
       const payload = {
         ...f,

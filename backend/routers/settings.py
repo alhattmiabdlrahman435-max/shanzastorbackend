@@ -182,28 +182,29 @@ async def upload_image(
 
 
 @router.get("/media/public/{bucket}/{filename}")
-def serve_public_media(bucket: str, filename: str) -> Response:
+def serve_public_media(bucket: str, filename: str, request: Request) -> Response:
     if bucket not in ALLOWED_UPLOAD_BUCKETS or bucket in PRIVATE_BUCKETS:
         raise HTTPException(status_code=404, detail="الملف غير موجود")
 
+    cache_headers = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "CDN-Cache-Control": "public, max-age=31536000, immutable",
+        "Vercel-CDN-Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+    }
+
     filepath = resolve_public_media_path(bucket, filename)
     if filepath:
-        return FileResponse(
-            path=str(filepath),
-            headers={
-                "Cache-Control": "public, max-age=31536000, immutable",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+        return FileResponse(path=str(filepath), headers=cache_headers)
 
     pg_media = load_media_from_postgres(bucket, filename)
     if pg_media and not pg_media.get("is_private"):
-        headers = {
-            "Cache-Control": "public, max-age=31536000, immutable",
-            "X-Content-Type-Options": "nosniff",
-        }
+        headers = dict(cache_headers)
         if pg_media.get("sha256"):
-            headers["ETag"] = f'"{pg_media["sha256"]}"'
+            etag = f'"{pg_media["sha256"]}"'
+            headers["ETag"] = etag
+            if request.headers.get("if-none-match", "").strip() == etag:
+                return Response(status_code=304, headers=headers)
         return Response(
             content=pg_media["data"],
             media_type=str(pg_media["content_type"]),

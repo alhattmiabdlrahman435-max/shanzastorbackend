@@ -954,6 +954,41 @@ def test_free_otp_delivery_channels_and_yemen_phone_formatting() -> None:
     assert len(tg_calls) == 1 and "987654" in tg_calls[0][1]["text"]
 
 
+def test_fast_upload_pipeline_cdn_caching_and_fra1_region() -> None:
+    """Verify Vercel fra1 region colocation, Edge CDN cache headers + 304 ETag, and instant UI upload helpers."""
+    import json
+    from dataclasses import replace
+    from backend import uploads as up
+    from backend.db import db
+
+    vercel_cfg = json.loads((BASE_DIR / "vercel.json").read_text(encoding="utf-8"))
+    assert vercel_cfg.get("regions") == ["fra1"]
+
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "displayMediaUrl" in js and "_uploadFormDataWithProgress" in js and "_uploadSingleMedia" in js
+    assert "image/webp" in js
+    assert "pendingProductUploads" in html and "inapp-portrait" in html and "inapp-landscape" in html
+
+    if db.mode == "postgres":
+        import io
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGBA", (8, 8), (120, 70, 30, 200)).save(buf, format="PNG")
+        pg_settings = replace(up.settings, media_storage_backend="postgres", supabase_storage_enabled=False)
+        with patch.object(up, "settings", pg_settings):
+            saved = up.save_validated_image("in-app-messages", buf.getvalue(), "alpha.png")
+            r1 = client.get(saved["url"])
+            assert r1.status_code == 200
+            assert "immutable" in (r1.headers.get("vercel-cdn-cache-control") or "")
+            etag = r1.headers.get("etag")
+            assert etag
+            r_not_modified = client.get(saved["url"], headers={"If-None-Match": etag})
+            assert r_not_modified.status_code == 304
+            db.execute("DELETE FROM public.media_files WHERE filename = %s", (saved["filename"],))
+
+
 
 
 

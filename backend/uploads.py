@@ -103,15 +103,15 @@ def validate_and_sanitize_image(content: bytes, filename: str | None) -> tuple[b
             out = io.BytesIO()
             if fmt == "JPEG":
                 rgb = img.convert("RGB")
-                rgb.save(out, format="JPEG", quality=88, optimize=True)
+                rgb.save(out, format="JPEG", quality=85)
                 return out.getvalue(), ".jpg"
             if fmt == "PNG":
                 rgba = img.convert("RGBA") if img.mode in ("RGBA", "LA", "P") else img.convert("RGB")
-                rgba.save(out, format="PNG", optimize=True)
+                rgba.save(out, format="PNG", compress_level=4)
                 return out.getvalue(), ".png"
             if fmt == "WEBP":
                 rgba = img.convert("RGBA") if img.mode in ("RGBA", "LA", "P") else img.convert("RGB")
-                rgba.save(out, format="WEBP", quality=88)
+                rgba.save(out, format="WEBP", quality=85, method=4)
                 return out.getvalue(), ".webp"
             img.convert("RGBA").save(out, format="GIF")
             return out.getvalue(), ".gif"

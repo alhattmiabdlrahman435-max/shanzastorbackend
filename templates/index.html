@@ -166,6 +166,21 @@
     <span x-text="toast.message"></span>
   </div>
 
+  <!-- Live Upload Progress Pill (Visible Globally Across All Modals) -->
+  <div x-show="uploadState.active" x-cloak x-transition
+    class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[125] min-w-[260px] max-w-sm px-4 py-2.5 rounded-2xl shadow-2xl bg-[#1E1915]/95 text-white text-xs border border-white/15 backdrop-blur-md no-print space-y-1.5">
+    <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin shrink-0"></span>
+        <span class="font-bold truncate" x-text="uploadState.message || (lang === 'ar' ? 'جاري رفع الصورة...' : 'Uploading...')"></span>
+      </div>
+      <span class="font-latin font-extrabold text-[11px] text-[#E6B87A] shrink-0" x-text="`${uploadState.percent || 0}%`"></span>
+    </div>
+    <div class="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+      <div class="h-full bg-[#C39A45] transition-all duration-150" :style="`width:${Math.min(100, Math.max(5, uploadState.percent || 5))}%`"></div>
+    </div>
+  </div>
+
   <!-- Loading Splash (TStore Warm Ivory & Coffee Identity) -->
   <div x-show="loadingAuth" class="h-screen flex items-center justify-center bg-[var(--ts-bg)]">
     <div class="text-center space-y-4">
@@ -2177,10 +2192,12 @@
                         </div>
                         <div class="flex items-center gap-2">
                           <label
-                            class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] cursor-pointer inline-flex items-center gap-1.5">
+                            class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] cursor-pointer inline-flex items-center gap-1.5"
+                            :class="(uploadState.active && uploadState.slot === 'inapp-portrait') ? 'opacity-60 pointer-events-none' : ''">
                             <i data-lucide="upload" class="w-3.5 h-3.5"></i>
-                            <span x-text="lang === 'ar' ? 'رفع صورة' : 'Upload'"></span>
+                            <span x-text="(uploadState.active && uploadState.slot === 'inapp-portrait') ? `${uploadState.percent || 0}%` : (lang === 'ar' ? 'رفع صورة' : 'Upload')"></span>
                             <input type="file" accept="image/*" class="hidden"
+                              :disabled="uploadState.active && uploadState.slot === 'inapp-portrait'"
                               @change="uploadInAppImage($event, 'portrait')">
                           </label>
                           <button type="button" @click="inAppShowUrlInputs.portrait = !inAppShowUrlInputs.portrait"
@@ -2195,22 +2212,28 @@
 
                       <div class="flex items-center gap-3">
                         <div
-                          class="w-28 h-20 rounded-xl overflow-hidden border border-[var(--ts-border)] bg-[var(--ts-surface)] flex items-center justify-center shrink-0">
-                          <template x-if="inAppForm.portrait_image_url">
-                            <img :src="inAppForm.portrait_image_url"
+                          class="w-28 h-20 rounded-xl overflow-hidden border border-[var(--ts-border)] bg-[var(--ts-surface)] flex items-center justify-center shrink-0 relative">
+                          <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                            <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')"
                               onerror="this.src='/static/placeholders/banner-default.svg'"
                               class="w-full h-full object-cover">
                           </template>
-                          <template x-if="!inAppForm.portrait_image_url">
+                          <template x-if="!displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
                             <div class="text-center text-[var(--ts-text-tertiary)] space-y-1 p-2">
                               <i data-lucide="image" class="w-5 h-5 mx-auto"></i>
                               <p class="text-[10px]" x-text="lang === 'ar' ? 'لا توجد صورة' : 'No image'"></p>
                             </div>
                           </template>
+                          <div x-show="uploadState.active && uploadState.slot === 'inapp-portrait'"
+                            class="absolute inset-0 bg-black/60 flex flex-col items-center justify-center gap-1 text-white text-[10px] font-bold">
+                            <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+                            <span x-text="`${uploadState.percent || 0}%`"></span>
+                          </div>
                         </div>
-                        <div class="flex-1 min-w-0">
-                          <p class="text-[11px] text-[var(--ts-text-secondary)]"
-                            x-text="inAppForm.portrait_image_url ? (lang === 'ar' ? 'تم تجهيز الصورة للمعاينة والعرض' : 'Image ready for preview') : (lang === 'ar' ? 'ارفع صورة من جهازك ليتم عرضها مباشرة في بطاقة الرسالة' : 'Upload a PNG, JPG or WEBP image from your device')">
+                        <div class="flex-1 min-w-0 space-y-1">
+                          <p class="text-[11px]"
+                            :class="(uploadState.slot === 'inapp-portrait' && uploadState.error) ? 'text-red-600 font-bold' : ((uploadState.slot === 'inapp-portrait' && uploadState.message) ? 'text-emerald-700 font-semibold' : 'text-[var(--ts-text-secondary)]')"
+                            x-text="(uploadState.slot === 'inapp-portrait' && (uploadState.error || uploadState.message)) || (inAppForm.portrait_image_url ? (lang === 'ar' ? 'تم تجهيز الصورة للمعاينة والعرض' : 'Image ready for preview') : (lang === 'ar' ? 'ارفع صورة من جهازك ليتم ضغطها وعرضها فوراً في بطاقة الرسالة' : 'Upload a PNG, JPG or WEBP image from your device'))">
                           </p>
                         </div>
                       </div>
@@ -2244,10 +2267,12 @@
                           </p>
                           <div class="flex items-center gap-2">
                             <label
-                              class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] cursor-pointer inline-flex items-center gap-1.5">
+                              class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] cursor-pointer inline-flex items-center gap-1.5"
+                              :class="(uploadState.active && uploadState.slot === 'inapp-landscape') ? 'opacity-60 pointer-events-none' : ''">
                               <i data-lucide="upload" class="w-3.5 h-3.5"></i>
-                              <span x-text="lang === 'ar' ? 'رفع صورة' : 'Upload'"></span>
+                              <span x-text="(uploadState.active && uploadState.slot === 'inapp-landscape') ? `${uploadState.percent || 0}%` : (lang === 'ar' ? 'رفع صورة' : 'Upload')"></span>
                               <input type="file" accept="image/*" class="hidden"
+                                :disabled="uploadState.active && uploadState.slot === 'inapp-landscape'"
                                 @change="uploadInAppImage($event, 'landscape')">
                             </label>
                             <button type="button" @click="inAppShowUrlInputs.landscape = !inAppShowUrlInputs.landscape"
@@ -2262,18 +2287,24 @@
 
                         <div class="flex items-center gap-3">
                           <div
-                            class="w-20 h-20 rounded-xl overflow-hidden border border-[var(--ts-border)] bg-[var(--ts-surface)] flex items-center justify-center shrink-0">
-                            <template x-if="inAppForm.landscape_image_url">
-                              <img :src="inAppForm.landscape_image_url"
+                            class="w-20 h-20 rounded-xl overflow-hidden border border-[var(--ts-border)] bg-[var(--ts-surface)] flex items-center justify-center shrink-0 relative">
+                            <template x-if="displayMediaUrl(inAppForm.landscape_image_url, 'inapp-landscape')">
+                              <img :src="displayMediaUrl(inAppForm.landscape_image_url, 'inapp-landscape')"
                                 onerror="this.src='/static/placeholders/banner-default.svg'"
                                 class="w-full h-full object-cover">
                             </template>
-                            <template x-if="!inAppForm.landscape_image_url">
+                            <template x-if="!displayMediaUrl(inAppForm.landscape_image_url, 'inapp-landscape')">
                               <i data-lucide="image" class="w-5 h-5 text-[var(--ts-text-tertiary)]"></i>
                             </template>
+                            <div x-show="uploadState.active && uploadState.slot === 'inapp-landscape'"
+                              class="absolute inset-0 bg-black/60 flex flex-col items-center justify-center text-white text-[10px] font-bold">
+                              <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+                              <span x-text="`${uploadState.percent || 0}%`"></span>
+                            </div>
                           </div>
-                          <p class="text-[11px] text-[var(--ts-text-secondary)]"
-                            x-text="lang === 'ar' ? 'تظهر عند تدوير شاشة العميل أفقياً (1:1).' : 'Shown in horizontal/landscape orientation (1:1).'">
+                          <p class="text-[11px]"
+                            :class="(uploadState.slot === 'inapp-landscape' && uploadState.error) ? 'text-red-600 font-bold' : ((uploadState.slot === 'inapp-landscape' && uploadState.message) ? 'text-emerald-700 font-semibold' : 'text-[var(--ts-text-secondary)]')"
+                            x-text="(uploadState.slot === 'inapp-landscape' && (uploadState.error || uploadState.message)) || (lang === 'ar' ? 'تظهر عند تدوير شاشة العميل أفقياً (1:1).' : 'Shown in horizontal/landscape orientation (1:1).')">
                           </p>
                         </div>
 
@@ -2554,8 +2585,8 @@
                           <div
                             class="absolute top-6 inset-x-2.5 rounded-xl shadow-lg p-2.5 flex items-center gap-2 border border-black/10"
                             :style="`background:${inAppForm.bg_color}; color:${inAppForm.text_color}`">
-                            <template x-if="inAppForm.portrait_image_url">
-                              <img :src="inAppForm.portrait_image_url" onerror="this.style.display='none'"
+                            <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                              <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')" onerror="this.style.display='none'"
                                 class="w-10 h-10 rounded-lg object-cover shrink-0">
                             </template>
                             <div class="min-w-0 flex-1 text-start">
@@ -2573,8 +2604,8 @@
                         <template x-if="inAppForm.layout === 'card'">
                           <div class="w-full rounded-2xl shadow-2xl overflow-hidden transition-all"
                             :style="`background:${inAppForm.bg_color}; color:${inAppForm.text_color}`">
-                            <template x-if="inAppForm.portrait_image_url">
-                              <img :src="inAppForm.portrait_image_url"
+                            <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                              <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')"
                                 onerror="this.src='/static/placeholders/banner-default.svg'"
                                 class="w-full aspect-[3/2] object-cover">
                             </template>
@@ -2604,8 +2635,8 @@
                             :style="`background:${inAppForm.bg_color}; color:${inAppForm.text_color}`">
                             <span
                               class="w-5 h-5 rounded-full bg-black/10 text-[10px] flex items-center justify-center absolute top-2 end-2 opacity-70">×</span>
-                            <template x-if="inAppForm.portrait_image_url">
-                              <img :src="inAppForm.portrait_image_url"
+                            <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                              <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')"
                                 onerror="this.src='/static/placeholders/banner-default.svg'"
                                 class="w-full h-24 rounded-xl object-cover">
                             </template>
@@ -2627,12 +2658,12 @@
                           <div class="w-full relative rounded-2xl overflow-hidden shadow-2xl bg-black/20">
                             <span
                               class="w-6 h-6 rounded-full bg-black/60 text-white text-xs flex items-center justify-center absolute top-2 end-2 z-10">×</span>
-                            <template x-if="inAppForm.portrait_image_url">
-                              <img :src="inAppForm.portrait_image_url"
+                            <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                              <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')"
                                 onerror="this.src='/static/placeholders/banner-default.svg'"
                                 class="w-full aspect-[3/4] object-cover">
                             </template>
-                            <template x-if="!inAppForm.portrait_image_url">
+                            <template x-if="!displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
                               <div
                                 class="aspect-[3/4] flex flex-col items-center justify-center text-white/75 p-4 text-center space-y-1.5">
                                 <i data-lucide="image" class="w-7 h-7"></i>
@@ -2717,8 +2748,8 @@
                         <template x-if="inAppForm.layout === 'top_banner'">
                           <div class="absolute top-4 inset-x-4 rounded-xl shadow-lg p-3 flex items-center gap-3"
                             :style="`background:${inAppForm.bg_color}; color:${inAppForm.text_color}`">
-                            <template x-if="inAppForm.portrait_image_url">
-                              <img :src="inAppForm.portrait_image_url"
+                            <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                              <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')"
                                 class="w-12 h-12 rounded-xl object-cover shrink-0">
                             </template>
                             <div class="min-w-0 flex-1 text-start">
@@ -2734,8 +2765,8 @@
                         <template x-if="inAppForm.layout !== 'top_banner'">
                           <div class="w-full max-w-[260px] rounded-2xl shadow-2xl overflow-hidden"
                             :style="`background:${inAppForm.bg_color}; color:${inAppForm.text_color}`">
-                            <template x-if="inAppForm.portrait_image_url">
-                              <img :src="inAppForm.portrait_image_url" class="w-full aspect-[3/2] object-cover">
+                            <template x-if="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')">
+                              <img :src="displayMediaUrl(inAppForm.portrait_image_url, 'inapp-portrait')" class="w-full aspect-[3/2] object-cover">
                             </template>
                             <div x-show="inAppForm.layout !== 'image_only'" class="p-4 space-y-2 text-start">
                               <p class="font-extrabold text-xs" x-text="inAppForm.title || 'Title'"></p>
@@ -3806,10 +3837,13 @@
                 class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] text-[11px]">
                 + إضافة رابط
               </button>
-              <label class="ts-btn-primary cursor-pointer text-xs">
+              <label class="ts-btn-primary cursor-pointer text-xs"
+                :class="(uploadState.active && uploadState.slot === 'product-images') ? 'opacity-60 pointer-events-none' : ''">
                 <i data-lucide="upload-cloud" class="w-4 h-4"></i>
-                <span>رفع صور</span>
-                <input type="file" multiple accept="image/*" class="hidden" @change="uploadProductImages($event)">
+                <span x-text="(uploadState.active && uploadState.slot === 'product-images') ? `جاري الرفع ${uploadState.percent || 0}%` : 'رفع صور'"></span>
+                <input type="file" multiple accept="image/*" class="hidden"
+                  :disabled="uploadState.active && uploadState.slot === 'product-images'"
+                  @change="uploadProductImages($event)">
               </label>
             </div>
           </div>
@@ -3826,7 +3860,7 @@
             <template x-for="(imgUrl, idx) in (productForm.images || [])" :key="idx + '_' + imgUrl">
               <div class="relative group rounded-[18px] overflow-hidden border-2 bg-[var(--ts-surface)] aspect-square"
                 :class="productForm.thumbnail === imgUrl ? 'border-[var(--ts-primary)] ring-2 ring-[var(--ts-primary)]/25' : 'border-[var(--ts-border)]'">
-                <img :src="imgUrl" onerror="this.src='/static/placeholders/product-default.svg'"
+                <img :src="displayMediaUrl(imgUrl)" onerror="this.src='/static/placeholders/product-default.svg'"
                   class="w-full h-full object-cover">
                 <span x-show="productForm.thumbnail === imgUrl"
                   class="absolute top-1.5 start-1.5 px-2 py-0.5 rounded-full bg-[var(--ts-primary)] text-[var(--ts-on-primary)] text-[10px] font-bold shadow">رئيسية</span>
@@ -3843,12 +3877,27 @@
               </div>
             </template>
 
+            <!-- Instant Pending Product Uploads -->
+            <template x-for="pend in pendingProductUploads" :key="pend.id">
+              <div class="relative rounded-[18px] overflow-hidden border-2 border-[var(--ts-primary)] bg-[var(--ts-surface)] aspect-square">
+                <img :src="pend.previewUrl || '/static/placeholders/product-default.svg'" class="w-full h-full object-cover opacity-75">
+                <div class="absolute inset-0 bg-black/50 flex flex-col items-center justify-center gap-1 text-white text-[11px] font-bold">
+                  <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+                  <span x-text="`${pend.percent || 0}%`"></span>
+                </div>
+              </div>
+            </template>
+
             <!-- Quick Upload Tile -->
             <label
-              class="rounded-[18px] border-2 border-dashed border-[var(--ts-primary)]/40 hover:border-[var(--ts-primary)] bg-[var(--ts-primary-soft)] aspect-square flex flex-col items-center justify-center gap-1.5 cursor-pointer text-[var(--ts-primary)] transition">
+              class="rounded-[18px] border-2 border-dashed border-[var(--ts-primary)]/40 hover:border-[var(--ts-primary)] bg-[var(--ts-primary-soft)] aspect-square flex flex-col items-center justify-center gap-1.5 cursor-pointer text-[var(--ts-primary)] transition"
+              :class="(uploadState.active && uploadState.slot === 'product-images') ? 'opacity-60 pointer-events-none' : ''">
               <i data-lucide="image-plus" class="w-6 h-6"></i>
-              <span class="text-[11px] font-bold text-center px-2">اختر صورة أو أكثر</span>
-              <input type="file" multiple accept="image/*" class="hidden" @change="uploadProductImages($event)">
+              <span class="text-[11px] font-bold text-center px-2"
+                x-text="(uploadState.active && uploadState.slot === 'product-images') ? `جاري الرفع ${uploadState.percent || 0}%` : 'اختر صورة أو أكثر'"></span>
+              <input type="file" multiple accept="image/*" class="hidden"
+                :disabled="uploadState.active && uploadState.slot === 'product-images'"
+                @change="uploadProductImages($event)">
             </label>
           </div>
         </div>
@@ -4029,14 +4078,24 @@
 
       <div
         class="p-3.5 rounded-[18px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] flex items-center gap-4">
-        <img :src="categoryForm.image_url || '/static/placeholders/category-default.svg'"
-          onerror="this.src='/static/placeholders/category-default.svg'"
-          class="w-16 h-16 rounded-[14px] object-cover border border-[var(--ts-border)] shrink-0">
+        <div class="w-16 h-16 rounded-[14px] overflow-hidden border border-[var(--ts-border)] shrink-0 relative bg-white">
+          <img :src="displayMediaUrl(categoryForm.image_url, 'category-images') || '/static/placeholders/category-default.svg'"
+            onerror="this.src='/static/placeholders/category-default.svg'"
+            class="w-full h-full object-cover">
+          <div x-show="uploadState.active && uploadState.slot === 'category-images'"
+            class="absolute inset-0 bg-black/60 flex flex-col items-center justify-center text-white text-[10px] font-bold">
+            <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+            <span x-text="`${uploadState.percent || 0}%`"></span>
+          </div>
+        </div>
         <div class="flex-1 space-y-2">
           <p class="font-bold">صورة التصنيف</p>
           <div class="flex flex-wrap gap-2">
-            <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer">
-              رفع صورة<input type="file" accept="image/*" class="hidden"
+            <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer"
+              :class="(uploadState.active && uploadState.slot === 'category-images') ? 'opacity-60 pointer-events-none' : ''">
+              <span x-text="(uploadState.active && uploadState.slot === 'category-images') ? `${uploadState.percent || 0}%` : 'رفع صورة'"></span>
+              <input type="file" accept="image/*" class="hidden"
+                :disabled="uploadState.active && uploadState.slot === 'category-images'"
                 @change="uploadImageFile($event, categoryForm, 'image_url', 'category-images')">
             </label>
             <button type="button" x-show="categoryForm.image_url" @click="categoryForm.image_url = ''"
@@ -4044,6 +4103,10 @@
             <button type="button" @click="showCategoryUrlInput = !showCategoryUrlInput"
               class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">رابط</button>
           </div>
+          <p x-show="uploadState.slot === 'category-images' && (uploadState.error || uploadState.message)"
+            class="text-[11px] font-semibold"
+            :class="uploadState.error ? 'text-red-600' : 'text-emerald-700'"
+            x-text="uploadState.error || uploadState.message"></p>
         </div>
       </div>
       <div x-show="showCategoryUrlInput" class="md-field">
@@ -4077,14 +4140,24 @@
       </div>
       <div
         class="p-3.5 rounded-[18px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] flex items-center gap-4">
-        <img :src="brandForm.logo_url || '/static/placeholders/brand-default.svg'"
-          onerror="this.src='/static/placeholders/brand-default.svg'"
-          class="w-16 h-16 rounded-[14px] object-contain bg-white p-1 border border-[var(--ts-border)] shrink-0">
+        <div class="w-16 h-16 rounded-[14px] overflow-hidden bg-white p-1 border border-[var(--ts-border)] shrink-0 relative">
+          <img :src="displayMediaUrl(brandForm.logo_url, 'brand-logos') || '/static/placeholders/brand-default.svg'"
+            onerror="this.src='/static/placeholders/brand-default.svg'"
+            class="w-full h-full object-contain">
+          <div x-show="uploadState.active && uploadState.slot === 'brand-logos'"
+            class="absolute inset-0 bg-black/60 flex flex-col items-center justify-center text-white text-[10px] font-bold">
+            <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+            <span x-text="`${uploadState.percent || 0}%`"></span>
+          </div>
+        </div>
         <div class="flex-1 space-y-2">
           <p class="font-bold">شعار الماركة</p>
           <div class="flex flex-wrap gap-2">
-            <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer">
-              رفع شعار<input type="file" accept="image/*" class="hidden"
+            <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer"
+              :class="(uploadState.active && uploadState.slot === 'brand-logos') ? 'opacity-60 pointer-events-none' : ''">
+              <span x-text="(uploadState.active && uploadState.slot === 'brand-logos') ? `${uploadState.percent || 0}%` : 'رفع شعار'"></span>
+              <input type="file" accept="image/*" class="hidden"
+                :disabled="uploadState.active && uploadState.slot === 'brand-logos'"
                 @change="uploadImageFile($event, brandForm, 'logo_url', 'brand-logos')">
             </label>
             <button type="button" x-show="brandForm.logo_url" @click="brandForm.logo_url = ''"
@@ -4092,6 +4165,10 @@
             <button type="button" @click="showBrandUrlInput = !showBrandUrlInput"
               class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">رابط</button>
           </div>
+          <p x-show="uploadState.slot === 'brand-logos' && (uploadState.error || uploadState.message)"
+            class="text-[11px] font-semibold"
+            :class="uploadState.error ? 'text-red-600' : 'text-emerald-700'"
+            x-text="uploadState.error || uploadState.message"></p>
         </div>
       </div>
       <div x-show="showBrandUrlInput" class="md-field">
@@ -4166,13 +4243,13 @@
       </div>
       <div class="rounded-[18px] border border-[var(--ts-border)] overflow-hidden">
         <div class="h-32 relative bg-[var(--ts-surface-secondary)]">
-          <img :src="bannerForm.image_url || '/static/placeholders/banner-default.svg'"
+          <img :src="displayMediaUrl(bannerForm.image_url, 'banner-images') || '/static/placeholders/banner-default.svg'"
             @error="if (bannerForm.image_url && !String(bannerForm.image_url).startsWith('/static/placeholders/')) { bannerModalError = lang === 'ar' ? 'تعذر تحميل معاينة الصورة، تأكد من الرابط أو أعد رفع الصورة' : 'Failed to load banner preview'; } $event.target.src='/static/placeholders/banner-default.svg';"
             class="w-full h-full object-cover">
           <div x-show="uploadState.active && uploadState.bucket === 'banner-images'"
             class="absolute inset-0 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white font-bold">
             <span class="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-            <span x-text="uploadState.message || 'جاري رفع الصورة...'"></span>
+            <span x-text="uploadState.message ? `${uploadState.message} (${uploadState.percent || 0}%)` : 'جاري رفع الصورة...'"></span>
           </div>
           <span x-show="bannerForm.image_url && !(uploadState.active && uploadState.bucket === 'banner-images')"
             class="absolute top-2 left-2 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-600/90 text-white shadow">
