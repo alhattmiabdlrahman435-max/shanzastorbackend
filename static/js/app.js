@@ -109,6 +109,9 @@ function shanzaApp() {
     showBannerModal: false,
     showBannerUrlInput: false,
     bannerForm: {},
+    bannerModalError: '',
+    bannerSaving: false,
+    uploadState: { active: false, bucket: '', message: '', error: '', fileName: '' },
 
     coupons: [],
     showCouponModal: false,
@@ -233,6 +236,11 @@ function shanzaApp() {
     storeSettingValue(key) {
       const hit = (this.storeSettings || []).find((s) => s.key === key);
       return hit ? hit.value : null;
+    },
+
+    storeWebsiteHost() {
+      const raw = String(this.storeSettingValue('store_identity')?.website || 'shanza.ye');
+      return raw.replace(/^https?:\/\//i, '');
     },
 
     orderBarcodeBars(orderNumber) {
@@ -1197,24 +1205,160 @@ function shanzaApp() {
       this.$nextTick(() => lucide.createIcons());
     },
 
+    async _parseUploadResponse(res) {
+      if (res.status === 401) {
+        this.user = null;
+        throw new Error(this.lang === 'ar' ? 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً' : 'Session expired');
+      }
+      if (res.status === 413) {
+        throw new Error(
+          this.lang === 'ar'
+            ? 'حجم الصورة يتجاوز الحد المسموح على الخادم (4MB)، يرجى اختيار صورة أصغر'
+            : 'Image exceeds the 4MB server limit'
+        );
+      }
+      const rawText = await res.text().catch(() => '');
+      let data = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
+      if (!res.ok) {
+        let msg = typeof data.detail === 'string' ? data.detail : '';
+        if (!msg && Array.isArray(data.detail)) {
+          msg = data.detail.map((d) => (typeof d === 'string' ? d : (d?.msg || ''))).filter(Boolean).join(' | ');
+        }
+        throw new Error(msg || (this.lang === 'ar' ? `فشل رفع الصورة (HTTP ${res.status})` : `Upload failed (HTTP ${res.status})`));
+      }
+      if (!data.url) {
+        throw new Error(this.lang === 'ar' ? 'لم يُرجع الخادم رابط الصورة بعد الرفع' : 'Server returned no image URL');
+      }
+      return data;
+    },
+
+    async _prepareImageForUpload(file, { maxDimension = 1920, maxUploadBytes = 3.6 * 1024 * 1024 } = {}) {
+      if (!file) throw new Error(this.lang === 'ar' ? 'لم يتم اختيار ملف' : 'No file selected');
+      const extMatch = String(file.name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+      const ext = extMatch ? `.${extMatch[1]}` : '';
+      const allowedExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+      const isImageMime = String(file.type || '').startsWith('image/');
+      if (!isImageMime && !allowedExts.includes(ext)) {
+        throw new Error(
+          this.lang === 'ar'
+            ? 'الملف المختار ليس صورة مدعومة (استخدم JPG أو PNG أو WEBP)'
+            : 'Unsupported file type (use JPG, PNG, or WEBP)'
+        );
+      }
+
+      // Skip recompression for already compact images and animated GIFs
+      if ((ext === '.gif' || file.size <= 1.2 * 1024 * 1024) && allowedExts.includes(ext)) {
+        return file;
+      }
+
+      // Re-encode / resize oversized or non-web images (e.g. HEIC/4K PNG) cleanly in browser canvas
+      try {
+        const objectUrl = URL.createObjectURL(file);
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('decode_failed'));
+          el.src = objectUrl;
+        });
+        URL.revokeObjectURL(objectUrl);
+
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (!width || !height) throw new Error('decode_failed');
+
+        const scale = Math.min(1, maxDimension / Math.max(width, height));
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('canvas_unavailable');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const baseName = String(file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+        for (const quality of [0.88, 0.76, 0.62]) {
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+          if (blob && (blob.size <= maxUploadBytes || quality === 0.62)) {
+            if (blob.size > 4 * 1024 * 1024) {
+              throw new Error(
+                this.lang === 'ar'
+                  ? 'حجم الصورة ما زال أكبر من 4MB بعد الضغط، يرجى اختيار صورة أصغر'
+                  : 'Image still exceeds 4MB after compression'
+              );
+            }
+            return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+          }
+        }
+      } catch (err) {
+        if (err && err.message && err.message !== 'decode_failed' && err.message !== 'canvas_unavailable') {
+          throw err;
+        }
+        if (!allowedExts.includes(ext)) {
+          throw new Error(
+            this.lang === 'ar'
+              ? 'صيغة الصورة غير مدعومة (المسموح: JPG, PNG, WEBP, GIF)'
+              : 'Unsupported image format (use JPG, PNG, WEBP, GIF)'
+          );
+        }
+        if (file.size > 4 * 1024 * 1024) {
+          throw new Error(
+            this.lang === 'ar'
+              ? 'حجم الصورة يتجاوز الحد المسموح (4MB)'
+              : 'Image exceeds maximum size (4MB)'
+          );
+        }
+      }
+      return file;
+    },
+
     async uploadImageFile(event, targetObj, targetField, bucket = 'general') {
       const file = event.target.files?.[0];
       if (!file) return;
+      const isAr = this.lang === 'ar';
+      if (bucket === 'banner-images') {
+        this.bannerModalError = '';
+      }
+      this.uploadState = {
+        active: true,
+        bucket,
+        message: isAr ? 'جاري تجهيز ورفع الصورة...' : 'Uploading image...',
+        error: '',
+        fileName: file.name,
+      };
       try {
+        const preparedFile = await this._prepareImageForUpload(file);
         const fd = new FormData();
-        fd.append('file', file);
+        fd.append('file', preparedFile);
         fd.append('bucket', bucket);
         const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
-        if (res.status === 401) {
-          this.user = null;
-          throw new Error(this.lang === 'ar' ? 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً' : 'Session expired');
-        }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Upload failed');
+        const data = await this._parseUploadResponse(res);
         targetObj[targetField] = data.url;
-        this.showToast(this.lang === 'ar' ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
+        this.uploadState = {
+          active: false,
+          bucket,
+          message: isAr ? `تم رفع الصورة بنجاح (${file.name})` : `Image uploaded (${file.name})`,
+          error: '',
+          fileName: file.name,
+        };
+        this.showToast(isAr ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
       } catch (e) {
-        this.showToast(e.message, 'error');
+        const msg = e?.message || (isAr ? 'تعذر رفع الصورة' : 'Image upload failed');
+        this.uploadState = { active: false, bucket, message: '', error: msg, fileName: file.name };
+        if (bucket === 'banner-images') {
+          this.bannerModalError = msg;
+        }
+        this.showToast(msg, 'error');
       } finally {
         event.target.value = '';
       }
@@ -1223,19 +1367,23 @@ function shanzaApp() {
     async uploadProductImages(event) {
       const files = Array.from(event.target.files || []);
       if (!files.length) return;
+      const isAr = this.lang === 'ar';
+      this.uploadState = {
+        active: true,
+        bucket: 'product-images',
+        message: isAr ? `جاري رفع ${files.length} صورة...` : `Uploading ${files.length} image(s)...`,
+        error: '',
+        fileName: files[0]?.name || '',
+      };
       try {
         const uploadedUrls = [];
         for (const file of files) {
+          const preparedFile = await this._prepareImageForUpload(file);
           const fd = new FormData();
-          fd.append('file', file);
+          fd.append('file', preparedFile);
           fd.append('bucket', 'product-images');
           const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
-          if (res.status === 401) {
-            this.user = null;
-            throw new Error(this.lang === 'ar' ? 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً' : 'Session expired');
-          }
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.detail || 'Upload failed');
+          const data = await this._parseUploadResponse(res);
           uploadedUrls.push(data.url);
         }
         const existing = Array.isArray(this.productForm.images) ? this.productForm.images : [];
@@ -1243,14 +1391,23 @@ function shanzaApp() {
         if (!this.productForm.thumbnail && uploadedUrls.length) {
           this.productForm.thumbnail = uploadedUrls[0];
         }
+        this.uploadState = {
+          active: false,
+          bucket: 'product-images',
+          message: isAr ? `تم رفع ${uploadedUrls.length} صورة بنجاح` : `${uploadedUrls.length} image(s) uploaded`,
+          error: '',
+          fileName: '',
+        };
         this.showToast(
-          this.lang === 'ar'
+          isAr
             ? `تم رفع ${uploadedUrls.length} صورة بنجاح`
             : `${uploadedUrls.length} image(s) uploaded`
         );
         this.$nextTick(() => lucide.createIcons());
       } catch (e) {
-        this.showToast(e.message, 'error');
+        const msg = e?.message || (isAr ? 'تعذر رفع صور المنتج' : 'Product image upload failed');
+        this.uploadState = { active: false, bucket: 'product-images', message: '', error: msg, fileName: '' };
+        this.showToast(msg, 'error');
       } finally {
         event.target.value = '';
       }
@@ -1656,20 +1813,47 @@ function shanzaApp() {
 
     openBannerModal(b = null) {
       this.showBannerUrlInput = false;
+      this.bannerModalError = '';
+      this.bannerSaving = false;
+      this.uploadState = { active: false, bucket: '', message: '', error: '', fileName: '' };
       this.bannerForm = b ? { ...b } : { image_url: '', title: '', subtitle: '', action_type: 'none', action_url: '', sort_order: 1, is_active: true, start_date: '', end_date: '' };
       this.showBannerModal = true;
     },
 
     async saveBanner() {
+      const isAr = this.lang === 'ar';
+      if (this.uploadState.active && this.uploadState.bucket === 'banner-images') {
+        const waitMsg = isAr ? 'يرجى الانتظار حتى يكتمل رفع الصورة أولاً' : 'Please wait for image upload to finish';
+        this.bannerModalError = waitMsg;
+        this.showToast(waitMsg, 'error');
+        return;
+      }
       const f = this.bannerForm;
-      const isEdit = Boolean(f.id);
-      await this.api(isEdit ? `/api/banners/${f.id}` : '/api/banners', {
-        method: isEdit ? 'PUT' : 'POST',
-        body: JSON.stringify(f),
-      });
-      this.showBannerModal = false;
-      this.showToast(this.lang === 'ar' ? 'تم حفظ البانر' : 'Banner saved');
-      await this.loadBanners();
+      const cleanImageUrl = String(f.image_url || '').trim();
+      if (!cleanImageUrl) {
+        const missingMsg = isAr ? 'يرجى رفع صورة البانر أو إدخال رابط الصورة قبل الحفظ' : 'Please upload a banner image or enter an image URL';
+        this.bannerModalError = missingMsg;
+        this.showToast(missingMsg, 'error');
+        return;
+      }
+      this.bannerModalError = '';
+      this.bannerSaving = true;
+      try {
+        const isEdit = Boolean(f.id);
+        await this.api(isEdit ? `/api/banners/${f.id}` : '/api/banners', {
+          method: isEdit ? 'PUT' : 'POST',
+          body: JSON.stringify({ ...f, image_url: cleanImageUrl }),
+        });
+        this.showBannerModal = false;
+        this.showToast(isAr ? 'تم حفظ البانر بنجاح' : 'Banner saved');
+        await this.loadBanners();
+      } catch (e) {
+        const errMsg = e?.message || (isAr ? 'تعذر حفظ البانر الإعلاني' : 'Failed to save banner');
+        this.bannerModalError = errMsg;
+        this.showToast(errMsg, 'error');
+      } finally {
+        this.bannerSaving = false;
+      }
     },
 
     async deleteBanner(b) {

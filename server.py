@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import asyncio
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -85,6 +86,50 @@ async def handle_db_unavailable(_: Request, exc: DatabaseUnavailableError) -> JS
 @app.exception_handler(DatabaseError)
 async def handle_db_error(_: Request, exc: DatabaseError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+_VALIDATION_FIELD_LABELS: dict[str, str] = {
+    "image_url": "صورة البانر",
+    "title": "العنوان",
+    "subtitle": "الوصف المختصر",
+    "name": "الاسم",
+    "name_ar": "الاسم بالعربية",
+    "sku": "رمز المنتج (SKU)",
+    "price": "السعر",
+    "email": "البريد الإلكتروني",
+    "password": "كلمة المرور",
+    "phone": "رقم الهاتف",
+    "code": "كود الخصم",
+    "governorate": "المحافظة",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    messages: list[str] = []
+    for err in exc.errors():
+        loc = [str(part) for part in err.get("loc", ()) if part not in ("body", "query", "path")]
+        field_key = loc[-1] if loc else ""
+        label = _VALIDATION_FIELD_LABELS.get(field_key, field_key)
+        err_type = str(err.get("type") or "")
+        raw_msg = str(err.get("msg") or "قيمة غير صالحة")
+        if err_type == "value_error":
+            clean_msg = raw_msg.removeprefix("Value error, ").strip()
+            messages.append(clean_msg)
+        elif err_type == "missing":
+            messages.append(f"حقل «{label}» مطلوب" if label else "يوجد حقل مطلوب غير مكتمل")
+        elif err_type == "string_too_short":
+            min_len = (err.get("ctx") or {}).get("min_length")
+            if min_len == 1 and label:
+                messages.append(f"حقل «{label}» مطلوب ولا يمكن تركه فارغاً")
+            elif label and min_len:
+                messages.append(f"حقل «{label}» يجب ألا يقل عن {min_len} أحرف")
+            else:
+                messages.append(raw_msg)
+        else:
+            messages.append(f"{label}: {raw_msg}" if label else raw_msg)
+    summary = " | ".join(dict.fromkeys(m for m in messages if m)) or "بيانات الإدخال غير مكتملة أو غير صالحة"
+    return JSONResponse(status_code=422, content={"detail": summary, "errors": messages})
 
 
 app.mount("/static", StaticFiles(directory=str(settings.static_dir)), name="static")

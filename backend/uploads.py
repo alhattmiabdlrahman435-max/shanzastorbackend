@@ -33,7 +33,7 @@ ALLOWED_UPLOAD_BUCKETS: set[str] = {
     "general",
 }
 PRIVATE_BUCKETS: set[str] = {"payment-receipts", "chat-attachments"}
-MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 PRIVATE_MEDIA_URL_PREFIX = "/api/media/private/"
 PUBLIC_MEDIA_URL_PREFIX = "/api/media/public/"
@@ -80,7 +80,10 @@ def validate_and_sanitize_image(content: bytes, filename: str | None) -> tuple[b
             detail="صيغة الصورة غير مدعومة (المسموح: JPG, PNG, WEBP, GIF)",
         )
     if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="حجم الصورة يتجاوز الحد المسموح (5MB)")
+        raise HTTPException(
+            status_code=400,
+            detail=f"حجم الصورة يتجاوز الحد المسموح ({MAX_UPLOAD_BYTES // (1024 * 1024)}MB)",
+        )
     if not content:
         raise HTTPException(status_code=400, detail="الملف المرفوع فارغ")
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.db import db
 from backend.helpers import serialize_row, serialize_rows
@@ -18,7 +18,7 @@ VALID_ACTION_TYPES = ("product", "category", "brand", "url", "none")
 
 # ==================== BANNERS ====================
 class BannerPayload(BaseModel):
-    image_url: str = Field(..., min_length=1)
+    image_url: str
     title: Optional[str] = None
     subtitle: Optional[str] = None
     action_url: Optional[str] = None
@@ -27,6 +27,14 @@ class BannerPayload(BaseModel):
     is_active: bool = True
     start_date: Optional[str] = None
     end_date: Optional[str] = None
+
+    @field_validator("image_url")
+    @classmethod
+    def validate_image_url(cls, value: str) -> str:
+        clean = str(value or "").strip()
+        if not clean:
+            raise ValueError("يرجى رفع صورة البانر أو إدخال رابط الصورة أولاً")
+        return clean
 
 
 @router.get("/banners")

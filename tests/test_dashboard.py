@@ -853,6 +853,33 @@ def test_cloud_postgres_url_normalization_readiness_and_supabase_storage() -> No
     assert mock_db_exec.call_args[0][1] == (["stale-token"],)
 
 
+def test_banner_upload_feedback_arabic_validation_and_alpine_fixes() -> None:
+    """Verify Arabic 422 validation errors, banner upload UI feedback helpers, and Alpine expression fixes."""
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    admin_headers = _auth_header("super_admin")
+    with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+        empty_resp = client.post("/api/banners", json={"image_url": "   "}, headers=admin_headers)
+        assert empty_resp.status_code == 422
+        assert "String should have at least 1 character" not in empty_resp.text
+        assert "يرجى رفع صورة البانر" in empty_resp.json()["detail"]
+
+        missing_resp = client.post("/api/banners", json={}, headers=admin_headers)
+        assert missing_resp.status_code == 422
+        assert "صورة البانر" in missing_resp.json()["detail"]
+
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "bannerModalError" in html and "uploadState" in html
+    assert "^https?:\\/\\/" not in html
+    assert "storeWebsiteHost()" in html
+    assert '<template x-for="(bar, bIdx)' in html
+    assert "<rect :x=\"bar.x\"" not in html
+    assert "_prepareImageForUpload" in js and "_parseUploadResponse" in js
+
+
+
 
 
 

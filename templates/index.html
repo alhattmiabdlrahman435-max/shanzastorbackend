@@ -3271,7 +3271,7 @@
           <p class="text-[10px] text-neutral-600 font-semibold"
             x-text="storeSettingValue('store_identity')?.tagline || 'متجر التسوق الإلكتروني'"></p>
           <p class="text-[10px] text-neutral-600 font-latin" dir="ltr"
-            x-text="`+${storeSettingValue('whatsapp_support')?.phone || '967733271647'} • ${(storeSettingValue('store_identity')?.website || 'shanza.ye').replace(/^https?:\\/\\//, '')}`"></p>
+            x-text="`+${storeSettingValue('whatsapp_support')?.phone || '967733271647'} • ${storeWebsiteHost()}`"></p>
           <p class="text-[9px] text-neutral-500"
             x-text="storeSettingValue('store_identity')?.address || 'الجمهورية اليمنية'"></p>
         </div>
@@ -3437,14 +3437,11 @@
 
         <!-- Dynamic Order Code Barcode -->
         <div class="text-center py-2 space-y-1">
-          <svg class="h-9 w-44 mx-auto" viewBox="0 0 176 36" xmlns="http://www.w3.org/2000/svg">
-            <rect width="176" height="36" fill="#ffffff" />
-            <g fill="#000000">
-              <template x-for="(bar, bIdx) in orderBarcodeBars(selectedOrderDetail?.data?.order_number)" :key="bIdx">
-                <rect :x="bar.x" y="2" :width="bar.w" height="32" />
-              </template>
-            </g>
-          </svg>
+          <div class="h-9 w-44 mx-auto bg-white flex items-stretch justify-center px-2 py-0.5 rounded-sm">
+            <template x-for="(bar, bIdx) in orderBarcodeBars(selectedOrderDetail?.data?.order_number)" :key="bIdx">
+              <span class="bg-black inline-block h-full shrink-0" :style="`width:${bar.w}px;margin-inline-end:${(bIdx % 2) + 1}px`"></span>
+            </template>
+          </div>
           <div class="text-[10px] font-mono tracking-widest font-bold text-neutral-800"
             x-text="selectedOrderDetail?.data?.order_number"></div>
         </div>
@@ -4170,20 +4167,40 @@
       <div class="rounded-[18px] border border-[var(--ts-border)] overflow-hidden">
         <div class="h-32 relative bg-[var(--ts-surface-secondary)]">
           <img :src="bannerForm.image_url || '/static/placeholders/banner-default.svg'"
-            onerror="this.src='/static/placeholders/banner-default.svg'" class="w-full h-full object-cover">
+            @error="if (bannerForm.image_url && !String(bannerForm.image_url).startsWith('/static/placeholders/')) { bannerModalError = lang === 'ar' ? 'تعذر تحميل معاينة الصورة، تأكد من الرابط أو أعد رفع الصورة' : 'Failed to load banner preview'; } $event.target.src='/static/placeholders/banner-default.svg';"
+            class="w-full h-full object-cover">
+          <div x-show="uploadState.active && uploadState.bucket === 'banner-images'"
+            class="absolute inset-0 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white font-bold">
+            <span class="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+            <span x-text="uploadState.message || 'جاري رفع الصورة...'"></span>
+          </div>
+          <span x-show="bannerForm.image_url && !(uploadState.active && uploadState.bucket === 'banner-images')"
+            class="absolute top-2 left-2 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-600/90 text-white shadow">
+            تم إرفاق الصورة ✓
+          </span>
+          <span x-show="!bannerForm.image_url && !(uploadState.active && uploadState.bucket === 'banner-images')"
+            class="absolute top-2 left-2 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-600/90 text-white shadow">
+            صورة مطلوبة *
+          </span>
         </div>
         <div class="p-3 flex items-center justify-between gap-2">
-          <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer">
-            رفع صورة البانر<input type="file" accept="image/*" class="hidden"
+          <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer"
+            :class="(uploadState.active && uploadState.bucket === 'banner-images') ? 'opacity-60 pointer-events-none' : ''">
+            <span x-text="(uploadState.active && uploadState.bucket === 'banner-images') ? 'جاري الرفع...' : 'رفع صورة البانر'"></span>
+            <input type="file" accept="image/*" class="hidden"
+              :disabled="uploadState.active && uploadState.bucket === 'banner-images'"
               @change="uploadImageFile($event, bannerForm, 'image_url', 'banner-images')">
           </label>
           <button type="button" @click="showBannerUrlInput = !showBannerUrlInput"
             class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">إضافة عبر
             رابط</button>
         </div>
+        <div x-show="uploadState.bucket === 'banner-images' && uploadState.message"
+          class="px-3 pb-2.5 text-[11px] font-semibold text-emerald-700"
+          x-text="uploadState.message"></div>
       </div>
       <div x-show="showBannerUrlInput" class="md-field">
-        <input type="text" x-model="bannerForm.image_url" placeholder=" " class="md-input font-latin">
+        <input type="text" x-model="bannerForm.image_url" @input="bannerModalError = ''" placeholder=" " class="md-input font-latin">
         <label class="md-label">رابط صورة البانر *</label>
       </div>
       <div class="grid grid-cols-2 gap-3.5">
@@ -4202,9 +4219,19 @@
           <label class="md-label">الهدف (/product/{id})</label>
         </div>
       </div>
+      <div x-show="bannerModalError" x-cloak
+        class="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-bold text-red-700 flex items-start gap-2">
+        <span class="shrink-0">⚠</span>
+        <span x-text="bannerModalError"></span>
+      </div>
       <div class="flex justify-end gap-2">
-        <button @click="showBannerModal = false" class="ts-btn-secondary">إلغاء</button>
-        <button @click="saveBanner()" class="ts-btn-primary">حفظ</button>
+        <button @click="showBannerModal = false" :disabled="bannerSaving" class="ts-btn-secondary">إلغاء</button>
+        <button @click="saveBanner()"
+          :disabled="bannerSaving || (uploadState.active && uploadState.bucket === 'banner-images')"
+          :class="(bannerSaving || (uploadState.active && uploadState.bucket === 'banner-images')) ? 'opacity-60 cursor-not-allowed' : ''"
+          class="ts-btn-primary">
+          <span x-text="bannerSaving ? 'جاري الحفظ...' : ((uploadState.active && uploadState.bucket === 'banner-images') ? 'انتظر الرفع...' : 'حفظ')"></span>
+        </button>
       </div>
     </div>
   </div>
