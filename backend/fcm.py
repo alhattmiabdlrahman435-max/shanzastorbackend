@@ -1,19 +1,35 @@
-"""Optional Firebase Cloud Messaging (FCM) push dispatcher for mobile devices."""
+"""Lightweight Firebase Cloud Messaging (FCM HTTP v1) push dispatcher without heavy SDK bloat."""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
+
+import jwt
 
 from backend.config import BASE_DIR
 from backend.db import db
 
 logger = logging.getLogger("shanza.fcm")
 
+_FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+_DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+_FCM_SEND_URL_TEMPLATE = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
+_ANDROID_CHANNEL_ID = "shanza_high_importance_v2"
+
+_TOKEN_LOCK = threading.Lock()
+_TOKEN_CACHE: dict[str, Any] = {"cache_key": "", "access_token": "", "expires_at": 0.0}
+
 
 def _parse_firebase_cert_source(raw: str) -> str | dict[str, Any] | None:
+    """Parse an inline JSON service account payload or validate a credential file path."""
     clean = raw.strip()
     if not clean:
         return None
@@ -28,7 +44,8 @@ def _parse_firebase_cert_source(raw: str) -> str | dict[str, Any] | None:
     return clean if os.path.isfile(clean) else None
 
 
-def _try_get_firebase_app():
+def _load_service_account() -> dict[str, Any] | None:
+    """Resolve and validate Firebase service account credentials from env or local file."""
     raw_cred = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip() or os.getenv(
         "GOOGLE_APPLICATION_CREDENTIALS", ""
     ).strip()
@@ -39,17 +56,137 @@ def _try_get_firebase_app():
     cert_source = _parse_firebase_cert_source(raw_cred)
     if cert_source is None:
         return None
-    try:
-        import firebase_admin  # type: ignore
-        from firebase_admin import credentials  # type: ignore
-
-        if not firebase_admin._apps:
-            cred = credentials.Certificate(cert_source)
-            firebase_admin.initialize_app(cred)
-        return firebase_admin.get_app()
-    except Exception as exc:
-        logger.debug("firebase_admin unavailable: %s", exc)
+    if isinstance(cert_source, str):
+        try:
+            with open(cert_source, encoding="utf-8") as fh:
+                cert_source = json.load(fh)
+        except Exception as exc:
+            logger.warning("Unable to read Firebase service account file %s: %s", cert_source, exc)
+            return None
+    if not isinstance(cert_source, dict):
         return None
+    required = ("private_key", "client_email", "project_id")
+    if any(not str(cert_source.get(k) or "").strip() for k in required):
+        logger.debug("Firebase service account missing required fields.")
+        return None
+    return cert_source
+
+
+def _http_post_bytes(url: str, body: bytes, headers: dict[str, str], timeout: int = 10) -> tuple[int, str]:
+    """Perform an HTTP POST and return (status_code, response_body_text)."""
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read().decode("utf-8", errors="ignore")
+    except urllib.error.HTTPError as exc:
+        err_text = exc.read().decode("utf-8", errors="ignore") if exc.fp else str(exc)
+        return int(exc.code), err_text
+
+
+def _get_access_token(creds: dict[str, Any]) -> str | None:
+    """Exchange a signed RS256 JWT assertion for a short-lived Google OAuth2 access token."""
+    token_uri = str(creds.get("token_uri") or _DEFAULT_TOKEN_URI).strip()
+    client_email = str(creds["client_email"]).strip()
+    private_key = str(creds["private_key"])
+    cache_key = f"{creds['project_id']}:{client_email}"
+
+    with _TOKEN_LOCK:
+        now = time.time()
+        if (
+            _TOKEN_CACHE["cache_key"] == cache_key
+            and _TOKEN_CACHE["access_token"]
+            and float(_TOKEN_CACHE["expires_at"]) - 60.0 > now
+        ):
+            return str(_TOKEN_CACHE["access_token"])
+
+        iat = int(now)
+        assertion = jwt.encode(
+            {
+                "iss": client_email,
+                "scope": _FCM_SCOPE,
+                "aud": token_uri,
+                "iat": iat,
+                "exp": iat + 3600,
+            },
+            private_key,
+            algorithm="RS256",
+        )
+        form_bytes = urllib.parse.urlencode(
+            {
+                "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": assertion,
+            }
+        ).encode("utf-8")
+
+        status, body_text = _http_post_bytes(
+            token_uri,
+            form_bytes,
+            {"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=10,
+        )
+        if status != 200:
+            logger.warning("Google OAuth2 token exchange failed (%s): %s", status, body_text[:300])
+            return None
+
+        payload = json.loads(body_text or "{}")
+        access_token = str(payload.get("access_token") or "").strip()
+        if not access_token:
+            return None
+        expires_in = int(payload.get("expires_in") or 3600)
+        _TOKEN_CACHE["cache_key"] = cache_key
+        _TOKEN_CACHE["access_token"] = access_token
+        _TOKEN_CACHE["expires_at"] = now + max(120, expires_in)
+        return access_token
+
+
+def _build_fcm_v1_payload(
+    token: str,
+    *,
+    title: str,
+    body: str,
+    data: dict[str, str],
+) -> dict[str, Any]:
+    """Construct an FCM HTTP v1 message payload matching SHANZA mobile notification settings."""
+    return {
+        "message": {
+            "token": token,
+            "notification": {"title": title, "body": body},
+            "data": data,
+            "android": {
+                "priority": "HIGH",
+                "notification": {
+                    "channel_id": _ANDROID_CHANNEL_ID,
+                    "sound": "default",
+                    "default_vibrate_timings": True,
+                },
+            },
+            "apns": {
+                "payload": {
+                    "aps": {"sound": "default"},
+                }
+            },
+        }
+    }
+
+
+def _is_invalid_token_error(status_code: int, raw_body: str) -> bool:
+    """Return True when FCM HTTP v1 indicates a stale or malformed registration token."""
+    if status_code == 404 or "UNREGISTERED" in raw_body or "registration-token-not-registered" in raw_body:
+        return True
+    try:
+        err = json.loads(raw_body).get("error") or {}
+        err_msg = str(err.get("message") or "").lower()
+        for detail in err.get("details") or []:
+            code = str(detail.get("errorCode") or "").upper()
+            if code == "UNREGISTERED":
+                return True
+            if code == "INVALID_ARGUMENT" and "registration token" in err_msg:
+                return True
+        if str(err.get("status") or "").upper() == "INVALID_ARGUMENT" and "registration token" in err_msg:
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def send_push_to_users(
@@ -59,16 +196,16 @@ def send_push_to_users(
     body: str,
     data: dict[str, Any] | None = None,
 ) -> int:
-    """Send FCM push notifications to active device_tokens for the given users.
+    """Send FCM HTTP v1 push notifications to active device_tokens for the given users.
 
-    Gracefully returns 0 if firebase_admin / service account credentials are not configured.
+    Gracefully returns 0 if Firebase service account credentials are not configured.
     """
     clean_ids = [str(uid) for uid in user_ids if uid]
     if not clean_ids:
         return 0
 
-    app = _try_get_firebase_app()
-    if app is None:
+    creds = _load_service_account()
+    if creds is None:
         return 0
 
     try:
@@ -84,45 +221,38 @@ def send_push_to_users(
         logger.debug("Unable to query device_tokens: %s", exc)
         return 0
 
-    tokens = [r["token"] for r in rows if r.get("token")]
+    tokens = [str(r["token"]) for r in rows if r.get("token")]
     if not tokens:
         return 0
 
     try:
-        from firebase_admin import messaging  # type: ignore
+        access_token = _get_access_token(creds)
+        if not access_token:
+            return 0
 
+        send_url = _FCM_SEND_URL_TEMPLATE.format(project_id=str(creds["project_id"]).strip())
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=utf-8",
+        }
         str_data = {str(k): str(v) for k, v in (data or {}).items() if v is not None}
+
         total_success = 0
         invalid_tokens: list[str] = []
-
-        # Chunk sends in batches of 500 (FCM multicast limit) so large broadcasts never drop users
-        for start in range(0, len(tokens), 500):
-            batch = tokens[start : start + 500]
-            msg = messaging.MulticastMessage(
-                notification=messaging.Notification(title=title, body=body),
-                data=str_data,
-                android=messaging.AndroidConfig(
-                    priority="high",
-                    notification=messaging.AndroidNotification(
-                        channel_id="shanza_high_importance_v2",
-                        sound="default",
-                        default_vibrate_timings=True,
-                    ),
-                ),
-                apns=messaging.APNSConfig(
-                    payload=messaging.APNSPayload(
-                        aps=messaging.Aps(sound="default"),
-                    ),
-                ),
-                tokens=batch,
+        for token in tokens:
+            payload = _build_fcm_v1_payload(token, title=title, body=body, data=str_data)
+            status, resp_body = _http_post_bytes(
+                send_url,
+                json.dumps(payload).encode("utf-8"),
+                headers,
+                timeout=10,
             )
-            resp = messaging.send_each_for_multicast(msg)
-            total_success += resp.success_count
-            for idx, send_res in enumerate(resp.responses):
-                if not send_res.success:
-                    err_str = str(send_res.exception or "")
-                    if "registration-token-not-registered" in err_str or "invalid-argument" in err_str:
-                        invalid_tokens.append(batch[idx])
+            if 200 <= status < 300:
+                total_success += 1
+            elif _is_invalid_token_error(status, resp_body):
+                invalid_tokens.append(token)
+            else:
+                logger.warning("FCM HTTP v1 send error (%s): %s", status, resp_body[:200])
 
         if invalid_tokens:
             db.execute(

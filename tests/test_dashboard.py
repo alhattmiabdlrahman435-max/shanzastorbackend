@@ -791,13 +791,66 @@ def test_cloud_postgres_url_normalization_readiness_and_supabase_storage() -> No
                 (pg_pub["filename"], pg_priv["filename"]),
             )
 
-    # 6. Inline JSON parsing for FIREBASE_SERVICE_ACCOUNT_JSON on PaaS hosts
-    from backend.fcm import _parse_firebase_cert_source
+    # 6. Inline JSON parsing & lightweight FCM HTTP v1 dispatch (mocked OAuth2/FCM)
+    import json
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from backend import fcm as fcm_mod
 
-    assert _parse_firebase_cert_source("") is None
-    assert _parse_firebase_cert_source("{not-json") is None
-    parsed_cert = _parse_firebase_cert_source('{"type":"service_account","private_key":"---KEY---"}')
+    assert fcm_mod._parse_firebase_cert_source("") is None
+    assert fcm_mod._parse_firebase_cert_source("{not-json") is None
+    parsed_cert = fcm_mod._parse_firebase_cert_source('{"type":"service_account","private_key":"---KEY---"}')
     assert isinstance(parsed_cert, dict) and parsed_cert["type"] == "service_account"
+
+    priv_pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    sa_json = json.dumps(
+        {
+            "type": "service_account",
+            "project_id": "shanza-test-proj",
+            "client_email": "fcm@shanza-test-proj.iam.gserviceaccount.com",
+            "private_key": priv_pem,
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    )
+
+    fcm_calls: list[tuple[str, bytes]] = []
+
+    def _fake_fcm_http(url: str, body: bytes, headers: dict[str, str], timeout: int = 10):
+        fcm_calls.append((url, body))
+        if "oauth2.googleapis.com/token" in url:
+            return 200, json.dumps({"access_token": "ya29.mock-token", "expires_in": 3600})
+        req_payload = json.loads(body.decode("utf-8"))
+        if req_payload["message"]["token"] == "stale-token":
+            return 404, json.dumps(
+                {"error": {"code": 404, "status": "NOT_FOUND", "details": [{"errorCode": "UNREGISTERED"}]}}
+            )
+        return 200, json.dumps({"name": "projects/shanza-test-proj/messages/1"})
+
+    fcm_mod._TOKEN_CACHE.update({"cache_key": "", "access_token": "", "expires_at": 0.0})
+    with (
+        patch.dict("os.environ", {"FIREBASE_SERVICE_ACCOUNT_JSON": sa_json}),
+        patch.object(fcm_mod, "_http_post_bytes", side_effect=_fake_fcm_http),
+        patch.object(fcm_mod.db, "query", return_value=[{"token": "valid-token"}, {"token": "stale-token"}]),
+        patch.object(fcm_mod.db, "execute") as mock_db_exec,
+    ):
+        sent_count = fcm_mod.send_push_to_users(
+            ["00000000-0000-0000-0000-000000000001"],
+            title="عرض جديد",
+            body="وصلت تشكيلة جديدة",
+            data={"route": "/orders", "order_id": 42},
+        )
+    assert sent_count == 1
+    assert any("oauth2.googleapis.com/token" in url for url, _ in fcm_calls)
+    msg_reqs = [json.loads(b.decode("utf-8")) for url, b in fcm_calls if "messages:send" in url]
+    assert len(msg_reqs) == 2
+    assert msg_reqs[0]["message"]["data"] == {"route": "/orders", "order_id": "42"}
+    assert msg_reqs[0]["message"]["android"]["notification"]["channel_id"] == "shanza_high_importance_v2"
+    mock_db_exec.assert_called_once()
+    assert mock_db_exec.call_args[0][1] == (["stale-token"],)
 
 
 
