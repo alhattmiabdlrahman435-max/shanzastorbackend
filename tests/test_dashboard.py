@@ -879,6 +879,82 @@ def test_banner_upload_feedback_arabic_validation_and_alpine_fixes() -> None:
     assert "_prepareImageForUpload" in js and "_parseUploadResponse" in js
 
 
+def test_free_otp_delivery_channels_and_yemen_phone_formatting() -> None:
+    """Verify Yemen 967 phone formatting, WhatsApp bridge, Email SMTP, Telegram relay, and forgot-password API."""
+    from backend import otp_delivery as otp_mod
+    from backend.routers import mobile_auth as ma_mod
+
+    assert otp_mod.format_whatsapp_digits("733271647") == "967733271647"
+    assert otp_mod.format_whatsapp_digits("٠٧٣٣٢٧١٦٤٧"[1:]) == "967733271647"
+    assert otp_mod.format_whatsapp_digits("+967 770-000-001") == "967770000001"
+    assert otp_mod.mask_otp_target("ahmed.ali@example.com") == "ah***@example.com"
+    assert otp_mod.mask_otp_target("733271647") == "+733***647"
+
+    wa_calls: list[tuple[str, dict]] = []
+
+    def _fake_post(url: str, payload: dict, *, headers=None, timeout: float = 8.0):
+        wa_calls.append((url, payload))
+        return 200, '{"ok":true}'
+
+    # 1. Automated WhatsApp bridge delivery
+    with (
+        patch.dict("os.environ", {"WHATSAPP_GATEWAY_URL": "https://wa-bridge.example.com/send-otp"}),
+        patch.object(otp_mod, "_http_post_json", side_effect=_fake_post),
+    ):
+        wa_res = otp_mod.dispatch_password_reset_otp(
+            identifier="733271647",
+            user_id="00000000-0000-0000-0000-000000000001",
+            email=None,
+            phone="733271647",
+            full_name="أحمد علي",
+            code="654321",
+        )
+    assert wa_res["delivered"] is True
+    assert wa_res["channel"] == "whatsapp"
+    assert wa_calls[0][1]["phone"] == "967733271647"
+    assert "654321" in wa_calls[0][1]["text"]
+
+    # 2. Free Email OTP via SMTP when customer has email and no WhatsApp bridge is configured
+    with (
+        patch.dict("os.environ", {"SMTP_HOST": "smtp.gmail.com", "SMTP_PORT": "465", "SMTP_USER": "noreply@shanza.ye", "SMTP_PASS": "app-pw"}),
+        patch.object(otp_mod.smtplib, "SMTP_SSL") as mock_smtp_ssl,
+    ):
+        email_res = otp_mod.dispatch_password_reset_otp(
+            identifier="ahmed@example.com",
+            user_id="00000000-0000-0000-0000-000000000001",
+            email="ahmed@example.com",
+            phone=None,
+            full_name="أحمد",
+            code="112233",
+        )
+    assert email_res["delivered"] is True
+    assert email_res["channel"] == "email"
+    assert mock_smtp_ssl.return_value.__enter__.return_value.send_message.called
+
+    # 3. Telegram admin relay + safe /forgot-password contract for phone-only users without gateway
+    tg_calls: list[tuple[str, dict]] = []
+
+    def _fake_tg_post(url: str, payload: dict, *, headers=None, timeout: float = 8.0):
+        tg_calls.append((url, payload))
+        return 200, '{"ok":true}'
+
+    with (
+        patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "bot123", "TELEGRAM_ADMIN_CHAT_ID": "999888"}),
+        patch.object(otp_mod, "_http_post_json", side_effect=_fake_tg_post),
+        patch.object(ma_mod, "_find_user_by_identifier", return_value={"id": "00000000-0000-0000-0000-000000000001", "email": None, "phone": "733271647", "full_name": "أحمد"}),
+        patch.object(ma_mod, "create_password_reset_code", return_value=("987654", None)),
+    ):
+        fp = client.post("/api/mobile/auth/forgot-password", json={"phone": "733271647", "identifier": "733271647"})
+    assert fp.status_code == 200
+    fp_json = fp.json()
+    assert fp_json["success"] is True
+    assert fp_json["delivery_channel"] == "support"
+    assert fp_json["cooldown_seconds"] == 60
+    assert "967733271647" in fp_json["support_whatsapp"]
+    assert len(tg_calls) == 1 and "987654" in tg_calls[0][1]["text"]
+
+
+
 
 
 

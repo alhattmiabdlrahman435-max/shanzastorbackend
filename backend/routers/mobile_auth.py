@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 import uuid
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 from backend.config import settings
 from backend.db import adapt_jsonb, db
 from backend.helpers import serialize_row
+from backend.otp_delivery import build_manual_support_response, dispatch_password_reset_otp
 from backend.rate_limit import rate_limit
 from backend.security import (
     CustomerPrincipal,
@@ -30,6 +32,7 @@ from backend.security import (
 router = APIRouter(prefix="/api/mobile/auth", tags=["Mobile Auth"])
 
 _ARABIC_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+logger = logging.getLogger("shanza.mobile_auth")
 
 
 def _normalize_phone(raw: str | None) -> str | None:
@@ -87,8 +90,13 @@ def _find_user_by_identifier(raw_identifier: str) -> dict[str, Any] | None:
     if "@" in ident:
         return db.query_one(
             """
-            SELECT u.id::text AS id, u.email, u.encrypted_password
+            SELECT u.id::text AS id,
+                   u.email,
+                   u.encrypted_password,
+                   COALESCE(NULLIF(p.phone, ''), u.phone) AS phone,
+                   COALESCE(p.full_name, '') AS full_name
             FROM auth.users u
+            LEFT JOIN public.profiles p ON p.id = u.id
             WHERE lower(u.email) = %s
             LIMIT 1
             """,
@@ -99,7 +107,11 @@ def _find_user_by_identifier(raw_identifier: str) -> dict[str, Any] | None:
     digits_suffix = digits[-9:] if len(digits) >= 9 else digits
     return db.query_one(
         """
-        SELECT u.id::text AS id, u.email, u.encrypted_password
+        SELECT u.id::text AS id,
+               u.email,
+               u.encrypted_password,
+               COALESCE(NULLIF(p.phone, ''), u.phone) AS phone,
+               COALESCE(p.full_name, '') AS full_name
         FROM auth.users u
         LEFT JOIN public.profiles p ON p.id = u.id
         WHERE u.phone = %s
@@ -189,6 +201,7 @@ class MobileForgotPasswordRequest(BaseModel):
     identifier: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    channel: Optional[str] = "auto"
 
 
 class MobileResetPasswordRequest(BaseModel):
@@ -410,17 +423,35 @@ def forgot_password(payload: MobileForgotPasswordRequest) -> dict[str, Any]:
     if not raw_identifier:
         raise HTTPException(status_code=400, detail="يرجى إدخال رقم الجوال أو البريد الإلكتروني")
 
+    delivery = build_manual_support_response(identifier=raw_identifier)
     user_row = _find_user_by_identifier(raw_identifier)
     if user_row:
         try:
-            create_password_reset_code(str(user_row["id"]), ttl_minutes=15)
-        except Exception:
-            pass
+            code, _ = create_password_reset_code(str(user_row["id"]), ttl_minutes=15)
+            preferred = str(payload.channel or "auto").strip().lower()
+            if preferred not in ("auto", "whatsapp", "email"):
+                preferred = "auto"
+            delivery = dispatch_password_reset_otp(
+                identifier=raw_identifier,
+                user_id=str(user_row["id"]),
+                email=user_row.get("email"),
+                phone=user_row.get("phone"),
+                full_name=str(user_row.get("full_name") or ""),
+                code=code,
+                ttl_minutes=15,
+                preferred_channel=preferred,
+            )
+        except Exception as exc:
+            logger.warning("Password reset OTP flow failed cleanly without leaking account state: %s", exc)
 
-    # Return generic response so account existence is never leaked
+    # Return generic/channel-safe response so account existence is never leaked
     return {
         "success": True,
-        "message": "تم إنشاء طلب استعادة كلمة المرور. يرجى التواصل مع دعم SHANZA عبر واتساب للحصول على رمز التحقق ثم إدخاله في الشاشة التالية.",
+        "delivery_channel": delivery["channel"],
+        "masked_target": delivery["masked_target"],
+        "cooldown_seconds": 60,
+        "support_whatsapp": delivery["support_whatsapp"],
+        "message": delivery["message"],
     }
 
 

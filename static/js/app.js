@@ -2009,6 +2009,17 @@ function shanzaApp() {
       );
     },
 
+    customerResetWhatsAppUrl(phone, code, fullName = '') {
+      let digits = String(phone || '').replace(/[^\d]/g, '');
+      if (digits.startsWith('00')) digits = digits.slice(2);
+      if (digits.length === 9 && digits.startsWith('7')) digits = `967${digits}`;
+      if (!digits) return '#';
+      const msg = this.lang === 'ar'
+        ? `مرحباً ${fullName || 'عميلنا العزيز'}، رمز التحقق لاستعادة كلمة المرور في متجر SHANZA هو: ${code} (صالح لمدة 15 دقيقة).`
+        : `Hello ${fullName || ''}, your SHANZA password reset OTP code is: ${code} (valid for 15 minutes).`;
+      return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+    },
+
     openBlockModal(cust) {
       this.blockModal = { open: true, customer: cust, is_blocked: !cust.is_blocked, blocked_reason: cust.blocked_reason || '' };
     },

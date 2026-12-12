@@ -4376,13 +4376,19 @@
         </div>
       </div>
       <template x-if="customerResetCode && customerResetCode.customer_id === customerDetail?.profile?.id">
-        <div class="p-3 rounded-[16px] bg-amber-50 border border-amber-300 flex items-center justify-between gap-3">
+        <div class="p-3 rounded-[16px] bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
           <div>
             <p class="font-bold text-amber-900">رمز استعادة كلمة المرور (صالح 15 دقيقة):</p>
             <p class="text-[11px] text-amber-800">أرسل هذا الرمز للعميل عبر واتساب ليدخله في شاشة استعادة كلمة المرور.</p>
           </div>
-          <span class="font-latin text-lg font-black tracking-widest px-3 py-1 rounded bg-white border border-amber-300 text-amber-950 select-all"
-            x-text="customerResetCode.code"></span>
+          <div class="flex items-center gap-2">
+            <span class="font-latin text-lg font-black tracking-widest px-3 py-1 rounded bg-white border border-amber-300 text-amber-950 select-all"
+              x-text="customerResetCode.code"></span>
+            <a x-show="customerDetail?.profile?.phone"
+              :href="customerResetWhatsAppUrl(customerDetail?.profile?.phone, customerResetCode.code, customerDetail?.profile?.full_name)"
+              target="_blank" rel="noopener"
+              class="ts-pill-action bg-emerald-600 text-white font-bold">إرسال عبر واتساب</a>
+          </div>
         </div>
       </template>
       <div class="grid grid-cols-3 gap-3">

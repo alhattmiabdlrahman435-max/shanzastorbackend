@@ -70,6 +70,13 @@ def list_settings(staff: StaffPrincipal = Depends(require_permission("settings.r
     return {"success": True, "data": serialize_rows(rows)}
 
 
+def _scrub_audit_setting(key: str, data: Any) -> Any:
+    if key != "otp_channels" or not isinstance(data, dict):
+        return data
+    secret_keys = {"smtp_pass", "telegram_bot_token", "whatsapp_gateway_token", "resend_api_key"}
+    return {k: ("***" if k in secret_keys and v else v) for k, v in data.items()}
+
+
 @router.put("/settings/{key}")
 def update_setting(
     key: str,
@@ -98,8 +105,8 @@ def update_setting(
         "setting.updated",
         "store_setting",
         key,
-        old_data=old["value"] if old else None,
-        new_data=value,
+        old_data=_scrub_audit_setting(key, old["value"] if old else None),
+        new_data=_scrub_audit_setting(key, value),
     )
     return {"success": True, "data": serialize_row(row)}
 
