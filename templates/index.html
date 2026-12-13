@@ -50,9 +50,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261213">
-  <script src="/static/js/i18n.js?v=20261213"></script>
-  <script src="/static/js/app.js?v=20261213"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261213_2">
+  <script src="/static/js/i18n.js?v=20261213_2"></script>
+  <script src="/static/js/app.js?v=20261213_2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -123,8 +123,17 @@
       text-overflow: ellipsis;
     }
 
+    textarea.md-input {
+      padding-top: 18px;
+      scroll-padding-top: 18px;
+    }
+
+    textarea.md-input:focus {
+      padding-top: 17.5px;
+    }
+
     textarea.md-input~.md-label {
-      top: 20px;
+      top: 22px;
     }
 
     .md-input:focus~.md-label,
@@ -135,6 +144,7 @@
       background: var(--md-bg);
       font-size: 11px;
       font-weight: 700;
+      z-index: 2;
     }
 
     .md-input:focus~.md-label,
@@ -2866,8 +2876,76 @@
 
           <!-- Store Settings Sub-tab -->
           <div x-show="settingsSubTab === 'store'" class="space-y-4">
+            <!-- Free Self-Hosted WhatsApp OTP Bridge Card -->
+            <div class="ts-card p-5 space-y-4 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 class="font-extrabold text-sm text-[var(--ts-primary)]">بوابة إرسال رموز التحقق (OTP) المجانية عبر واتساب</h4>
+                  <p class="text-[var(--ts-text-secondary)]">ربط رقم واتساب المتجر مباشرة عبر جسر مجاني (0$ للرسالة) لإرسال رمز استعادة كلمة المرور تلقائياً.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <template x-if="otpStatus?.bridge?.whatsapp_ready">
+                    <span class="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">متصل وجاهز للإرسال</span>
+                  </template>
+                  <template x-if="otpStatus?.bridge?.reachable && !otpStatus?.bridge?.whatsapp_ready">
+                    <span class="px-3 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold">بانتظار مسح رمز QR</span>
+                  </template>
+                  <template x-if="otpStatus && !otpStatus?.bridge?.reachable">
+                    <span class="px-3 py-1 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold">الجسر غير متصل</span>
+                  </template>
+                  <button type="button" @click="refreshOtpStatus()" :disabled="otpBusy" class="ts-btn-secondary">فحص الاتصال</button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div class="md:col-span-2">
+                  <label class="block text-[var(--ts-text-secondary)] mb-1 font-bold">رابط جسر واتساب (Gateway URL)</label>
+                  <input type="url" dir="ltr" x-model="otpForm.whatsapp_gateway_url"
+                    placeholder="https://your-bridge-domain.com  أو  http://127.0.0.1:3001"
+                    class="w-full p-3 rounded-[12px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] text-[var(--ts-text-primary)] font-latin outline-none focus:border-[var(--ts-primary)]" />
+                </div>
+                <div>
+                  <label class="block text-[var(--ts-text-secondary)] mb-1 font-bold">مفتاح الدولة الافتراضي</label>
+                  <input type="text" dir="ltr" x-model="otpForm.default_country_code" placeholder="967"
+                    class="w-full p-3 rounded-[12px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] text-[var(--ts-text-primary)] font-latin outline-none focus:border-[var(--ts-primary)]" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label class="block text-[var(--ts-text-secondary)] mb-1 font-bold">رمز الحماية (WHATSAPP_GATEWAY_TOKEN)</label>
+                  <input type="password" dir="ltr" x-model="otpForm.whatsapp_gateway_token"
+                    :placeholder="otpStatus?.has_whatsapp_gateway_token ? '•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)' : 'اختياري: نفس Token المستخدم عند تشغيل الجسر'"
+                    class="w-full p-3 rounded-[12px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] text-[var(--ts-text-primary)] font-latin outline-none focus:border-[var(--ts-primary)]" />
+                </div>
+                <div>
+                  <label class="block text-[var(--ts-text-secondary)] mb-1 font-bold">رقم جوال للاختبار (مثال: 733271647)</label>
+                  <input type="tel" dir="ltr" x-model="otpForm.test_phone" placeholder="967733271647"
+                    class="w-full p-3 rounded-[12px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] text-[var(--ts-text-primary)] font-latin outline-none focus:border-[var(--ts-primary)]" />
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div class="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ts-text-secondary)]">
+                  <span>شغّل الجسر عبر <code dir="ltr" class="px-1.5 py-0.5 rounded bg-[var(--ts-surface-secondary)]">deploy/whatsapp-bridge</code></span>
+                  <template x-if="otpStatus?.bridge?.qr_url">
+                    <a :href="otpStatus.bridge.qr_url" target="_blank" rel="noopener" class="underline text-[var(--ts-primary)] font-bold">فتح صفحة مسح QR</a>
+                  </template>
+                </div>
+                <div class="flex flex-wrap items-center gap-2" x-show="can('settings.write')">
+                  <button type="button" @click="saveOtpChannels(false)" :disabled="otpBusy" class="ts-btn-primary">حفظ إعدادات OTP</button>
+                  <button type="button" @click="testOtpDelivery()" :disabled="otpBusy" class="ts-btn-secondary">حفظ وإرسال OTP تجريبي</button>
+                </div>
+              </div>
+
+              <template x-if="otpTestResult">
+                <div :class="otpTestResult.ok ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'"
+                  class="p-3 rounded-[12px] border text-xs font-semibold" x-text="otpTestResult.message"></div>
+              </template>
+            </div>
+
             <template x-for="st in storeSettings" :key="st.key">
-              <div class="ts-card p-5 space-y-3 text-xs">
+              <div x-show="st.key !== 'otp_channels'" class="ts-card p-5 space-y-3 text-xs">
                 <div class="flex items-center justify-between">
                   <div>
                     <h4 class="font-latin font-extrabold text-sm text-[var(--ts-primary)]" x-text="st.key"></h4>
@@ -3926,20 +4004,115 @@
         </div>
       </div>
 
-      <!-- Attributes JSONB Builder -->
+      <!-- Easy Visual Color Picker & Color-to-Image Linker -->
+      <div class="p-4 rounded-[20px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="font-extrabold text-[var(--ts-text-primary)]">ألوان المنتج وربطها بالصور (بسيط ومرئي)</p>
+            <p class="text-[11px] text-[var(--ts-text-secondary)]">اضغط على أي لون لإضافته، ثم اختر صور كل لون بالضغط عليها (اختياري عند تعدد صور الألوان)</p>
+          </div>
+          <span x-show="productColors.length" class="ts-badge ts-badge-primary font-latin"
+            x-text="`${productColors.length} ألوان`"></span>
+        </div>
+
+        <!-- 1-Click Color Swatch Palette -->
+        <div class="flex flex-wrap gap-1.5">
+          <template x-for="preset in colorPresets" :key="preset.name">
+            <button type="button" @click="togglePresetColor(preset)"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold transition"
+              :class="hasProductColor(preset.name)
+                ? 'border-[var(--ts-primary)] bg-[var(--ts-primary)] text-white shadow-xs'
+                : 'border-[var(--ts-border-strong)] bg-[var(--ts-surface)] text-[var(--ts-text-primary)] hover:border-[var(--ts-primary)]'">
+              <span class="w-3.5 h-3.5 rounded-full border border-black/20 shrink-0"
+                :style="`background-color:${preset.hex}`"></span>
+              <span x-text="lang === 'ar' ? preset.name : preset.en"></span>
+            </button>
+          </template>
+        </div>
+
+        <!-- Custom Color Adder (Visual Color Picker + Name) -->
+        <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
+          <input type="color" x-model="customColorHex"
+            class="w-11 h-11 rounded-xl border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] p-1 cursor-pointer shrink-0"
+            title="اختر درجة اللون">
+          <div class="md-field flex-1" style="--md-bg: var(--ts-surface-secondary)">
+            <input type="text" x-model="customColorName" @keydown.enter.prevent="addCustomColor()" placeholder=" " class="md-input">
+            <label class="md-label">أو اكتب اسماً مخصّصاً للون (مثل: تيتانيوم صحراوي)</label>
+          </div>
+          <button type="button" @click="addCustomColor()" class="ts-btn-secondary whitespace-nowrap">+ إضافة لون</button>
+        </div>
+
+        <!-- Selected Colors & Image Linking Cards -->
+        <div x-show="productColors.length" class="space-y-2.5 pt-1">
+          <template x-for="(col, cIdx) in productColors" :key="cIdx + '_' + col.name">
+            <div class="p-3 rounded-[16px] bg-[var(--ts-surface)] border border-[var(--ts-border)] space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2.5">
+                  <label class="relative cursor-pointer shrink-0" title="اضغط لتغيير درجة اللون">
+                    <span class="block w-6 h-6 rounded-full border border-black/20 shadow-xs"
+                      :style="`background-color:${col.hex}`"></span>
+                    <input type="color" x-model="col.hex" class="sr-only">
+                  </label>
+                  <span class="font-extrabold text-[var(--ts-text-primary)]" x-text="col.name"></span>
+                  <span class="text-[10px] font-latin text-[var(--ts-text-tertiary)]" x-text="col.hex"></span>
+                  <span x-show="col.images && col.images.length"
+                    class="ts-badge ts-badge-success text-[10px]"
+                    x-text="`مربوط بـ ${col.images.length} صورة`"></span>
+                </div>
+                <button type="button" @click="removeProductColor(cIdx)"
+                  class="px-2 py-0.5 rounded-full text-[11px] font-bold text-[var(--ts-error)] hover:bg-[var(--ts-error-soft)]">حذف</button>
+              </div>
+
+              <!-- Clickable Product Gallery Thumbnails to Link with this Color -->
+              <div x-show="(productForm.images || []).length" class="space-y-1">
+                <p class="text-[10px] font-semibold text-[var(--ts-text-secondary)]">اختر الصور الخاصة بهذا اللون (اختياري):</p>
+                <div class="flex flex-wrap gap-2">
+                  <template x-for="(imgUrl, imgIdx) in (productForm.images || [])" :key="imgIdx + '_' + imgUrl">
+                    <button type="button" @click="toggleColorImage(cIdx, imgUrl)"
+                      class="relative w-12 h-12 rounded-xl overflow-hidden border-2 transition"
+                      :class="isColorImageLinked(col, imgUrl)
+                        ? 'border-[var(--ts-primary)] ring-2 ring-[var(--ts-primary)]/30 scale-105'
+                        : 'border-[var(--ts-border)] opacity-70 hover:opacity-100'">
+                      <img :src="displayMediaUrl(imgUrl)" class="w-full h-full object-cover">
+                      <span x-show="isColorImageLinked(col, imgUrl)"
+                        class="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-[var(--ts-primary)] text-white text-[9px] flex items-center justify-center font-black">✓</span>
+                    </button>
+                  </template>
+                </div>
+              </div>
+              <p x-show="!(productForm.images || []).length" class="text-[10px] text-[var(--ts-text-tertiary)]">
+                ارفع صور المنتج أعلاه لتتمكن من ربط كل صورة بلونها بضغطة واحدة.
+              </p>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- Other Specifications (Sizes / Capacity / Material) -->
       <div class="p-4 rounded-[18px] border border-[var(--ts-border)] space-y-3">
-        <div class="flex justify-between items-center"><span class="font-bold">مواصفات المنتج (Attributes
-            JSONB)</span><button type="button" @click="productAttrRows.push({key:'',val:''})"
-            class="text-[var(--ts-primary)] font-bold">+ صفة</button></div>
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <span class="font-bold">مواصفات إضافية (المقاسات / السعة / المواصفات)</span>
+          <div class="flex items-center gap-2 flex-wrap">
+            <button type="button" @click="applyQuickSizePreset('S, M, L, XL, XXL')"
+              class="px-2 py-0.5 rounded-full border border-[var(--ts-border-strong)] text-[10px] font-bold hover:border-[var(--ts-primary)]">+ مقاسات ملابس</button>
+            <button type="button" @click="applyQuickSizePreset('38, 39, 40, 41, 42, 43, 44')"
+              class="px-2 py-0.5 rounded-full border border-[var(--ts-border-strong)] text-[10px] font-bold hover:border-[var(--ts-primary)]">+ مقاسات أحذية</button>
+            <button type="button" @click="productAttrRows.push({key:'',val:''})"
+              class="text-[var(--ts-primary)] font-bold">+ صفة أخرى</button>
+          </div>
+        </div>
+        <p x-show="!productAttrRows.length" class="text-[11px] text-[var(--ts-text-tertiary)]">
+          لا توجد مواصفات إضافية (الألوان تُدار من القسم أعلاه؛ أضف صفة للمقاسات أو السعة عند الحاجة، ويفصل بين القيم بالفاصلة العربية «،» أو الإنجليزية «,»).
+        </p>
         <template x-for="(ar, i) in productAttrRows" :key="i">
           <div class="flex gap-2.5 items-center pt-1">
             <div class="md-field w-1/3">
               <input type="text" x-model="ar.key" placeholder=" " class="md-input">
-              <label class="md-label">الصفة (اللون / المقاس)</label>
+              <label class="md-label">الصفة (المقاس / السعة)</label>
             </div>
             <div class="md-field flex-1">
               <input type="text" x-model="ar.val" placeholder=" " class="md-input">
-              <label class="md-label">القيم (مفصولة بفاصلة)</label>
+              <label class="md-label">القيم (مفصولة بفاصلة أو ،)</label>
             </div>
             <button type="button" @click="productAttrRows.splice(i,1)"
               class="px-2.5 py-2 text-[var(--ts-error)] font-bold">×</button>
@@ -3947,22 +4120,34 @@
         </template>
       </div>
 
-      <!-- Product Variations Manager -->
+      <!-- Product Variations Manager (Easy Visual Builder) -->
       <div x-show="productForm.id"
         class="p-4 rounded-[18px] border border-[var(--ts-primary)]/30 bg-[var(--ts-primary-soft)]/50 space-y-3">
-        <p class="font-extrabold text-[var(--ts-primary)]">المتغيرات (Product Variations)</p>
+        <p class="font-extrabold text-[var(--ts-primary)]">المتغيرات المخصصة (سعر / مخزون مستقل لكل لون ومقاس)</p>
         <template x-for="v in productVariations" :key="v.id">
           <div
-            class="flex items-center justify-between p-2.5 rounded-[12px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
-            <span class="font-latin"
-              x-text="`${JSON.stringify(v.attributes)} • ${formatMoney(v.price)} • مخزون: ${v.stock}`"></span>
-            <button type="button" @click="deleteVariation(v.id)" class="text-[var(--ts-error)] font-bold">حذف</button>
+            class="flex items-center justify-between gap-2 p-2.5 rounded-[12px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+            <div class="flex items-center gap-2 min-w-0">
+              <img x-show="v.image_url" :src="displayMediaUrl(v.image_url)" class="w-8 h-8 rounded-lg object-cover border border-[var(--ts-border)] shrink-0">
+              <span class="font-latin truncate"
+                x-text="`${Object.entries(v.attributes || {}).map(([k,val]) => k + ': ' + val).join(' • ')} • ${formatMoney(v.price)} • مخزون: ${v.stock}`"></span>
+            </div>
+            <button type="button" @click="deleteVariation(v.id)" class="text-[var(--ts-error)] font-bold shrink-0">حذف</button>
           </div>
         </template>
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 items-center">
-          <div class="md-field sm:col-span-2">
-            <input type="text" x-model="variationForm.attrText" placeholder=" " class="md-input font-latin">
-            <label class="md-label">سمات المتغير (JSON)</label>
+          <div class="md-field md-field--static">
+            <select x-model="variationForm.color" class="md-input">
+              <option value="">بدون تحديد</option>
+              <template x-for="col in productColors" :key="col.name">
+                <option :value="col.name" x-text="col.name"></option>
+              </template>
+            </select>
+            <label class="md-label">اللون</label>
+          </div>
+          <div class="md-field">
+            <input type="text" x-model="variationForm.size" placeholder=" " class="md-input">
+            <label class="md-label">المقاس / السعة (اختياري)</label>
           </div>
           <div class="md-field">
             <input type="number" x-model="variationForm.price" placeholder=" " class="md-input font-latin">

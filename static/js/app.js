@@ -83,8 +83,34 @@ function shanzaApp() {
     productFormError: '',
     savingProduct: false,
     productAttrRows: [],
+    productColors: [],
+    customColorName: '',
+    customColorHex: '#722F37',
+    colorPresets: [
+      { name: 'أسود', en: 'Black', hex: '#111827' },
+      { name: 'أبيض', en: 'White', hex: '#FFFFFF' },
+      { name: 'عنابي', en: 'Burgundy', hex: '#722F37' },
+      { name: 'أحمر', en: 'Red', hex: '#DC2626' },
+      { name: 'أزرق', en: 'Blue', hex: '#2563EB' },
+      { name: 'سماوي', en: 'Sky Blue', hex: '#38BDF8' },
+      { name: 'كحلي', en: 'Navy', hex: '#1E3A8A' },
+      { name: 'تركواز', en: 'Turquoise', hex: '#14B8A6' },
+      { name: 'أخضر', en: 'Green', hex: '#16A34A' },
+      { name: 'زيتوني', en: 'Olive', hex: '#556B2F' },
+      { name: 'أصفر', en: 'Yellow', hex: '#FACC15' },
+      { name: 'برتقالي', en: 'Orange', hex: '#F97316' },
+      { name: 'وردي', en: 'Pink', hex: '#EC4899' },
+      { name: 'بنفسجي', en: 'Purple', hex: '#8B5CF6' },
+      { name: 'بني', en: 'Brown', hex: '#654321' },
+      { name: 'بيج', en: 'Beige', hex: '#D6C2A5' },
+      { name: 'كريمي', en: 'Cream', hex: '#FAF5E8' },
+      { name: 'ذهبي', en: 'Gold', hex: '#D4AF37' },
+      { name: 'فضي', en: 'Silver', hex: '#CBD5E1' },
+      { name: 'تيتانيوم', en: 'Titanium', hex: '#878681' },
+      { name: 'رمادي', en: 'Grey', hex: '#6B7280' },
+    ],
     productVariations: [],
-    variationForm: { sku: '', price: 0, sale_price: null, stock: 0, image_url: '', attrText: '{"اللون":"أسود","المقاس":"M"}' },
+    variationForm: { sku: '', price: 0, sale_price: null, stock: 0, image_url: '', color: '', size: '', attrText: '' },
 
     movements: [],
     movementsPagination: { page: 1, page_size: 25, total: 0, total_pages: 1 },
@@ -187,6 +213,16 @@ function shanzaApp() {
     staffCreateForm: { email: '', password: '', full_name: '', phone: '', role: 'order_operator' },
     staffEditModal: { open: false, staff: null, role: '', is_blocked: false, blocked_reason: '' },
     storeSettings: [],
+    otpForm: {
+      whatsapp_gateway_url: '',
+      whatsapp_gateway_token: '',
+      clear_token: false,
+      default_country_code: '967',
+      test_phone: '967733271647',
+    },
+    otpStatus: null,
+    otpBusy: false,
+    otpTestResult: null,
     auditLogs: [],
     auditPagination: { page: 1, page_size: 30, total: 0, total_pages: 1 },
     auditFilter: { entity_type: '', action: '' },
@@ -1174,9 +1210,133 @@ function shanzaApp() {
       this.productsPagination = res.pagination;
     },
 
+    _cleanAttrToken(raw) {
+      return String(raw || '').trim().replace(/^["'“”‘’«»`\s]+|["'“”‘’«»`\s]+$/g, '');
+    },
+
+    _splitAttrValues(rawVal) {
+      if (rawVal === null || rawVal === undefined) return [];
+      const arr = Array.isArray(rawVal) ? rawVal : [rawVal];
+      const out = [];
+      for (const item of arr) {
+        const parts = String(item || '').split(/[,،;؛\n]+/);
+        for (const p of parts) {
+          const clean = this._cleanAttrToken(p);
+          if (clean && !out.includes(clean)) out.push(clean);
+        }
+      }
+      return out;
+    },
+
+    _isColorAttrKey(key) {
+      const k = String(key || '').trim().toLowerCase();
+      return ['color', 'colors', 'colour', 'colours', 'اللون', 'الوان', 'الألوان'].includes(k);
+    },
+
+    _normalizeColorLookup(text) {
+      return this._cleanAttrToken(text)
+        .toLowerCase()
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .replace(/^ال/, '');
+    },
+
+    _guessColorHex(name) {
+      const raw = String(name || '').trim();
+      if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) return raw.toUpperCase();
+      const norm = this._normalizeColorLookup(raw);
+      for (const p of this.colorPresets) {
+        if (this._normalizeColorLookup(p.name) === norm || p.en.toLowerCase() === raw.toLowerCase()) {
+          return p.hex;
+        }
+      }
+      if (norm.includes('عناب') || norm.includes('نبيت') || norm.includes('برغند') || raw.toLowerCase().includes('burgundy') || raw.toLowerCase().includes('maroon')) return '#722F37';
+      if (norm.includes('سماو') || norm.includes('لبن') || raw.toLowerCase().includes('sky') || raw.toLowerCase().includes('cyan')) return '#38BDF8';
+      if (norm.includes('كحل') || raw.toLowerCase().includes('navy')) return '#1E3A8A';
+      if (norm.includes('تيتان') || raw.toLowerCase().includes('titanium')) return '#878681';
+      if (norm.includes('ذهب') || raw.toLowerCase().includes('gold')) return '#D4AF37';
+      if (norm.includes('فض') || raw.toLowerCase().includes('silver')) return '#CBD5E1';
+      if (norm.includes('ابيض') || raw.toLowerCase().includes('white')) return '#FFFFFF';
+      if (norm.includes('اسود') || raw.toLowerCase().includes('black')) return '#111827';
+      if (norm.includes('احمر') || raw.toLowerCase().includes('red')) return '#DC2626';
+      if (norm.includes('ازرق') || raw.toLowerCase().includes('blue')) return '#2563EB';
+      if (norm.includes('اخضر') || raw.toLowerCase().includes('green')) return '#16A34A';
+      if (norm.includes('اصفر') || raw.toLowerCase().includes('yellow')) return '#FACC15';
+      if (norm.includes('برتق') || raw.toLowerCase().includes('orange')) return '#F97316';
+      if (norm.includes('ورد') || norm.includes('زهر') || raw.toLowerCase().includes('pink')) return '#EC4899';
+      if (norm.includes('بنفسج') || norm.includes('موف') || raw.toLowerCase().includes('purple')) return '#8B5CF6';
+      if (norm.includes('بن') || norm.includes('قهو') || norm.includes('عود') || raw.toLowerCase().includes('brown')) return '#654321';
+      if (norm.includes('بيج') || norm.includes('جمل') || raw.toLowerCase().includes('beige')) return '#D6C2A5';
+      if (norm.includes('كريم') || norm.includes('عاج') || raw.toLowerCase().includes('cream')) return '#FAF5E8';
+      if (norm.includes('رماد') || norm.includes('رصاص') || raw.toLowerCase().includes('grey') || raw.toLowerCase().includes('gray')) return '#6B7280';
+      return '#654321';
+    },
+
+    hasProductColor(name) {
+      const target = this._cleanAttrToken(name);
+      return this.productColors.some((c) => c.name === target);
+    },
+
+    togglePresetColor(preset) {
+      const idx = this.productColors.findIndex((c) => c.name === preset.name);
+      if (idx >= 0) {
+        this.productColors.splice(idx, 1);
+      } else {
+        this.productColors.push({ name: preset.name, hex: preset.hex, images: [] });
+      }
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    addCustomColor() {
+      const names = this._splitAttrValues(this.customColorName);
+      if (!names.length) return;
+      for (const cname of names) {
+        if (!this.hasProductColor(cname)) {
+          const hex = this.customColorHex && this.customColorHex !== '#722F37'
+            ? this.customColorHex
+            : this._guessColorHex(cname);
+          this.productColors.push({ name: cname, hex, images: [] });
+        }
+      }
+      this.customColorName = '';
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    removeProductColor(idx) {
+      this.productColors.splice(idx, 1);
+    },
+
+    toggleColorImage(colorIdx, imgUrl) {
+      const col = this.productColors[colorIdx];
+      if (!col || !imgUrl) return;
+      const imgs = Array.isArray(col.images) ? [...col.images] : [];
+      const pos = imgs.indexOf(imgUrl);
+      if (pos >= 0) {
+        imgs.splice(pos, 1);
+      } else {
+        imgs.push(imgUrl);
+      }
+      col.images = imgs;
+    },
+
+    isColorImageLinked(colorObj, imgUrl) {
+      return Array.isArray(colorObj?.images) && colorObj.images.includes(imgUrl);
+    },
+
+    applyQuickSizePreset(presetVals) {
+      const idx = this.productAttrRows.findIndex((r) => ['المقاس', 'المقاسات', 'size', 'sizes'].includes(String(r.key || '').trim().toLowerCase()));
+      if (idx >= 0) {
+        this.productAttrRows[idx].val = presetVals;
+      } else {
+        this.productAttrRows.push({ key: 'المقاس', val: presetVals });
+      }
+    },
+
     async openProductModal(prod = null) {
       this.showImageUrlInput = false;
       this.customImageUrl = '';
+      this.customColorName = '';
       this.productFormError = '';
       this.savingProduct = false;
       if (prod) {
@@ -1189,10 +1349,36 @@ function shanzaApp() {
         this.productForm = { ...detail.data, is_yemeni: Boolean(detail.data.is_yemeni), thumbnail: thumb, images: mergedImgs };
         this.productVariations = detail.variations || [];
         const attrs = detail.data.attributes || {};
-        this.productAttrRows = Object.entries(attrs).map(([k, v]) => ({
-          key: k,
-          val: Array.isArray(v) ? v.join(', ') : String(v),
-        }));
+        const colorMedia = detail.data.color_media || {};
+        const colorsList = [];
+        const otherRows = [];
+        for (const [k, v] of Object.entries(attrs)) {
+          if (this._isColorAttrKey(k)) {
+            for (const cname of this._splitAttrValues(v)) {
+              const meta = colorMedia[cname] || {};
+              colorsList.push({
+                name: cname,
+                hex: meta.hex || this._guessColorHex(cname),
+                images: Array.isArray(meta.images) ? [...meta.images] : [],
+              });
+            }
+          } else {
+            const vals = this._splitAttrValues(v);
+            otherRows.push({ key: k, val: vals.join(', ') });
+          }
+        }
+        for (const [cname, meta] of Object.entries(colorMedia)) {
+          if (!colorsList.some((c) => c.name === cname)) {
+            colorsList.push({
+              name: cname,
+              hex: meta?.hex || this._guessColorHex(cname),
+              images: Array.isArray(meta?.images) ? [...meta.images] : [],
+            });
+          }
+        }
+        this.productColors = colorsList;
+        this.productAttrRows = otherRows;
+        this.variationForm = { sku: '', price: this.productForm.price || 0, sale_price: null, stock: 10, image_url: '', color: colorsList[0]?.name || '', size: '', attrText: '' };
       } else {
         this.productForm = {
           sku: '', name: '', name_ar: '', name_en: '', description_ar: '', description_en: '',
@@ -1200,8 +1386,10 @@ function shanzaApp() {
           stock: 10, low_stock_threshold: 10, has_variations: false,
           thumbnail: '', images: [], is_featured: false, is_yemeni: false, is_active: true,
         };
-        this.productAttrRows = [{ key: 'اللون', val: 'أسود, أبيض' }];
+        this.productColors = [];
+        this.productAttrRows = [];
         this.productVariations = [];
+        this.variationForm = { sku: '', price: 0, sale_price: null, stock: 10, image_url: '', color: '', size: '', attrText: '' };
       }
       this.showProductModal = true;
       this.pendingProductUploads = [];
@@ -1583,6 +1771,13 @@ function shanzaApp() {
       if (this.productForm.thumbnail === removed) {
         this.productForm.thumbnail = imgs[0] || '';
       }
+      if (removed) {
+        for (const col of this.productColors) {
+          if (Array.isArray(col.images)) {
+            col.images = col.images.filter((u) => u !== removed);
+          }
+        }
+      }
     },
 
     addProductImageUrl() {
@@ -1632,11 +1827,38 @@ function shanzaApp() {
 
       const attrs = {};
       for (const row of this.productAttrRows) {
-        if (row.key && row.key.trim()) {
-          const vals = row.val.split(',').map((s) => s.trim()).filter(Boolean);
-          attrs[row.key.trim()] = vals.length > 1 ? vals : (vals[0] || '');
+        const cleanKey = this._cleanAttrToken(row.key);
+        if (!cleanKey) continue;
+        const vals = this._splitAttrValues(row.val);
+        if (!vals.length) continue;
+        if (this._isColorAttrKey(cleanKey)) {
+          for (const cname of vals) {
+            if (!this.hasProductColor(cname)) {
+              this.productColors.push({ name: cname, hex: this._guessColorHex(cname), images: [] });
+            }
+          }
+        } else {
+          attrs[cleanKey] = vals.length > 1 ? vals : vals[0];
         }
       }
+
+      const colorMedia = {};
+      if (this.productColors.length) {
+        const colorNames = [];
+        for (const c of this.productColors) {
+          const cname = this._cleanAttrToken(c.name);
+          if (!cname || colorNames.includes(cname)) continue;
+          colorNames.push(cname);
+          colorMedia[cname] = {
+            hex: c.hex || this._guessColorHex(cname),
+            images: Array.isArray(c.images) ? c.images.filter((u) => typeof u === 'string' && u.length > 1) : [],
+          };
+        }
+        if (colorNames.length) {
+          attrs['اللون'] = colorNames;
+        }
+      }
+
       const cleanImages = Array.isArray(this.productForm.images)
         ? this.productForm.images.filter((u) => typeof u === 'string' && u.length > 1)
         : [];
@@ -1655,6 +1877,7 @@ function shanzaApp() {
         brand_id: this.productForm.brand_id || null,
         is_yemeni: Boolean(this.productForm.is_yemeni),
         attributes: attrs,
+        color_media: colorMedia,
       };
       const isEdit = Boolean(this.productForm.id);
       this.savingProduct = true;
@@ -1678,9 +1901,24 @@ function shanzaApp() {
     async addVariation() {
       if (!this.productForm.id) return;
       let parsedAttrs = {};
-      try { parsedAttrs = JSON.parse(this.variationForm.attrText || '{}'); } catch {
-        this.showToast(this.lang === 'ar' ? 'صيغة JSON لسمات المتغير غير صحيحة' : 'Invalid JSON attributes', 'error');
+      const rawJson = String(this.variationForm.attrText || '').trim();
+      if (rawJson) {
+        try { parsedAttrs = JSON.parse(rawJson); } catch {
+          this.showToast(this.lang === 'ar' ? 'صيغة JSON لسمات المتغير غير صحيحة' : 'Invalid JSON attributes', 'error');
+          return;
+        }
+      } else {
+        if (this.variationForm.color) parsedAttrs['اللون'] = this.variationForm.color;
+        if (this.variationForm.size) parsedAttrs['المقاس'] = this.variationForm.size.trim();
+      }
+      if (!Object.keys(parsedAttrs).length) {
+        this.showToast(this.lang === 'ar' ? 'اختر لوناً أو مقاساً للمتغير أولاً' : 'Select a color or size for variation', 'warning');
         return;
+      }
+      let resolvedVarImage = this.variationForm.image_url || null;
+      if (!resolvedVarImage && parsedAttrs['اللون']) {
+        const matchColor = this.productColors.find((c) => c.name === parsedAttrs['اللون']);
+        if (matchColor?.images?.length) resolvedVarImage = matchColor.images[0];
       }
       await this.api(`/api/products/${this.productForm.id}/variations`, {
         method: 'POST',
@@ -1689,13 +1927,14 @@ function shanzaApp() {
           price: Number(this.variationForm.price || this.productForm.price || 0),
           sale_price: this.variationForm.sale_price ? Number(this.variationForm.sale_price) : null,
           stock: Number(this.variationForm.stock || 0),
-          image_url: this.variationForm.image_url || null,
+          image_url: resolvedVarImage,
           attributes: parsedAttrs,
         }),
       });
       const detail = await this.api(`/api/products/${this.productForm.id}`);
       this.productVariations = detail.variations;
       this.productForm.stock = detail.data.stock;
+      this.variationForm = { ...this.variationForm, size: '', attrText: '' };
       this.showToast(this.lang === 'ar' ? 'تمت إضافة المتغير ومزامنة المخزون' : 'Variation added');
     },
 
@@ -2565,24 +2804,29 @@ function shanzaApp() {
 
       const tasks = {
         settings: this.api('/api/settings'),
+        otpStatus: this.api('/api/settings/otp-channels/status'),
         system: this.api('/api/system/status'),
         staff: this.can('staff.read') ? this.api('/api/staff') : Promise.resolve(null),
         audit: this.can('audit.read') ? this.api(`/api/audit-logs?page=${this.auditPagination.page}`) : Promise.resolve(null),
       };
 
-      const [setRes, sysRes, staffRes, auditRes] = await Promise.allSettled([
+      const [setRes, otpRes, sysRes, staffRes, auditRes] = await Promise.allSettled([
         tasks.settings,
+        tasks.otpStatus,
         tasks.system,
         tasks.staff,
         tasks.audit,
       ]);
       if (setRes.status === 'fulfilled' && setRes.value) this.storeSettings = setRes.value.data;
+      if (otpRes.status === 'fulfilled' && otpRes.value) this.otpStatus = otpRes.value.data;
+      this.syncOtpFormFromSettings();
       if (sysRes.status === 'fulfilled' && sysRes.value) this.systemStatus = sysRes.value.data;
       if (staffRes.status === 'fulfilled' && staffRes.value) this.staffList = staffRes.value.data;
       if (auditRes.status === 'fulfilled' && auditRes.value) {
         this.auditLogs = auditRes.value.data;
         this.auditPagination = auditRes.value.pagination;
       }
+      this.$nextTick(() => lucide.createIcons());
     },
 
     async createStaffAccount() {
@@ -2609,6 +2853,87 @@ function shanzaApp() {
       m.open = false;
       this.showToast(this.lang === 'ar' ? 'تم تحديث صلاحيات الموظف' : 'Staff updated');
       await this.loadSettingsTab();
+    },
+
+    syncOtpFormFromSettings() {
+      const hit = this.storeSettingValue('otp_channels');
+      const val = (hit && typeof hit === 'object') ? hit : {};
+      const st = this.otpStatus || {};
+      this.otpForm.whatsapp_gateway_url = val.whatsapp_gateway_url || st.whatsapp_gateway_url || '';
+      this.otpForm.default_country_code = String(val.default_country_code || st.default_country_code || '967');
+      this.otpForm.whatsapp_gateway_token = '';
+      this.otpForm.clear_token = false;
+    },
+
+    async refreshOtpStatus() {
+      this.otpBusy = true;
+      try {
+        const res = await this.api('/api/settings/otp-channels/status');
+        this.otpStatus = res.data;
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.otpBusy = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    async saveOtpChannels(silent = false) {
+      this.otpBusy = true;
+      try {
+        const existing = this.storeSettingValue('otp_channels');
+        const nextVal = { ...(existing && typeof existing === 'object' ? existing : {}) };
+        nextVal.whatsapp_gateway_url = String(this.otpForm.whatsapp_gateway_url || '').trim();
+        nextVal.default_country_code = String(this.otpForm.default_country_code || '967').replace(/[^0-9]/g, '') || '967';
+        const enteredToken = String(this.otpForm.whatsapp_gateway_token || '').trim();
+        if (this.otpForm.clear_token) {
+          nextVal.whatsapp_gateway_token = '';
+        } else if (enteredToken) {
+          nextVal.whatsapp_gateway_token = enteredToken;
+        } else if (this.otpStatus?.has_whatsapp_gateway_token) {
+          nextVal.whatsapp_gateway_token = '***';
+        } else {
+          nextVal.whatsapp_gateway_token = '';
+        }
+        await this.api('/api/settings/otp_channels', {
+          method: 'PUT',
+          body: JSON.stringify({
+            value: nextVal,
+            description: 'Free WhatsApp Web OTP gateway & fallback verification channels',
+          }),
+        });
+        if (!silent) {
+          this.showToast(this.lang === 'ar' ? 'تم حفظ إعدادات بوابة OTP المجانية' : 'OTP gateway settings saved');
+        }
+        await this.loadSettingsTab();
+        return true;
+      } catch (e) {
+        this.showToast(e.message, 'error');
+        return false;
+      } finally {
+        this.otpBusy = false;
+      }
+    },
+
+    async testOtpDelivery() {
+      this.otpTestResult = null;
+      const saved = await this.saveOtpChannels(true);
+      if (!saved) return;
+      this.otpBusy = true;
+      try {
+        const res = await this.api('/api/settings/otp-test', {
+          method: 'POST',
+          body: JSON.stringify({ phone: this.otpForm.test_phone }),
+        });
+        this.otpTestResult = { ok: true, message: res.message || 'تم الإرسال بنجاح' };
+        this.showToast(this.otpTestResult.message);
+      } catch (e) {
+        this.otpTestResult = { ok: false, message: e.message };
+        this.showToast(e.message, 'error');
+      } finally {
+        this.otpBusy = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
     },
 
     async saveSettingRow(setting) {

@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from backend.db import db
-from backend.helpers import serialize_row, serialize_rows
+from backend.helpers import (
+    hydrate_product_color_and_attributes,
+    serialize_row,
+    serialize_rows,
+)
 from backend.rate_limit import rate_limit
 from backend.security import CustomerPrincipal, get_optional_customer
 
@@ -87,7 +91,9 @@ def _hydrate_products(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "name_ar": brand_name_ar,
                 "name_en": brand_name_en,
             }
-        item["product_variations"] = vars_by_prod.get(str(item["id"]), [])
+        prod_vars = vars_by_prod.get(str(item["id"]), [])
+        item["product_variations"] = prod_vars
+        hydrate_product_color_and_attributes(item, prod_vars)
         hydrated.append(item)
     return hydrated
 

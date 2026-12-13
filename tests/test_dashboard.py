@@ -1222,6 +1222,226 @@ def test_free_tier_scaling_s3_fcm_topic_cache_and_legal_routes() -> None:
         assert "s-maxage=" in (iam_resp.headers.get("cache-control") or "")
 
 
+def test_otp_channels_settings_status_and_test_endpoint() -> None:
+    def _mock_loader(user_id: str, **kwargs):
+        return _make_principal("super_admin", uid=user_id)
+
+    stored_row = {
+        "key": "otp_channels",
+        "value": {
+            "whatsapp_gateway_url": "https://bridge.example.com",
+            "whatsapp_gateway_token": "super-secret-token",
+            "default_country_code": "967",
+        },
+        "description": "OTP",
+    }
+
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch("backend.routers.settings.db.query", return_value=[stored_row]),
+    ):
+        resp = client.get("/api/settings", headers=_auth_header("super_admin"))
+    assert resp.status_code == 200
+    items = resp.json()["data"]
+    assert items[0]["value"]["whatsapp_gateway_token"] == "***"
+
+    # Updating otp_channels with '***' preserves existing saved token instead of overwriting with '***'
+    captured = {}
+
+    def _fake_query_one(sql: str, params=None, actor_id=None):
+        if "SELECT value FROM public.store_settings" in sql:
+            return {"value": stored_row["value"]}
+        if "INSERT INTO public.store_settings" in sql:
+            captured["adapted"] = params[1]
+            return {
+                "key": "otp_channels",
+                "value": {
+                    "whatsapp_gateway_url": "https://bridge2.example.com",
+                    "whatsapp_gateway_token": "super-secret-token",
+                    "default_country_code": "967",
+                },
+            }
+        return None
+
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch("backend.routers.settings.db.query_one", side_effect=_fake_query_one),
+        patch("backend.routers.settings.db.audit"),
+    ):
+        put_resp = client.put(
+            "/api/settings/otp_channels",
+            json={
+                "value": {
+                    "whatsapp_gateway_url": "https://bridge2.example.com",
+                    "whatsapp_gateway_token": "***",
+                    "default_country_code": "967",
+                }
+            },
+            headers=_auth_header("super_admin"),
+        )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["data"]["value"]["whatsapp_gateway_token"] == "***"
+    saved_obj = captured["adapted"].obj if hasattr(captured["adapted"], "obj") else captured["adapted"]
+    assert saved_obj["whatsapp_gateway_token"] == "super-secret-token"
+
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    assert "otpForm.whatsapp_gateway_url" in html
+    assert "testOtpDelivery()" in html
+    assert (BASE_DIR / "deploy" / "whatsapp-bridge" / "index.js").is_file()
+
+    # Status endpoint reports gateway health safely without exposing raw token
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch(
+            "backend.routers.settings._load_otp_config",
+            return_value={
+                "whatsapp_gateway_url": "https://bridge2.example.com",
+                "whatsapp_gateway_token": "super-secret-token",
+                "default_country_code": "967",
+            },
+        ),
+        patch(
+            "backend.routers.settings._probe_whatsapp_gateway_health",
+            return_value={"configured": True, "reachable": True, "whatsapp_ready": False, "qr_url": "https://bridge2.example.com/qr"},
+        ),
+    ):
+        st_resp = client.get("/api/settings/otp-channels/status", headers=_auth_header("super_admin"))
+    assert st_resp.status_code == 200
+    st_data = st_resp.json()["data"]
+    assert st_data["has_whatsapp_gateway_token"] is True
+    assert "super-secret-token" not in str(st_data)
+    assert st_data["bridge"]["qr_url"] == "https://bridge2.example.com/qr"
+
+    # otp-test returns 503 when QR has not been scanned yet, and 200 when ready + dispatched
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch(
+            "backend.routers.settings._load_otp_config",
+            return_value={
+                "whatsapp_gateway_url": "https://bridge2.example.com",
+                "whatsapp_gateway_token": "super-secret-token",
+                "default_country_code": "967",
+            },
+        ),
+        patch(
+            "backend.routers.settings._probe_whatsapp_gateway_health",
+            return_value={"configured": True, "reachable": True, "whatsapp_ready": False},
+        ),
+    ):
+        not_ready = client.post("/api/settings/otp-test", json={"phone": "733271647"}, headers=_auth_header("super_admin"))
+    assert not_ready.status_code == 503
+
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch(
+            "backend.routers.settings._load_otp_config",
+            return_value={
+                "whatsapp_gateway_url": "https://bridge2.example.com",
+                "whatsapp_gateway_token": "super-secret-token",
+                "default_country_code": "967",
+            },
+        ),
+        patch(
+            "backend.routers.settings._probe_whatsapp_gateway_health",
+            return_value={"configured": True, "reachable": True, "whatsapp_ready": True},
+        ),
+        patch("backend.routers.settings._send_via_whatsapp_gateway", return_value=True) as mock_wa_send,
+    ):
+        ok_resp = client.post("/api/settings/otp-test", json={"phone": "733271647"}, headers=_auth_header("super_admin"))
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["target"] == "967733271647"
+    mock_wa_send.assert_called_once()
+
+
+def test_product_color_media_normalization_and_ui_picker() -> None:
+    """Verify Arabic-comma/quoted attribute normalization, color_media hydration, and UI color-image picker."""
+    from backend.helpers import (
+        hydrate_product_color_and_attributes,
+        prepare_attributes_for_storage,
+        split_attribute_values,
+    )
+
+    assert split_attribute_values('"ألعنابي" ، "الابيض" , سماوي') == ["ألعنابي", "الابيض", "سماوي"]
+    assert split_attribute_values(['"أسود", أزرق', "أسود"]) == ["أسود", "أزرق"]
+
+    stored = prepare_attributes_for_storage(
+        {"اللون": "عنابي ، أبيض"},
+        {
+            "عنابي": {"hex": "#722f37", "images": ["https://cdn.example.com/burgundy.jpg"]},
+            "أبيض": {"hex": "#ffffff", "images": ["https://cdn.example.com/white.jpg"]},
+        },
+    )
+    assert stored["اللون"] == ["عنابي", "أبيض"]
+    assert stored["__color_meta"]["عنابي"]["hex"] == "#722F37"
+
+    hydrated = hydrate_product_color_and_attributes({"id": "p1", "attributes": dict(stored)})
+    assert "__color_meta" not in (hydrated["attributes"] or {})
+    assert hydrated["color_media"]["أبيض"]["images"] == ["https://cdn.example.com/white.jpg"]
+
+    # Legacy DB row with Arabic-comma string heals automatically without schema change
+    legacy_hydrated = hydrate_product_color_and_attributes(
+        {"id": "p2", "attributes": {"اللون": '"ألعنابي" ، الابيض ، سماوي'}}
+    )
+    assert legacy_hydrated["attributes"]["اللون"] == ["ألعنابي", "الابيض", "سماوي"]
+
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    for marker in ("togglePresetColor", "addCustomColor", "toggleColorImage", "colorPresets", "productColors"):
+        assert marker in html and marker in js, f"Missing visual color-image marker: {marker}"
+
+    if db.mode == "postgres":
+        admin_row = db.query_one("SELECT id::text, email FROM public.profiles WHERE role = 'super_admin' LIMIT 1")
+        assert admin_row is not None
+
+        def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+            return _make_principal("super_admin", uid=user_id)
+
+        admin_token = create_access_token(_make_principal("super_admin", uid=admin_row["id"]))
+        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+        created_id: str | None = None
+        try:
+            with patch("backend.security.load_staff_profile", side_effect=_mock_loader):
+                resp = client.post(
+                    "/api/products",
+                    json={
+                        "name": "Color Test Phone",
+                        "name_ar": "هاتف تجريبي بألوان",
+                        "price": 100000,
+                        "stock": 5,
+                        "images": [
+                            "https://cdn.example.com/c1.jpg",
+                            "https://cdn.example.com/c2.jpg",
+                        ],
+                        "attributes": {"اللون": "عنابي ، أبيض"},
+                        "color_media": {
+                            "عنابي": {"hex": "#722F37", "images": ["https://cdn.example.com/c1.jpg"]},
+                            "أبيض": {"hex": "#FFFFFF", "images": ["https://cdn.example.com/c2.jpg"]},
+                        },
+                        "is_active": True,
+                    },
+                    headers=admin_headers,
+                )
+                assert resp.status_code == 200, resp.text
+                body = resp.json()["data"]
+                created_id = body["id"]
+                assert body["attributes"]["اللون"] == ["عنابي", "أبيض"]
+                assert "__color_meta" not in body["attributes"]
+                assert body["color_media"]["أبيض"]["images"] == ["https://cdn.example.com/c2.jpg"]
+
+                mob_resp = client.get(f"/api/mobile/products/{created_id}")
+                assert mob_resp.status_code == 200, mob_resp.text
+                mob_data = mob_resp.json()["data"]
+                assert mob_data["attributes"]["اللون"] == ["عنابي", "أبيض"]
+                assert "__color_meta" not in mob_data["attributes"]
+                assert mob_data["color_media"]["عنابي"]["hex"] == "#722F37"
+                assert mob_data["color_media"]["عنابي"]["images"] == ["https://cdn.example.com/c1.jpg"]
+        finally:
+            if created_id:
+                db.execute("DELETE FROM public.inventory_movements WHERE product_id = %s", (created_id,))
+                db.execute("DELETE FROM public.products WHERE id = %s", (created_id,))
+
+
+
 
 
 

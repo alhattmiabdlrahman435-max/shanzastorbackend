@@ -9,7 +9,14 @@ from pydantic import BaseModel, Field
 
 from backend.config import INVENTORY_REASONS
 from backend.db import adapt_jsonb, db
-from backend.helpers import build_pagination, serialize_row, serialize_rows, slugify
+from backend.helpers import (
+    build_pagination,
+    hydrate_product_color_and_attributes,
+    prepare_attributes_for_storage,
+    serialize_row,
+    serialize_rows,
+    slugify,
+)
 from backend.security import StaffPrincipal, require_permission
 
 router = APIRouter(prefix="/api", tags=["Catalog & Inventory"])
@@ -61,6 +68,7 @@ class ProductPayload(BaseModel):
     is_yemeni: bool = False
     is_active: bool = True
     attributes: Optional[dict[str, Any]] = None
+    color_media: Optional[dict[str, Any]] = None
 
 
 class VariationPayload(BaseModel):
@@ -347,7 +355,9 @@ def list_products(
         (*params, page_size, offset),
         actor_id=staff.id,
     )
-    return build_pagination(rows, total, page, page_size)
+    page_out = build_pagination(rows, total, page, page_size)
+    page_out["data"] = [hydrate_product_color_and_attributes(r) for r in page_out["data"]]
+    return page_out
 
 
 @router.get("/products/{product_id}")
@@ -387,9 +397,13 @@ def get_product_detail(
         (product_id,),
         actor_id=staff.id,
     )
+    product_out = hydrate_product_color_and_attributes(
+        serialize_row(product) or {},
+        serialize_rows(variations),
+    )
     return {
         "success": True,
-        "data": serialize_row(product),
+        "data": product_out,
         "variations": serialize_rows(variations),
         "movements": serialize_rows(movements),
     }
@@ -405,6 +419,7 @@ def create_product(
 
     images = payload.images or ([payload.thumbnail] if payload.thumbnail else [])
     thumbnail = payload.thumbnail or (images[0] if images else None)
+    prepared_attrs = prepare_attributes_for_storage(payload.attributes, payload.color_media)
 
     with db.transaction(actor_id=staff.id) as conn:
         row = conn.execute(
@@ -439,7 +454,7 @@ def create_product(
                 payload.is_featured,
                 payload.is_yemeni,
                 payload.is_active,
-                adapt_jsonb(payload.attributes),
+                adapt_jsonb(prepared_attrs),
             ),
         ).fetchone()
 
@@ -453,7 +468,7 @@ def create_product(
             )
 
     db.audit(staff.id, "product.created", "product", row["id"], new_data={"name": payload.name, "price": payload.price})
-    return {"success": True, "data": serialize_row(row)}
+    return {"success": True, "data": hydrate_product_color_and_attributes(serialize_row(row) or {})}
 
 
 @router.put("/products/{product_id}")
@@ -467,6 +482,7 @@ def update_product(
 
     images = payload.images or ([payload.thumbnail] if payload.thumbnail else [])
     thumbnail = payload.thumbnail or (images[0] if images else None)
+    prepared_attrs = prepare_attributes_for_storage(payload.attributes, payload.color_media)
 
     with db.transaction(actor_id=staff.id) as conn:
         prev = conn.execute(
@@ -509,7 +525,7 @@ def update_product(
                 payload.is_featured,
                 payload.is_yemeni,
                 payload.is_active,
-                adapt_jsonb(payload.attributes),
+                adapt_jsonb(prepared_attrs),
                 product_id,
             ),
         ).fetchone()
@@ -526,7 +542,7 @@ def update_product(
             )
 
     db.audit(staff.id, "product.updated", "product", product_id, new_data={"name": payload.name, "price": payload.price})
-    return {"success": True, "data": serialize_row(row)}
+    return {"success": True, "data": hydrate_product_color_and_attributes(serialize_row(row) or {})}
 
 
 @router.delete("/products/{product_id}")
@@ -727,7 +743,9 @@ def list_inventory_movements(
         (*params, page_size, offset),
         actor_id=staff.id,
     )
-    return build_pagination(rows, total, page, page_size)
+    page_out = build_pagination(rows, total, page, page_size)
+    page_out["data"] = [hydrate_product_color_and_attributes(r) for r in page_out["data"]]
+    return page_out
 
 
 @router.post("/inventory/adjust")
