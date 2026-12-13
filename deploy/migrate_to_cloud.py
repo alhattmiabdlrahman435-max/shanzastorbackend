@@ -38,6 +38,7 @@ ORDERED_MIGRATIONS = [
     "04_seed_production_only.sql",
     "05_mobile_api_support.sql",
     "06_production_hardening.sql",
+    "07_scale_indexes_and_free_tier.sql",
 ]
 
 

@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from backend.db import db
@@ -199,6 +199,7 @@ def list_in_app_messages(
 
 @router.get("/active")
 def list_active_client_messages(
+    response: Response,
     trigger_event: Optional[str] = Query(default=None),
     governorate: Optional[str] = Query(default=None),
     customer: Optional[CustomerPrincipal] = Depends(get_optional_customer),
@@ -233,8 +234,9 @@ def list_active_client_messages(
             allowed_audiences.append("new_customers")
         if orders_count >= 3 or total_spent >= 100000:
             allowed_audiences.append("vip_customers")
+        response.headers["Cache-Control"] = "private, no-store"
     else:
-        allowed_audiences.append("new_customers")
+        response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
 
     audience_clauses = ["target_audience = ANY(%s)"]
     params.append(allowed_audiences)

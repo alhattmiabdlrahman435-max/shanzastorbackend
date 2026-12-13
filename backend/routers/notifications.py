@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.db import adapt_jsonb, db
-from backend.fcm import is_fcm_configured, send_push_to_users
+from backend.fcm import is_fcm_configured, send_push_to_topic, send_push_to_users
 from backend.helpers import serialize_row, serialize_rows
 from backend.realtime import realtime_hub
 from backend.security import StaffPrincipal, require_permission
@@ -138,18 +138,28 @@ def send_campaign(
     uid_strs = [str(uid) for uid in recipient_ids]
 
     if uid_strs:
-        for uid in uid_strs:
-            realtime_hub.notify_user_sync(
-                uid,
-                "notification",
-                {"title": clean_title, "body": clean_body, "type": campaign_type, "data": data_dict},
-            )
-        push_sent_count = send_push_to_users(
+        realtime_hub.broadcast_to_users_sync(
             uid_strs,
-            title=clean_title,
-            body=clean_body,
-            data={"type": campaign_type, **data_dict},
+            "notification",
+            {"title": clean_title, "body": clean_body, "type": campaign_type, "data": data_dict},
         )
+        # For large store-wide broadcasts (>50 customers), dispatch via O(1) FCM Topic
+        # so 10,000+ recipients never exceed serverless/proxy request timeouts.
+        if payload.target_audience == "all" and len(uid_strs) > 50:
+            topic_ok = send_push_to_topic(
+                "shanza_all",
+                title=clean_title,
+                body=clean_body,
+                data={"type": campaign_type, **data_dict},
+            )
+            push_sent_count = len(uid_strs) if topic_ok else 0
+        else:
+            push_sent_count = send_push_to_users(
+                uid_strs,
+                title=clean_title,
+                body=clean_body,
+                data={"type": campaign_type, **data_dict},
+            )
     return {
         "success": True,
         "data": serialize_row(updated),

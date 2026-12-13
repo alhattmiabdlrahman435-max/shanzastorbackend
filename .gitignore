@@ -1,4 +1,5 @@
 .env
+.DS_Store
 .pgdata/
 .venv/
 __pycache__/

@@ -15,6 +15,7 @@ services:
       - ./sql/04_seed_production_only.sql:/docker-entrypoint-initdb.d/04_seed.sql:ro
       - ./sql/05_mobile_api_support.sql:/docker-entrypoint-initdb.d/05_mobile.sql:ro
       - ./sql/06_production_hardening.sql:/docker-entrypoint-initdb.d/06_hardening.sql:ro
+      - ./sql/07_scale_indexes_and_free_tier.sql:/docker-entrypoint-initdb.d/07_scale_indexes.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shanza_app} -d ${POSTGRES_DB:-shanza_store}"]
       interval: 10s

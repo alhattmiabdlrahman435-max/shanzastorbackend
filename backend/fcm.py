@@ -146,45 +146,48 @@ def is_fcm_configured() -> bool:
 
 
 def _build_fcm_v1_payload(
-    token: str,
     *,
+    token: str | None = None,
+    topic: str | None = None,
     title: str,
     body: str,
     data: dict[str, str],
 ) -> dict[str, Any]:
     """Construct an FCM HTTP v1 message payload matching SHANZA mobile notification settings."""
-    return {
-        "message": {
-            "token": token,
-            "notification": {"title": title, "body": body},
-            "data": data,
-            "android": {
-                "priority": "HIGH",
-                "ttl": "86400s",
-                "notification": {
-                    "channel_id": _ANDROID_CHANNEL_ID,
+    message: dict[str, Any] = {
+        "notification": {"title": title, "body": body},
+        "data": data,
+        "android": {
+            "priority": "HIGH",
+            "ttl": "86400s",
+            "notification": {
+                "channel_id": _ANDROID_CHANNEL_ID,
+                "sound": "default",
+                "default_sound": True,
+                "default_vibrate_timings": True,
+                "notification_priority": "PRIORITY_MAX",
+                "visibility": "PUBLIC",
+            },
+        },
+        "apns": {
+            "headers": {
+                "apns-priority": "10",
+                "apns-push-type": "alert",
+            },
+            "payload": {
+                "aps": {
+                    "alert": {"title": title, "body": body},
                     "sound": "default",
-                    "default_sound": True,
-                    "default_vibrate_timings": True,
-                    "notification_priority": "PRIORITY_MAX",
-                    "visibility": "PUBLIC",
+                    "badge": 1,
                 },
             },
-            "apns": {
-                "headers": {
-                    "apns-priority": "10",
-                    "apns-push-type": "alert",
-                },
-                "payload": {
-                    "aps": {
-                        "alert": {"title": title, "body": body},
-                        "sound": "default",
-                        "badge": 1,
-                    },
-                },
-            },
-        }
+        },
     }
+    if topic:
+        message["topic"] = topic
+    elif token:
+        message["token"] = token
+    return {"message": message}
 
 
 def _is_invalid_token_error(status_code: int, raw_body: str) -> bool:
@@ -256,7 +259,7 @@ def send_push_to_users(
         str_data = {str(k): str(v) for k, v in (data or {}).items() if v is not None}
 
         def _send_one(device_token: str) -> tuple[str, int, str]:
-            payload = _build_fcm_v1_payload(device_token, title=title, body=body, data=str_data)
+            payload = _build_fcm_v1_payload(token=device_token, title=title, body=body, data=str_data)
             status, resp_body = _http_post_bytes(
                 send_url,
                 json.dumps(payload).encode("utf-8"),
@@ -293,3 +296,43 @@ def send_push_to_users(
     except Exception as exc:
         logger.warning("FCM send failed: %s", exc)
         return 0
+
+
+def send_push_to_topic(
+    topic: str,
+    *,
+    title: str,
+    body: str,
+    data: dict[str, Any] | None = None,
+) -> bool:
+    """Broadcast push notification in O(1) single HTTP request to unlimited subscribers via FCM Topic."""
+    clean_topic = (topic or "").strip().removeprefix("/topics/")
+    if not clean_topic:
+        return False
+    creds = _load_service_account()
+    if creds is None:
+        return False
+    try:
+        access_token = _get_access_token(creds)
+        if not access_token:
+            return False
+        send_url = _FCM_SEND_URL_TEMPLATE.format(project_id=str(creds["project_id"]).strip())
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=utf-8",
+        }
+        str_data = {str(k): str(v) for k, v in (data or {}).items() if v is not None}
+        payload = _build_fcm_v1_payload(topic=clean_topic, title=title, body=body, data=str_data)
+        status, resp_body = _http_post_bytes(
+            send_url,
+            json.dumps(payload).encode("utf-8"),
+            headers,
+            timeout=10,
+        )
+        if 200 <= status < 300:
+            return True
+        logger.warning("FCM topic (%s) send error (%s): %s", clean_topic, status, resp_body[:200])
+        return False
+    except Exception as exc:
+        logger.warning("FCM topic send failed: %s", exc)
+        return False

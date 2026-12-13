@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import io
@@ -9,10 +10,11 @@ import json
 import logging
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
@@ -34,10 +36,12 @@ ALLOWED_UPLOAD_BUCKETS: set[str] = {
 }
 PRIVATE_BUCKETS: set[str] = {"payment-receipts", "chat-attachments"}
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_DIMENSION = 1400
 READ_CHUNK_BYTES = 64 * 1024
 PRIVATE_MEDIA_URL_PREFIX = "/api/media/private/"
 PUBLIC_MEDIA_URL_PREFIX = "/api/media/public/"
 SUPABASE_PRIVATE_PREFIX = "sb-private://"
+S3_PRIVATE_PREFIX = "s3-private://"
 
 _EXT_MIME_TYPES: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -96,22 +100,26 @@ def validate_and_sanitize_image(content: bytes, filename: str | None) -> tuple[b
             if fmt not in {"JPEG", "PNG", "WEBP", "GIF"}:
                 raise HTTPException(status_code=400, detail="محتوى الملف ليس صورة صالحة")
 
-            # Preserve animated GIFs after verification; re-encode static images to strip EXIF/polyglots
+            # Preserve animated GIFs after verification; re-encode & downscale static images
+            # so large phone photos shrink to ~100-200 KB on free-tier DB/Object storage.
             if fmt == "GIF" and getattr(img, "is_animated", False):
                 return content, ".gif"
+
+            if max(img.size) > MAX_IMAGE_DIMENSION:
+                img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
 
             out = io.BytesIO()
             if fmt == "JPEG":
                 rgb = img.convert("RGB")
-                rgb.save(out, format="JPEG", quality=85)
+                rgb.save(out, format="JPEG", quality=82, optimize=True)
                 return out.getvalue(), ".jpg"
             if fmt == "PNG":
                 rgba = img.convert("RGBA") if img.mode in ("RGBA", "LA", "P") else img.convert("RGB")
-                rgba.save(out, format="PNG", compress_level=4)
+                rgba.save(out, format="PNG", compress_level=6, optimize=True)
                 return out.getvalue(), ".png"
             if fmt == "WEBP":
                 rgba = img.convert("RGBA") if img.mode in ("RGBA", "LA", "P") else img.convert("RGB")
-                rgba.save(out, format="WEBP", quality=85, method=4)
+                rgba.save(out, format="WEBP", quality=82, method=4)
                 return out.getvalue(), ".webp"
             img.convert("RGBA").save(out, format="GIF")
             return out.getvalue(), ".gif"
@@ -327,12 +335,125 @@ def create_supabase_signed_url(bucket: str, filename: str, ttl_seconds: int = 86
     return None
 
 
+def _s3_signing_key(secret_key: str, date_stamp: str, region: str, service: str = "s3") -> bytes:
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+    k_date = _sign(f"AWS4{secret_key}".encode("utf-8"), date_stamp)
+    k_region = _sign(k_date, region)
+    k_service = _sign(k_region, service)
+    return _sign(k_service, "aws4_request")
+
+
+def _s3_upload_object(bucket: str, filename: str, content: bytes, ext: str) -> None:
+    """Upload object to any S3-compatible free tier (e.g. Cloudflare R2) using pure stdlib SigV4."""
+    endpoint = settings.s3_endpoint_url.rstrip("/")
+    parsed = urlparse(endpoint)
+    host = parsed.netloc
+    base_path = parsed.path.rstrip("/")
+    object_key = f"{bucket}/{filename}"
+    canonical_uri = f"{base_path}/{quote(settings.s3_bucket, safe='')}/{quote(object_key, safe='/')}"
+    mime = _EXT_MIME_TYPES.get(ext.lower(), "application/octet-stream")
+    payload_hash = hashlib.sha256(content).hexdigest()
+
+    now = datetime.now(timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    region = settings.s3_region or "auto"
+
+    canonical_headers = (
+        f"content-type:{mime}\n"
+        f"host:{host}\n"
+        f"x-amz-content-sha256:{payload_hash}\n"
+        f"x-amz-date:{amz_date}\n"
+    )
+    signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date"
+    canonical_request = f"PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
+        f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
+    )
+    signing_key = _s3_signing_key(settings.s3_secret_access_key, date_stamp, region)
+    signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    auth_header = (
+        f"AWS4-HMAC-SHA256 Credential={settings.s3_access_key_id}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+
+    url = f"{parsed.scheme}://{host}{canonical_uri}"
+    req = urllib.request.Request(
+        url,
+        data=content,
+        method="PUT",
+        headers={
+            "Content-Type": mime,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-date": amz_date,
+            "Authorization": auth_header,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20.0) as resp:
+            if resp.status not in (200, 201, 204):
+                raise HTTPException(status_code=502, detail="تعذر حفظ الصورة في تخزين S3/R2")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read()[:200]
+        logger.error("S3/R2 upload failed (%s/%s): HTTP %s %s", bucket, filename, exc.code, err_body)
+        raise HTTPException(status_code=502, detail="تعذر حفظ الصورة في تخزين S3/R2") from exc
+
+
+def create_s3_presigned_url(bucket: str, filename: str, ttl_seconds: int = 86400) -> str | None:
+    if not settings.s3_storage_enabled:
+        return None
+    clean_name = Path(filename).name
+    parsed = urlparse(settings.s3_endpoint_url.rstrip("/"))
+    host = parsed.netloc
+    base_path = parsed.path.rstrip("/")
+    object_key = f"{bucket}/{clean_name}"
+    canonical_uri = f"{base_path}/{quote(settings.s3_bucket, safe='')}/{quote(object_key, safe='/')}"
+    now = datetime.now(timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    region = settings.s3_region or "auto"
+    expires = max(60, min(604800, ttl_seconds))
+    credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
+
+    query_params = {
+        "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+        "X-Amz-Credential": f"{settings.s3_access_key_id}/{credential_scope}",
+        "X-Amz-Date": amz_date,
+        "X-Amz-Expires": str(expires),
+        "X-Amz-SignedHeaders": "host",
+    }
+    canonical_qs = "&".join(f"{quote(k, safe='')}={quote(v, safe='')}" for k, v in sorted(query_params.items()))
+    canonical_request = f"GET\n{canonical_uri}\n{canonical_qs}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD"
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
+        f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
+    )
+    signing_key = _s3_signing_key(settings.s3_secret_access_key, date_stamp, region)
+    signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{parsed.scheme}://{host}{canonical_uri}?{canonical_qs}&X-Amz-Signature={signature}"
+
+
 def sign_media_url(raw_url: str | None, default_bucket: str = "payment-receipts", ttl_seconds: int = 86400) -> str | None:
     """Convert stored private references or legacy private static URLs into fresh signed URLs."""
     if not raw_url:
         return None
     clean = raw_url.strip()
     if not clean:
+        return None
+
+    # s3-private://bucket/filename (Cloudflare R2 / S3 private bucket reference)
+    if clean.startswith(S3_PRIVATE_PREFIX):
+        rest = clean[len(S3_PRIVATE_PREFIX) :].lstrip("/")
+        parts = rest.split("/", 1)
+        if len(parts) == 2 and parts[0] in PRIVATE_BUCKETS:
+            signed = create_s3_presigned_url(parts[0], parts[1], ttl_seconds=ttl_seconds)
+            if signed:
+                return signed
+            return build_signed_private_url(parts[0], parts[1], ttl_seconds=ttl_seconds)
         return None
 
     # sb-private://bucket/filename (Supabase private bucket reference)
@@ -401,6 +522,30 @@ def save_validated_image(bucket: str, content: bytes, filename: str | None) -> d
     clean_bucket = bucket if bucket in ALLOWED_UPLOAD_BUCKETS else "general"
     sanitized_bytes, safe_ext = validate_and_sanitize_image(content, filename)
     out_filename = f"{uuid.uuid4().hex}{safe_ext}"
+
+    if settings.media_storage_backend == "s3" and settings.s3_storage_enabled:
+        _s3_upload_object(clean_bucket, out_filename, sanitized_bytes, safe_ext)
+        if clean_bucket in PRIVATE_BUCKETS:
+            storage_ref = f"{S3_PRIVATE_PREFIX}{clean_bucket}/{out_filename}"
+            signed_url = create_s3_presigned_url(clean_bucket, out_filename) or build_signed_private_url(
+                clean_bucket, out_filename
+            )
+            return {
+                "bucket": clean_bucket,
+                "filename": out_filename,
+                "storage_ref": storage_ref,
+                "url": signed_url,
+                "path": storage_ref,
+            }
+        public_base = settings.s3_public_base_url.rstrip("/") or f"{settings.s3_endpoint_url.rstrip('/')}/{settings.s3_bucket}"
+        public_url = f"{public_base}/{clean_bucket}/{out_filename}"
+        return {
+            "bucket": clean_bucket,
+            "filename": out_filename,
+            "storage_ref": public_url,
+            "url": public_url,
+            "path": public_url,
+        }
 
     if settings.media_storage_backend == "postgres":
         is_private = clean_bucket in PRIVATE_BUCKETS

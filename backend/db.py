@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Iterator
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import UUID
@@ -29,6 +31,10 @@ class DatabaseError(RuntimeError):
 def _json_safe(value: Any) -> Any:
     if isinstance(value, UUID):
         return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
     if isinstance(value, dict):
         return {k: _json_safe(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -77,8 +83,8 @@ class DatabaseManager:
             conninfo = normalize_database_url(settings.database_url)
             self._pool = ConnectionPool(
                 conninfo=conninfo,
-                min_size=1,
-                max_size=15,
+                min_size=settings.db_pool_min,
+                max_size=settings.db_pool_max,
                 timeout=20.0,
                 max_idle=180.0,
                 max_lifetime=1800.0,
@@ -86,7 +92,7 @@ class DatabaseManager:
                 kwargs={
                     "row_factory": dict_row,
                     "autocommit": False,
-                    # Disable server-side prepared statements for PgBouncer transaction poolers (e.g. Supabase :6543)
+                    # Disable server-side prepared statements for PgBouncer transaction poolers (e.g. Neon/Supabase :6543)
                     "prepare_threshold": None,
                 },
                 open=True,
@@ -100,15 +106,17 @@ class DatabaseManager:
 
     @contextmanager
     def transaction(self, actor_id: str | None = None) -> Iterator[psycopg.Connection]:
-        """Yield a PostgreSQL connection inside a transaction, binding actor_id for RLS/RPCs."""
+        """Yield a PostgreSQL connection inside a transaction, binding actor_id and query timeout."""
         pool = self._get_pool()
         with pool.connection() as conn:
             with conn.transaction():
                 if actor_id:
                     conn.execute(
-                        "SELECT set_config('app.current_user_id', %s, true)",
+                        "SELECT set_config('app.current_user_id', %s, true), set_config('statement_timeout', '15000', true)",
                         (str(actor_id),),
                     )
+                else:
+                    conn.execute("SELECT set_config('statement_timeout', '15000', true)")
                 yield conn
 
     def query(

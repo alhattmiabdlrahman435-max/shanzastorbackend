@@ -69,5 +69,14 @@ class RealtimeHub:
         except Exception:
             logger.debug("Failed to schedule realtime push for user %s", uid)
 
+    def broadcast_to_users_sync(self, user_ids: list[str], event_type: str, payload: Any) -> int:
+        """Push an event only to users with an active socket, avoiding O(N) scans across 10k users."""
+        if not self._connections or not user_ids:
+            return 0
+        connected_targets = [uid for uid in set(user_ids) if uid in self._connections]
+        for uid in connected_targets:
+            self.notify_user_sync(uid, event_type, payload)
+        return len(connected_targets)
+
 
 realtime_hub = RealtimeHub()

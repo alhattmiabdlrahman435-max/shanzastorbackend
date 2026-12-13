@@ -507,32 +507,57 @@ body {
   transition: border-color 160ms ease, background-color 160ms ease;
 }
 
-select.ts-filter-input {
-  appearance: none;
-  -webkit-appearance: none;
-  padding-inline-end: 34px;
+select.ts-filter-input,
+select.md-input {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  padding-inline-end: 36px !important;
+  line-height: 42px !important;
+  white-space: nowrap;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2377716A' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: left 12px center;
   cursor: pointer;
 }
 
-html[dir="ltr"] select.ts-filter-input {
+select.ts-filter-input::picker-icon,
+select.md-input::picker-icon,
+select.ts-pill-select::picker-icon {
+  display: none !important;
+}
+
+html[dir="ltr"] select.ts-filter-input,
+html[dir="ltr"] select.md-input {
   background-position: right 12px center;
 }
 
-.dark select.ts-filter-input {
+.dark select.ts-filter-input,
+.dark select.md-input {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23AFA79D' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 select.ts-pill-select {
-  appearance: none;
-  -webkit-appearance: none;
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
   padding-inline-start: 16px;
-  padding-inline-end: 34px;
+  padding-inline-end: 36px !important;
+  line-height: 40px !important;
+  white-space: nowrap;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: left 12px center;
+}
+
+.ts-phone {
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-block;
 }
 
 html[dir="ltr"] select.ts-pill-select {

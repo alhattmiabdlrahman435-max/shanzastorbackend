@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from backend.db import db
@@ -13,6 +13,14 @@ from backend.rate_limit import rate_limit
 from backend.security import CustomerPrincipal, get_optional_customer
 
 router = APIRouter(prefix="/api/mobile", tags=["Mobile Storefront"])
+
+_PUBLIC_CACHE_HEADER = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+
+
+def _set_public_cache(response: Response, seconds: int = 30, edge_seconds: int = 60) -> None:
+    response.headers["Cache-Control"] = (
+        f"public, max-age={seconds}, s-maxage={edge_seconds}, stale-while-revalidate={edge_seconds * 2}"
+    )
 
 PUBLIC_PRODUCT_COLUMNS = """
   p.id, p.sku, p.name, p.name_ar, p.name_en,
@@ -90,7 +98,8 @@ class ValidateCouponRequest(BaseModel):
 
 
 @router.get("/categories")
-def list_categories(parent_id: Optional[str] = None) -> dict[str, Any]:
+def list_categories(response: Response, parent_id: Optional[str] = None) -> dict[str, Any]:
+    _set_public_cache(response, seconds=60, edge_seconds=180)
     if parent_id:
         rows = db.query(
             """
@@ -112,7 +121,8 @@ def list_categories(parent_id: Optional[str] = None) -> dict[str, Any]:
 
 
 @router.get("/brands")
-def list_brands(featured: Optional[bool] = None) -> dict[str, Any]:
+def list_brands(response: Response, featured: Optional[bool] = None) -> dict[str, Any]:
+    _set_public_cache(response, seconds=60, edge_seconds=180)
     if featured is True:
         rows = db.query(
             """
@@ -133,7 +143,8 @@ def list_brands(featured: Optional[bool] = None) -> dict[str, Any]:
 
 
 @router.get("/banners")
-def list_banners() -> dict[str, Any]:
+def list_banners(response: Response) -> dict[str, Any]:
+    _set_public_cache(response, seconds=60, edge_seconds=120)
     rows = db.query(
         """
         SELECT *
@@ -149,6 +160,7 @@ def list_banners() -> dict[str, Any]:
 
 @router.get("/products")
 def list_products(
+    response: Response,
     category_id: Optional[str] = None,
     brand_id: Optional[str] = None,
     is_featured: Optional[bool] = None,
@@ -164,6 +176,7 @@ def list_products(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
+    _set_public_cache(response, seconds=20, edge_seconds=45)
     conditions = ["p.is_active = true"]
     params: list[Any] = []
 
@@ -224,7 +237,8 @@ def list_products(
 
 
 @router.get("/products/{product_id}")
-def get_product_detail(product_id: str) -> dict[str, Any]:
+def get_product_detail(product_id: str, response: Response) -> dict[str, Any]:
+    _set_public_cache(response, seconds=30, edge_seconds=60)
     row = db.query_one(
         f"""
         SELECT {PUBLIC_PRODUCT_COLUMNS},
@@ -271,7 +285,8 @@ def get_product_reviews(
 
 
 @router.get("/storefront/payment-accounts")
-def get_active_payment_accounts() -> dict[str, Any]:
+def get_active_payment_accounts(response: Response) -> dict[str, Any]:
+    _set_public_cache(response, seconds=120, edge_seconds=300)
     rows = db.query(
         """
         SELECT * FROM public.payment_accounts
@@ -283,7 +298,8 @@ def get_active_payment_accounts() -> dict[str, Any]:
 
 
 @router.get("/storefront/shipping-zones")
-def get_active_shipping_zones() -> dict[str, Any]:
+def get_active_shipping_zones(response: Response) -> dict[str, Any]:
+    _set_public_cache(response, seconds=120, edge_seconds=300)
     rows = db.query(
         """
         SELECT * FROM public.shipping_zones
@@ -295,7 +311,8 @@ def get_active_shipping_zones() -> dict[str, Any]:
 
 
 @router.get("/storefront/flash-sales/active")
-def get_active_flash_sale() -> dict[str, Any]:
+def get_active_flash_sale(response: Response) -> dict[str, Any]:
+    _set_public_cache(response, seconds=20, edge_seconds=30)
     sale = db.query_one(
         """
         SELECT *
@@ -363,7 +380,8 @@ def get_active_flash_sale() -> dict[str, Any]:
 
 
 @router.get("/storefront/settings")
-def get_store_settings() -> dict[str, Any]:
+def get_store_settings(response: Response) -> dict[str, Any]:
+    _set_public_cache(response, seconds=30, edge_seconds=60)
     rows = db.query(
         "SELECT key, value FROM public.store_settings WHERE key = ANY(%s) ORDER BY key ASC",
         (list(PUBLIC_STORE_SETTING_KEYS),),

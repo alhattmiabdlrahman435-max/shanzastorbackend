@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <title>SHANZA | لوحة التحكم الإدارية — TStore</title>
+  <title>SHANZA | لوحة التحكم الإدارية</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -50,9 +50,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css">
-  <script src="/static/js/i18n.js"></script>
-  <script src="/static/js/app.js"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261213">
+  <script src="/static/js/i18n.js?v=20261213"></script>
+  <script src="/static/js/app.js?v=20261213"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -611,7 +611,7 @@
           </div>
 
           <!-- 6 AppStatCard KPIs (Mirrors TStore AppStatCard: 24px/28px radius + tinted 12px icon platter) -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
             <div @click="can('orders.read') && setActiveTab('orders')"
               class="ts-card ts-card-interactive p-4 flex items-center gap-3.5">
               <div
@@ -760,7 +760,8 @@
                     class="w-11 h-11 mx-auto rounded-full bg-[var(--ts-success-soft)] text-[var(--ts-success)] flex items-center justify-center">
                     <i data-lucide="check-circle-2" class="w-5 h-5"></i>
                   </div>
-                  <p class="text-xs font-semibold text-[var(--ts-text-secondary)]">المخزون في مستوى آمن</p>
+                  <p class="text-xs font-semibold text-[var(--ts-text-secondary)]"
+                    x-text="lang === 'ar' ? 'المخزون في مستوى آمن' : 'All stock levels are healthy'"></p>
                 </div>
               </div>
             </div>
@@ -784,7 +785,8 @@
                       <div class="min-w-0 flex-1">
                         <p dir="auto" class="font-bold text-[var(--ts-text-primary)] truncate"
                           x-text="tp.name_ar || tp.name"></p>
-                        <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`${tp.units_sold} مبيعات`"></p>
+                        <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`${tp.units_sold} ${lang === 'ar' ? 'مبيعات' : 'sold'}`"></p>
                       </div>
                     </div>
                     <span class="font-bold font-latin text-[var(--ts-primary)] shrink-0"
@@ -855,8 +857,10 @@
                       <td class="px-4 py-3.5">
                         <p class="font-bold text-[var(--ts-text-primary)]"
                           x-text="o.shipping_address?.full_name || o.customer_name || '—'"></p>
-                        <p class="text-[11px] text-[var(--ts-text-secondary)]"
-                          x-text="`${o.shipping_address?.city || '—'}${o.shipping_address?.state ? ' / ' + o.shipping_address.state : ''} • ${o.shipping_address?.phone || o.customer_phone || ''}`">
+                        <p class="text-[11px] text-[var(--ts-text-secondary)] flex items-center gap-1.5 flex-wrap">
+                          <span x-text="`${o.shipping_address?.city || '—'}${o.shipping_address?.state ? ' / ' + o.shipping_address.state : ''}`"></span>
+                          <span>•</span>
+                          <span class="ts-phone font-latin" dir="ltr" x-text="o.shipping_address?.phone || o.customer_phone || ''"></span>
                         </p>
                       </td>
                       <td class="px-4 py-3.5">
@@ -943,26 +947,26 @@
               <table class="w-full text-start text-xs">
                 <thead class="ts-table-head font-bold">
                   <tr>
-                    <th class="px-4 py-3 text-start">الطلب</th>
-                    <th class="px-4 py-3 text-start">العميل</th>
-                    <th class="px-4 py-3 text-start">الوسيلة والمرجع</th>
-                    <th class="px-4 py-3 text-start">الإيصال</th>
-                    <th class="px-4 py-3 text-start">المبلغ</th>
-                    <th class="px-4 py-3 text-start">الحالة</th>
-                    <th class="px-4 py-3 text-center">قرار المراجعة</th>
+                    <th class="px-3 py-3 text-start">الطلب</th>
+                    <th class="px-3 py-3 text-start">العميل</th>
+                    <th class="px-3 py-3 text-start">الوسيلة والمرجع</th>
+                    <th class="px-3 py-3 text-start">الإيصال</th>
+                    <th class="px-3 py-3 text-start">المبلغ</th>
+                    <th class="px-3 py-3 text-start">الحالة</th>
+                    <th class="px-3 py-3 text-center">قرار المراجعة</th>
                   </tr>
                 </thead>
                 <tbody>
                   <template x-for="tr in transfers" :key="tr.id">
                     <tr class="ts-table-row">
-                      <td class="px-4 py-3 font-latin font-bold text-[var(--ts-primary)]" x-text="tr.order_number"></td>
-                      <td class="px-4 py-3">
+                      <td class="px-3 py-3 font-latin font-bold text-[var(--ts-primary)] whitespace-nowrap" x-text="tr.order_number"></td>
+                      <td class="px-3 py-3">
                         <p class="font-bold text-[var(--ts-text-primary)]"
                           x-text="tr.customer_name || tr.shipping_address?.full_name || '—'"></p>
-                        <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin"
+                        <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin ts-phone" dir="ltr"
                           x-text="tr.customer_phone || tr.shipping_address?.phone || ''"></p>
                       </td>
-                      <td class="px-4 py-3">
+                      <td class="px-3 py-3">
                         <p class="font-bold" x-text="payMethodLabel(tr.payment_method)"></p>
                         <p x-show="tr.payment_method !== 'cash'" class="font-latin text-[var(--ts-text-secondary)]"
                           x-text="`Ref: ${tr.payment_reference || 'غير مرفق'}`"></p>
@@ -970,17 +974,17 @@
                           حالة الطلب: <span class="font-bold" x-text="statusMeta(tr.status)[lang]"></span>
                         </p>
                       </td>
-                      <td class="px-4 py-3">
+                      <td class="px-3 py-3 whitespace-nowrap">
                         <a x-show="tr.receipt_signed_url" :href="tr.receipt_signed_url" target="_blank"
                           class="ts-badge ts-badge-primary hover:underline">عرض الإشعار</a>
                         <span x-show="!tr.receipt_signed_url" class="text-[var(--ts-text-tertiary)]">لا يوجد</span>
                       </td>
-                      <td class="px-4 py-3 font-latin font-extrabold" x-text="formatMoney(tr.total)"></td>
-                      <td class="px-4 py-3">
+                      <td class="px-3 py-3 font-latin font-extrabold whitespace-nowrap" x-text="formatMoney(tr.total)"></td>
+                      <td class="px-3 py-3 whitespace-nowrap">
                         <span :class="payStatusMeta(tr.payment_status).badge"
                           x-text="payStatusMeta(tr.payment_status)[lang]"></span>
                       </td>
-                      <td class="px-4 py-3 text-center">
+                      <td class="px-3 py-3 text-center">
                         <div x-show="can('payments.verify')" class="flex items-center justify-center gap-1.5 flex-wrap">
                           <template x-if="tr.payment_method === 'cash' && tr.payment_status === 'pending'">
                             <button @click="confirmCashPayment(tr)"
@@ -1552,7 +1556,7 @@
                     <tr class="ts-table-row">
                       <td class="px-4 py-3 font-bold text-[var(--ts-text-primary)]" x-text="c.full_name || 'عميل'"></td>
                       <td class="px-4 py-3 font-latin">
-                        <p x-text="c.phone || '—'"></p>
+                        <p class="ts-phone" dir="ltr" x-text="c.phone || '—'"></p>
                         <p class="text-[11px] text-[var(--ts-text-secondary)]" x-text="c.email || ''"></p>
                       </td>
                       <td class="px-4 py-3" x-text="c.primary_city || '—'"></td>
@@ -2063,11 +2067,11 @@
                   </h3>
                 </div>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <button @click="closeInAppComposer()" class="ts-btn-secondary text-xs" x-text="t('cancel')"></button>
-                <button @click="saveInAppCampaign('draft')" class="ts-btn-secondary text-xs"
+              <div class="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
+                <button @click="closeInAppComposer()" class="ts-btn-secondary text-xs whitespace-nowrap" x-text="t('cancel')"></button>
+                <button @click="saveInAppCampaign('draft')" class="ts-btn-secondary text-xs whitespace-nowrap"
                   x-text="lang === 'ar' ? 'حفظ كمسودة' : 'Save as draft'"></button>
-                <button @click="saveInAppCampaign('active')" class="ts-btn-primary text-xs">
+                <button @click="saveInAppCampaign('active')" class="ts-btn-primary text-xs whitespace-nowrap">
                   <i data-lucide="send" class="w-3.5 h-3.5"></i>
                   <span
                     x-text="inAppForm.id ? (lang === 'ar' ? 'حفظ التعديلات ونشر' : 'Save & Publish') : (lang === 'ar' ? 'نشر الحملة' : 'Publish campaign')"></span>
@@ -2144,7 +2148,7 @@
                           <input type="text" dir="ltr" x-model="inAppForm.bg_color" placeholder=" "
                             class="md-input font-latin uppercase">
                           <label class="md-label"
-                            x-text="lang === 'ar' ? 'لون الخلفية (Background)' : 'Background'"></label>
+                            x-text="lang === 'ar' ? 'لون الخلفية' : 'Background'"></label>
                         </div>
                       </div>
                       <div class="flex items-center gap-2.5">
@@ -2155,7 +2159,7 @@
                           <input type="text" dir="ltr" x-model="inAppForm.text_color" placeholder=" "
                             class="md-input font-latin uppercase">
                           <label class="md-label"
-                            x-text="lang === 'ar' ? 'لون النص (Text color)' : 'Text color'"></label>
+                            x-text="lang === 'ar' ? 'لون النص' : 'Text color'"></label>
                         </div>
                       </div>
                     </div>

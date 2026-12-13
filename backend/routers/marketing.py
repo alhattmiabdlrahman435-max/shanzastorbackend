@@ -275,11 +275,12 @@ def validate_coupon_endpoint(
     payload: CouponValidateRequest,
     staff: StaffPrincipal = Depends(require_permission("marketing.read")),
 ) -> dict:
-    res = db.call_rpc(
-        "validate_coupon",
-        [payload.code, payload.user_id, payload.subtotal],
+    row = db.query_one(
+        "SELECT public.validate_coupon(%s::text, %s::uuid, %s::numeric) AS result",
+        (payload.code, payload.user_id or None, payload.subtotal),
         actor_id=staff.id,
     )
+    res = row["result"] if row else None
     return {"success": True, "data": res}
 
 

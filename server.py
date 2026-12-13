@@ -9,8 +9,10 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+import os
 
 from backend.config import settings
 from backend.db import DatabaseError, DatabaseUnavailableError, db
@@ -160,3 +162,104 @@ for router in (
 @app.get("/", include_in_schema=False)
 async def serve_dashboard() -> FileResponse:
     return FileResponse(str(settings.templates_dir / "index.html"))
+
+
+def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:
+    html = f"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{title_ar} — SHANZA Store</title>
+  <style>
+    body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#FAF8F3;color:#1E1915;margin:0;padding:32px 16px;line-height:1.8}}
+    .card{{max-width:760px;margin:0 auto;background:#FFF;border:1px solid #EAE5DC;border-radius:20px;padding:28px;box-shadow:0 8px 28px rgba(30,25,21,.05)}}
+    h1{{color:#654321;margin-top:0;font-size:24px}}
+    h2{{color:#4E3219;font-size:17px;margin-top:24px}}
+    .muted{{color:#77716A;font-size:14px}}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <p class="muted">متجر شانزا — SHANZA Store</p>
+    <h1>{title_ar}</h1>
+    {body_html}
+  </div>
+</body>
+</html>"""
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "public, max-age=3600, s-maxage=86400"},
+    )
+
+
+@app.get("/privacy", include_in_schema=False)
+async def privacy_policy_page() -> HTMLResponse:
+    return _render_legal_page(
+        "سياسة الخصوصية",
+        """
+        <h2>١. جمع واستخدام البيانات الضرورية</h2>
+        <p>يقتصر تطبيق متجر SHANZA على جمع البيانات اللازمة لتنفيذ وتوصيل طلباتك (الاسم، رقم الهاتف، العنوان أو الإحداثيات المختارة عند الطلب).</p>
+        <h2>٢. حماية البيانات والمدفوعات</h2>
+        <p>تُحفظ البيانات عبر اتصالات مشفرة HTTPS، كما تُحفظ صور إيصالات الحوالات في مسارات خاصة محمية بصلاحيات وتوقيع رقمي مؤقت.</p>
+        <h2>٣. عدم مشاركة البيانات</h2>
+        <p>لا نبيع أو نؤجر بيانات العملاء لأي طرف ثالث، وتقتصر المشاركة على منسق الشحن لتسليم الطلب فقط.</p>
+        <h2>٤. حذف الحساب</h2>
+        <p>يمكن للعميل تعديل بياناته أو حذف حسابه نهائياً مباشرة من داخل صفحة الملف الشخصي في التطبيق.</p>
+        """,
+    )
+
+
+@app.get("/terms", include_in_schema=False)
+async def terms_and_conditions_page() -> HTMLResponse:
+    return _render_legal_page(
+        "الشروط والأحكام",
+        """
+        <h2>١. الطلبات والأسعار</h2>
+        <p>جميع الأسعار بالريال اليمني (ر.ي)، ويتم اعتماد السعر النهائي وتكلفة التوصيل وحالة المخزون وقت تأكيد الطلب في الخادم.</p>
+        <h2>٢. التحويلات المالية والدفع</h2>
+        <p>طلبات المحافظ والتحويلات البنكية في اليمن تُراجع عبر فريق المالية بعد إرفاق رقم المرجع أو صورة الإشعار.</p>
+        <h2>٣. التوصيل والاسترجاع</h2>
+        <p>تخضع سياسة التوصيل والاستبدال أو الاسترجاع للإعدادات المعتمدة في المتجر والموضحة داخل التطبيق.</p>
+        """,
+    )
+
+
+_DEFAULT_ANDROID_SHA256 = (
+    "B9:C9:90:72:42:E6:48:82:74:C7:67:FE:34:83:FB:D3:D9:E3:21:8E:11:E9:49:B1:7A:01:F3:8B:64:9E:9D:C3"
+)
+
+
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+async def android_asset_links() -> JSONResponse:
+    sha256_csv = os.getenv("ANDROID_APP_SHA256_FINGERPRINTS", "").strip()
+    fingerprints = [fp.strip() for fp in sha256_csv.split(",") if fp.strip()] or [_DEFAULT_ANDROID_SHA256]
+    payload = [
+        {
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {
+                "namespace": "android_app",
+                "package_name": os.getenv("ANDROID_PACKAGE_NAME", "com.alhattmi.tStore").strip(),
+                "sha256_cert_fingerprints": fingerprints,
+            },
+        }
+    ]
+    return JSONResponse(content=payload, headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/.well-known/apple-app-site-association", include_in_schema=False)
+async def apple_app_site_association() -> JSONResponse:
+    team_id = os.getenv("APPLE_TEAM_ID", "TEAM_ID").strip()
+    bundle_id = os.getenv("IOS_BUNDLE_ID", "com.alhattmi.tStore").strip()
+    payload = {
+        "applinks": {
+            "apps": [],
+            "details": [
+                {
+                    "appID": f"{team_id}.{bundle_id}",
+                    "paths": ["/product/*", "/order/*"],
+                }
+            ],
+        }
+    }
+    return JSONResponse(content=payload, headers={"Cache-Control": "public, max-age=3600"})

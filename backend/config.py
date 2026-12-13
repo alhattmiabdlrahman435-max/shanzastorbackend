@@ -104,7 +104,10 @@ DEFAULT_DEV_AUTH_SECRET = "shanza-dev-secret-change-in-production-2026"
 @dataclass(frozen=True)
 class Settings:
     app_env: str
+    is_serverless: bool
     database_url: str
+    db_pool_min: int
+    db_pool_max: int
     auth_secret: str
     auth_token_ttl_hours: int
     mobile_access_token_ttl_hours: int
@@ -115,6 +118,13 @@ class Settings:
     supabase_url: str
     supabase_service_role_key: str
     supabase_storage_enabled: bool
+    s3_endpoint_url: str
+    s3_bucket: str
+    s3_access_key_id: str
+    s3_secret_access_key: str
+    s3_region: str
+    s3_public_base_url: str
+    s3_storage_enabled: bool
     media_storage_backend: str
     uploads_dir: Path
     private_uploads_dir: Path
@@ -151,8 +161,13 @@ def _safe_writable_dir(preferred: Path, fallback_name: str) -> Path:
 
 def load_settings() -> Settings:
     app_env = os.getenv("APP_ENV", "development").strip().lower()
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
     uploads_dir = _safe_writable_dir(BASE_DIR / "static" / "uploads", "shanza_uploads")
     private_uploads_dir = _safe_writable_dir(BASE_DIR / "private_uploads", "shanza_private_uploads")
+
+    default_pool_max = 3 if is_serverless else 15
+    db_pool_min = max(1, int(os.getenv("DB_POOL_MIN", "1")))
+    db_pool_max = max(db_pool_min, int(os.getenv("DB_POOL_MAX", str(default_pool_max))))
 
     auth_secret = os.getenv("AUTH_SECRET", DEFAULT_DEV_AUTH_SECRET).strip()
     if app_env == "production" and (
@@ -212,10 +227,22 @@ def load_settings() -> Settings:
     else:
         supabase_storage_enabled = bool(supabase_url and supabase_service_role_key)
 
+    s3_endpoint_url = os.getenv("S3_ENDPOINT_URL", "").strip().rstrip("/")
+    s3_bucket = os.getenv("S3_BUCKET", "").strip()
+    s3_access_key_id = os.getenv("S3_ACCESS_KEY_ID", "").strip()
+    s3_secret_access_key = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
+    s3_region = os.getenv("S3_REGION", "auto").strip() or "auto"
+    s3_public_base_url = os.getenv("S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    s3_storage_enabled = bool(s3_endpoint_url and s3_bucket and s3_access_key_id and s3_secret_access_key)
+
     database_url = os.getenv("DATABASE_URL", "").strip()
     media_backend_raw = os.getenv("MEDIA_STORAGE_BACKEND", "auto").strip().lower()
-    if media_backend_raw in ("postgres", "local", "supabase"):
+    if media_backend_raw in ("s3", "r2"):
+        media_storage_backend = "s3" if s3_storage_enabled else ("postgres" if database_url else "local")
+    elif media_backend_raw in ("postgres", "local", "supabase"):
         media_storage_backend = media_backend_raw
+    elif s3_storage_enabled:
+        media_storage_backend = "s3"
     elif supabase_storage_enabled:
         media_storage_backend = "supabase"
     elif app_env == "production" and database_url:
@@ -225,7 +252,10 @@ def load_settings() -> Settings:
 
     return Settings(
         app_env=app_env,
+        is_serverless=is_serverless,
         database_url=database_url,
+        db_pool_min=db_pool_min,
+        db_pool_max=db_pool_max,
         auth_secret=auth_secret,
         auth_token_ttl_hours=int(os.getenv("AUTH_TOKEN_TTL_HOURS", "24")),
         mobile_access_token_ttl_hours=int(os.getenv("MOBILE_ACCESS_TOKEN_TTL_HOURS", "12")),
@@ -236,6 +266,13 @@ def load_settings() -> Settings:
         supabase_url=supabase_url,
         supabase_service_role_key=supabase_service_role_key,
         supabase_storage_enabled=supabase_storage_enabled,
+        s3_endpoint_url=s3_endpoint_url,
+        s3_bucket=s3_bucket,
+        s3_access_key_id=s3_access_key_id,
+        s3_secret_access_key=s3_secret_access_key,
+        s3_region=s3_region,
+        s3_public_base_url=s3_public_base_url,
+        s3_storage_enabled=s3_storage_enabled,
         media_storage_backend=media_storage_backend,
         uploads_dir=uploads_dir,
         private_uploads_dir=private_uploads_dir,

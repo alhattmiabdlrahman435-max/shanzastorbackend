@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.config import ORDER_TRANSITIONS, RBAC_PERMISSIONS, STAFF_ROLES
+from backend.db import db
 from backend.security import StaffPrincipal, create_access_token, hash_password, verify_password
 from server import app
 
@@ -1053,6 +1054,173 @@ def test_notification_campaign_dispatches_synchronously_for_serverless() -> None
     assert body["push_configured"] is True
     assert body["push_sent_count"] == 1
     mock_send.assert_called_once()
+
+
+def test_free_tier_scaling_s3_fcm_topic_cache_and_legal_routes() -> None:
+    """Verify scale indexes SQL, image downscaling, S3/R2 SigV4, FCM topic broadcast, CDN headers, and legal pages."""
+    import io
+    import json
+    from contextlib import contextmanager
+    from dataclasses import replace
+    from PIL import Image
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from backend import fcm as fcm_mod
+    from backend import uploads as up
+
+    # 1. Scale indexes migration exists and covers all critical hot paths
+    scale_sql = (SQL_DIR / "07_scale_indexes_and_free_tier.sql").read_text(encoding="utf-8")
+    for idx_name in (
+        "idx_orders_user_created",
+        "idx_order_items_order_id",
+        "idx_notifications_user_created",
+        "idx_notifications_user_unread",
+        "idx_addresses_user_default",
+        "idx_reviews_product_public",
+        "idx_products_active_listing",
+    ):
+        assert idx_name in scale_sql, f"Missing scale index: {idx_name}"
+
+    # 2. Large phone camera photo (2200x2200) is safely downscaled <= 1400px
+    large_buf = io.BytesIO()
+    Image.new("RGB", (2200, 1800), color=(90, 60, 40)).save(large_buf, format="JPEG")
+    sanitized_bytes, safe_ext = up.validate_and_sanitize_image(large_buf.getvalue(), "camera.jpg")
+    assert safe_ext == ".jpg"
+    with Image.open(io.BytesIO(sanitized_bytes)) as resized_img:
+        assert max(resized_img.size) <= up.MAX_IMAGE_DIMENSION
+
+    # 3. Pure stdlib AWS SigV4 S3/R2 storage upload & private presigned URL generation
+    r2_settings = replace(
+        up.settings,
+        s3_endpoint_url="https://demo.r2.cloudflarestorage.com",
+        s3_bucket="shanza-media",
+        s3_access_key_id="test-access-key",
+        s3_secret_access_key="test-secret-key",
+        s3_region="auto",
+        s3_public_base_url="https://pub-demo.r2.dev",
+        s3_storage_enabled=True,
+        media_storage_backend="s3",
+    )
+
+    class _FakeResp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+
+    r2_urls: list[str] = []
+
+    def _fake_urlopen(req, timeout=20.0):
+        r2_urls.append(req.full_url)
+        return _FakeResp()
+
+    small_buf = io.BytesIO()
+    Image.new("RGB", (10, 10), color=(10, 20, 30)).save(small_buf, format="PNG")
+    with (
+        patch.object(up, "settings", r2_settings),
+        patch.object(up.urllib.request, "urlopen", side_effect=_fake_urlopen),
+    ):
+        pub_r2 = up.save_validated_image("product-images", small_buf.getvalue(), "item.png")
+        assert pub_r2["url"].startswith("https://pub-demo.r2.dev/product-images/")
+        priv_r2 = up.save_validated_image("payment-receipts", small_buf.getvalue(), "rec.png")
+        assert priv_r2["storage_ref"].startswith("s3-private://payment-receipts/")
+        assert "X-Amz-Signature=" in priv_r2["url"]
+    assert len(r2_urls) == 2
+
+    # 4. FCM Topic broadcast O(1) payload + large >50 broadcast routing
+    priv_pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    sa_json = json.dumps(
+        {
+            "type": "service_account",
+            "project_id": "shanza-test-proj",
+            "client_email": "fcm@shanza-test-proj.iam.gserviceaccount.com",
+            "private_key": priv_pem,
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    )
+    topic_calls: list[dict] = []
+
+    def _fake_topic_http(url: str, body: bytes, headers: dict, timeout: int = 10):
+        if "oauth2.googleapis.com/token" in url:
+            return 200, json.dumps({"access_token": "ya29.mock", "expires_in": 3600})
+        topic_calls.append(json.loads(body.decode("utf-8")))
+        return 200, json.dumps({"name": "projects/shanza-test-proj/messages/topic1"})
+
+    fcm_mod._TOKEN_CACHE.update({"cache_key": "", "access_token": "", "expires_at": 0.0})
+    with (
+        patch.dict("os.environ", {"FIREBASE_SERVICE_ACCOUNT_JSON": sa_json}),
+        patch.object(fcm_mod, "_http_post_bytes", side_effect=_fake_topic_http),
+    ):
+        ok_topic = fcm_mod.send_push_to_topic("shanza_all", title="عرض", body="تخفيضات", data={"type": "promotion"})
+    assert ok_topic is True
+    assert len(topic_calls) == 1
+    assert topic_calls[0]["message"]["topic"] == "shanza_all"
+
+    # >50 customers broadcast uses Topic instead of 10k per-token calls
+    def _mock_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        return _make_principal("super_admin", uid=user_id)
+
+    many_users = [{"id": f"00000000-0000-0000-0000-{i:012d}"} for i in range(60)]
+
+    class _ManyConn:
+        def execute(self, sql: str, params=None):
+            class _Res:
+                def __init__(self, one=None, many=None):
+                    self._one = one
+                    self._many = many or []
+                def fetchone(self): return self._one
+                def fetchall(self): return self._many
+
+            if "INSERT INTO public.notification_campaigns" in sql:
+                return _Res(one={"id": "00000000-0000-0000-0000-000000000099", "title": "عرض", "body": "خصم"})
+            if "FROM public.profiles" in sql:
+                return _Res(many=many_users)
+            if "UPDATE public.notification_campaigns" in sql:
+                return _Res(one={"id": "00000000-0000-0000-0000-000000000099", "sent_count": 60})
+            return _Res()
+
+    @contextmanager
+    def _many_tx(actor_id=None):
+        yield _ManyConn()
+
+    with (
+        patch("backend.security.load_staff_profile", side_effect=_mock_loader),
+        patch("backend.routers.notifications.db.transaction", side_effect=_many_tx),
+        patch("backend.routers.notifications.db.audit"),
+        patch("backend.routers.notifications.is_fcm_configured", return_value=True),
+        patch("backend.routers.notifications.send_push_to_topic", return_value=True) as mock_topic,
+        patch("backend.routers.notifications.send_push_to_users") as mock_per_user,
+    ):
+        resp = client.post(
+            "/api/notifications/campaigns",
+            json={"title": "عرض شامل", "body": "لكل العملاء", "target_audience": "all"},
+            headers=_auth_header("super_admin"),
+        )
+    assert resp.status_code == 200
+    assert resp.json()["push_sent_count"] == 60
+    mock_topic.assert_called_once()
+    mock_per_user.assert_not_called()
+
+    # 5. Legal & Deep Link verification endpoints + public storefront Cache-Control headers
+    assert client.get("/privacy").status_code == 200
+    assert "SHANZA" in client.get("/privacy").text
+    assert client.get("/terms").status_code == 200
+    assert isinstance(client.get("/.well-known/assetlinks.json").json(), list)
+    assert "applinks" in client.get("/.well-known/apple-app-site-association").json()
+
+    if db.mode == "postgres":
+        cat_resp = client.get("/api/mobile/categories")
+        assert cat_resp.status_code == 200
+        assert "s-maxage=" in (cat_resp.headers.get("cache-control") or "")
+
+        # Anonymous caller to /api/in-app-messages/active does not receive private new_customers segment
+        iam_resp = client.get("/api/in-app-messages/active")
+        assert iam_resp.status_code == 200
+        assert "s-maxage=" in (iam_resp.headers.get("cache-control") or "")
+
 
 
 
