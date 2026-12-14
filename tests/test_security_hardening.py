@@ -176,7 +176,7 @@ def test_private_receipt_upload_requires_signature_and_password_reset_flow() -> 
 def test_legal_pages_and_share_landing_routes() -> None:
     privacy = client.get("/privacy")
     assert privacy.status_code == 200
-    assert "support@shanza.ye" in privacy.text
+    assert "alhattmiabdlrahman435@gmail.com" in privacy.text
     assert "AD_ID" in privacy.text
     assert "/static/logos/shanza-splash-logo.png" in privacy.text
 

@@ -196,7 +196,7 @@ def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:
     {body_html}
     <div class="meta">
       <strong>التواصل والدعم الفني / Contact &amp; Privacy Inquiries:</strong><br>
-      البريد الإلكتروني: <a href="mailto:support@shanza.ye">support@shanza.ye</a><br>
+      البريد الإلكتروني: <a href="mailto:alhattmiabdlrahman435@gmail.com">alhattmiabdlrahman435@gmail.com</a><br>
       واتساب خدمة العملاء: <a href="https://wa.me/967733271647">+967733271647</a>
     </div>
   </div>
@@ -213,23 +213,23 @@ async def privacy_policy_page() -> HTMLResponse:
     return _render_legal_page(
         "سياسة الخصوصية — Privacy Policy",
         """
-        <p class="muted">آخر تحديث: ديسمبر 2026 • المطور والكيان المشغل: متجر شانزا (SHANZA)</p>
-        <h2>١. البيانات التي نجمعها</h2>
-        <p>يقتصر تطبيق متجر SHANZA على جمع البيانات اللازمة لتشغيل الحساب ومعالجة الطلبات وتوصيلها: الاسم الكامل، رقم الجوال، البريد الإلكتروني (إن وُجد)، عنوان التوصيل والإحداثيات الجغرافية المختارة، صور الملف الشخصي وإيصالات الحوالات البنكية التي يختار المستخدم رفعها، ورمز إشعارات الجهاز (FCM Token).</p>
+        <p class="muted">آخر تحديث: 14 ديسمبر 2026 • التطبيق: متجر شانزا SHANZA (<code>com.alhattmi.tStore</code>)</p>
+        <h2>١. البيانات التي نجمعها والغرض منها</h2>
+        <p>يقتصر تطبيق متجر SHANZA على جمع البيانات اللازمة لتشغيل الحساب ومعالجة الطلبات وتوصيلها: الاسم الكامل، رقم الجوال، البريد الإلكتروني (اختيارياً)، عنوان التوصيل والإحداثيات الجغرافية المختارة، صور الملف الشخصي وإيصالات الحوالات البنكية التي يختار المستخدم رفعها، ورمز إشعارات الجهاز (FCM Token) ومعرّف تثبيت Firebase.</p>
         <h2>٢. استخدام أذونات الجهاز</h2>
         <ul>
-          <li><strong>الموقع الجغرافي (Location):</strong> يُستخدم فقط عند اختيارك تحديد موقع التوصيل على الخريطة بدقة.</li>
-          <li><strong>الكاميرا ومكتبة الصور (Camera &amp; Photos):</strong> تُستخدم فقط لالتقاط أو إرفاق صورة إشعار الحوالة البنكية أو تحديث الصورة الشخصية.</li>
+          <li><strong>الموقع الجغرافي (Location — اختياري):</strong> يُستخدم فقط عند اختيارك تحديد موقع التوصيل على الخريطة بدقة، ويمكن إدخال العنوان يدوياً دون منح الصلاحية.</li>
+          <li><strong>الكاميرا ومكتبة الصور (Camera &amp; Photos — اختياري):</strong> تُستخدم فقط لالتقاط أو إرفاق صورة إشعار الحوالة البنكية أو تحديث الصورة الشخصية.</li>
           <li><strong>الإشعارات (Notifications):</strong> لإرسال تحديثات حالة الطلب والعروض المعتمدة.</li>
         </ul>
-        <h2>٣. الأمان وعدم مشاركة البيانات</h2>
-        <p>تُنقل جميع البيانات عبر اتصالات مشفرة (HTTPS)، وتُحفظ إيصالات الدفع في مسارات خاصة بتوقيع رقمي مؤقت. لا نبيع أو نؤجر بيانات العملاء لأي طرف ثالث، ولا نستخدم معرّفات التتبع الإعلاني (AD_ID / IDFA)، وتقتصر المشاركة على منسق الشحن لتسليم الطلب فقط.</p>
-        <h2>٤. الاحتفاظ بالبيانات وحذف الحساب</h2>
-        <p>تُحفظ بيانات الحساب طوال فترة نشاطه. يمكنك تعديل بياناتك أو حذف حسابك نهائياً في أي وقت من داخل صفحة <strong>الملف الشخصي &larr; حذف الحساب</strong> في التطبيق، أو عبر مراسلتنا على <a href="mailto:support@shanza.ye">support@shanza.ye</a>.</p>
+        <h2>٣. الأمان ومشاركة البيانات والخدمات الخارجية</h2>
+        <p>تُنقل جميع البيانات عبر اتصالات مشفرة (HTTPS/TLS)، وتُحفظ إيصالات الدفع في مسارات خاصة بتوقيع رقمي مؤقت. لا نبيع أو نؤجر بيانات العملاء لأي طرف ثالث، ولا نستخدم معرّفات التتبع الإعلاني (AD_ID / IDFA). تقتصر المشاركة على مندوب الشحن لتسليم الطلب، وخدمات Firebase للإشعارات، وخرائط ArcGIS عند استخدام محدد العنوان.</p>
+        <h2>٤. خصوصية الأطفال وحذف الحساب</h2>
+        <p>التطبيق غير موجه للأطفال دون سن 13 عاماً ولا يجمع بياناتهم عن قصد. تُحفظ بيانات الحساب طوال فترة نشاطه، ويمكنك تعديل بياناتك أو حذف حسابك نهائياً في أي وقت من داخل التطبيق عبر <strong>الملف الشخصي &larr; حذف الحساب</strong>، أو عبر مراسلتنا على <a href="mailto:alhattmiabdlrahman435@gmail.com">alhattmiabdlrahman435@gmail.com</a>.</p>
         <hr style="border:none;border-top:1px solid #EAE5DC;margin:24px 0">
         <div dir="ltr" style="text-align:left">
           <h2>Privacy Policy (English Summary)</h2>
-          <p><strong>SHANZA Store</strong> collects only essential order and account information (name, phone number, optional email, delivery address/GPS coordinates, user-uploaded receipt/avatar images, and device push token). We do not sell personal data or use advertising tracking SDKs. You can permanently delete your account inside the app (Profile &rarr; Delete Account) or contact <a href="mailto:support@shanza.ye">support@shanza.ye</a>.</p>
+          <p><strong>SHANZA Store</strong> (<code>com.alhattmi.tStore</code>) collects only essential account and order information (name, phone number, optional email, delivery address/GPS coordinates, optional user-uploaded receipt/avatar images, and FCM notification/installation tokens). We do not sell personal data or use advertising tracking IDs (AD_ID/IDFA). Data is shared only as needed with assigned couriers, Firebase for notifications, and ArcGIS for optional map address picking. SHANZA is not directed to children under 13. You can permanently delete your account inside the app (Profile &rarr; Delete Account) or contact <a href="mailto:alhattmiabdlrahman435@gmail.com">alhattmiabdlrahman435@gmail.com</a>.</p>
         </div>
         """,
     )
@@ -250,7 +250,7 @@ async def terms_and_conditions_page() -> HTMLResponse:
         <hr style="border:none;border-top:1px solid #EAE5DC;margin:24px 0">
         <div dir="ltr" style="text-align:left">
           <h2>Terms &amp; Conditions (English Summary)</h2>
-          <p>By using SHANZA Store, customers agree to provide accurate delivery details. Orders are confirmed against live server inventory and shipping zone rates. Cash on delivery and verified local transfers are supported. For order inquiries or returns, contact <a href="mailto:support@shanza.ye">support@shanza.ye</a>.</p>
+          <p>By using SHANZA Store, customers agree to provide accurate delivery details. Orders are confirmed against live server inventory and shipping zone rates. Cash on delivery and verified local transfers are supported. For order inquiries or returns, contact <a href="mailto:alhattmiabdlrahman435@gmail.com">alhattmiabdlrahman435@gmail.com</a>.</p>
         </div>
         """,
     )
