@@ -12,3 +12,5 @@ firebase-service-account.json
 *firebase-adminsdk*.json
 store_cache.json
 deploy/backups/
+node_modules/
+deploy/whatsapp-bridge/auth_info/

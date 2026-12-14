@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -10,6 +15,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from backend.config import settings
 from backend.db import adapt_jsonb, db
 from backend.helpers import build_pagination, serialize_row, serialize_rows
+from backend.otp_delivery import (
+    _load_otp_config,
+    _send_via_email,
+    _send_via_whatsapp_gateway,
+    format_whatsapp_digits,
+)
 from backend.security import StaffPrincipal, extract_token, get_current_staff, decode_access_token, load_staff_profile, require_permission
 from backend.uploads import (
     ALLOWED_UPLOAD_BUCKETS,
@@ -67,14 +78,155 @@ def system_status(staff: StaffPrincipal = Depends(require_permission("settings.r
 @router.get("/settings")
 def list_settings(staff: StaffPrincipal = Depends(require_permission("settings.read"))) -> dict:
     rows = db.query("SELECT * FROM public.store_settings ORDER BY key ASC", actor_id=staff.id)
-    return {"success": True, "data": serialize_rows(rows)}
+    cleaned = [
+        {**row, "value": _scrub_audit_setting(row.get("key", ""), row.get("value"))}
+        for row in serialize_rows(rows)
+    ]
+    return {"success": True, "data": cleaned}
+
+
+_OTP_SECRET_KEYS = {"smtp_pass", "telegram_bot_token", "whatsapp_gateway_token", "resend_api_key"}
 
 
 def _scrub_audit_setting(key: str, data: Any) -> Any:
     if key != "otp_channels" or not isinstance(data, dict):
         return data
-    secret_keys = {"smtp_pass", "telegram_bot_token", "whatsapp_gateway_token", "resend_api_key"}
-    return {k: ("***" if k in secret_keys and v else v) for k, v in data.items()}
+    return {k: ("***" if k in _OTP_SECRET_KEYS and v else v) for k, v in data.items()}
+
+
+def _probe_whatsapp_gateway_health(gateway_url: str, timeout: float = 5.0) -> dict[str, Any]:
+    raw = str(gateway_url or "").strip().rstrip("/")
+    if not raw:
+        return {"reachable": False, "whatsapp_ready": False, "configured": False}
+    base = raw
+    for suffix in ("/send-otp", "/api/sendText"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+            break
+    parsed = urllib.parse.urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return {"reachable": False, "whatsapp_ready": False, "configured": True, "error": "Invalid gateway URL"}
+    health_url = f"{base}/health"
+    req = urllib.request.Request(health_url, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads((resp.read() or b"{}").decode("utf-8", errors="ignore"))
+            return {
+                "configured": True,
+                "reachable": True,
+                "whatsapp_ready": bool(payload.get("whatsapp_ready")),
+                "needs_qr": bool(payload.get("needs_qr")),
+                "connected_jid": payload.get("connected_jid"),
+                "qr_url": f"{base}/qr",
+                "last_error": payload.get("last_error"),
+            }
+    except urllib.error.HTTPError as exc:
+        return {
+            "configured": True,
+            "reachable": True,
+            "whatsapp_ready": False,
+            "qr_url": f"{base}/qr",
+            "error": f"HTTP {exc.code}",
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "reachable": False,
+            "whatsapp_ready": False,
+            "qr_url": f"{base}/qr",
+            "error": str(exc),
+        }
+
+
+@router.get("/settings/otp-channels/status")
+def otp_channels_status(staff: StaffPrincipal = Depends(require_permission("settings.read"))) -> dict:
+    cfg = _load_otp_config()
+    gateway_url = str(cfg.get("whatsapp_gateway_url") or "").strip()
+    bridge = _probe_whatsapp_gateway_health(gateway_url) if gateway_url else {
+        "configured": False,
+        "reachable": False,
+        "whatsapp_ready": False,
+    }
+    return {
+        "success": True,
+        "data": {
+            "whatsapp_gateway_url": gateway_url,
+            "has_whatsapp_gateway_token": bool(cfg.get("whatsapp_gateway_token")),
+            "default_country_code": str(cfg.get("default_country_code") or "967"),
+            "email_configured": bool(cfg.get("resend_api_key") or cfg.get("smtp_host")),
+            "telegram_configured": bool(cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")),
+            "bridge": bridge,
+        },
+    }
+
+
+@router.post("/settings/otp-test")
+def test_otp_delivery(
+    payload: dict[str, Any] = Body(default={}),
+    staff: StaffPrincipal = Depends(require_permission("settings.write")),
+) -> dict:
+    cfg = _load_otp_config()
+    raw_phone = str(payload.get("phone") or staff.phone or "").strip()
+    recipient_email = str(payload.get("email") or staff.email or "").strip()
+    code = f"{secrets.randbelow(900000) + 100000}"
+    country_code = str(cfg.get("default_country_code") or "967")
+    gateway_url = str(cfg.get("whatsapp_gateway_url") or "").strip()
+
+    if gateway_url:
+        digits = format_whatsapp_digits(raw_phone, country_code)
+        if not digits:
+            raise HTTPException(status_code=400, detail="أدخل رقم جوال صالحاً لإرسال رمز التحقق التجريبي عبر واتساب")
+        bridge = _probe_whatsapp_gateway_health(gateway_url)
+        if not bridge.get("reachable"):
+            raise HTTPException(
+                status_code=502,
+                detail="تعذر الاتصال بجسر واتساب على الرابط المحفوظ — تأكد من تشغيل الجسر ومن استخدام رابط عام (HTTPS) إذا كان الخادم على Vercel.",
+            )
+        if "whatsapp_ready" in bridge and not bridge.get("whatsapp_ready"):
+            raise HTTPException(
+                status_code=503,
+                detail="جسر واتساب يعمل لكنه بانتظار مسح رمز QR من تطبيق واتساب عبر صفحة /qr.",
+            )
+        sent = _send_via_whatsapp_gateway(
+            digits,
+            code=code,
+            ttl_minutes=10,
+            full_name=staff.full_name or "Admin",
+            cfg=cfg,
+        )
+        if not sent:
+            raise HTTPException(
+                status_code=502,
+                detail="فشل إرسال الرسالة من جسر واتساب — تحقق من Token ومن أن رقم الجوال مسجل في واتساب.",
+            )
+        return {
+            "success": True,
+            "channel": "whatsapp_gateway",
+            "target": digits,
+            "message": f"تم إرسال رمز اختبار مجاني عبر واتساب إلى {digits} بنجاح",
+        }
+
+    if recipient_email and (cfg.get("resend_api_key") or cfg.get("smtp_host")):
+        sent = _send_via_email(
+            recipient_email,
+            code=code,
+            ttl_minutes=10,
+            full_name=staff.full_name or "Admin",
+            cfg=cfg,
+        )
+        if not sent:
+            raise HTTPException(status_code=502, detail="فشل إرسال البريد التجريبي — راجع إعدادات SMTP أو Resend.")
+        return {
+            "success": True,
+            "channel": "email",
+            "target": recipient_email,
+            "message": f"تم إرسال رمز اختبار عبر البريد إلى {recipient_email} بنجاح",
+        }
+
+    raise HTTPException(
+        status_code=400,
+        detail="أدخل رابط جسر واتساب (WhatsApp Gateway URL) واحفظ الإعدادات أولاً قبل الاختبار.",
+    )
 
 
 @router.put("/settings/{key}")
@@ -86,6 +238,13 @@ def update_setting(
     value = payload.get("value", payload)
     description = payload.get("description")
     old = db.query_one("SELECT value FROM public.store_settings WHERE key = %s", (key,), actor_id=staff.id)
+    if key == "otp_channels" and isinstance(value, dict):
+        old_val = old.get("value") if old and isinstance(old.get("value"), dict) else {}
+        merged = dict(value)
+        for sk in _OTP_SECRET_KEYS:
+            if merged.get(sk) == "***" and old_val.get(sk):
+                merged[sk] = old_val[sk]
+        value = merged
     row = db.query_one(
         """
         INSERT INTO public.store_settings (key, value, description, updated_by, updated_at)
@@ -108,7 +267,10 @@ def update_setting(
         old_data=_scrub_audit_setting(key, old["value"] if old else None),
         new_data=_scrub_audit_setting(key, value),
     )
-    return {"success": True, "data": serialize_row(row)}
+    serialized = serialize_row(row)
+    if serialized:
+        serialized["value"] = _scrub_audit_setting(key, serialized.get("value"))
+    return {"success": True, "data": serialized}
 
 
 @router.get("/audit-logs")

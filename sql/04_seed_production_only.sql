@@ -47,7 +47,7 @@ VALUES
   ('whatsapp_support', '{"phone": "967733271647", "enabled": true, "greeting_ar": "مرحباً SHANZA، أود الاستفسار عن طلب"}'::jsonb, 'رقم واتساب خدمة العملاء والطلب السريع'),
   ('currency', '{"code": "YER", "symbol_ar": "ر.ي", "symbol_en": "YER", "decimal_places": 0}'::jsonb, 'العملة الافتراضية للمتجر'),
   ('maintenance_mode', '{"enabled": false, "message_ar": "المتجر قيد الصيانة المجدولة وسنعود قريباً"}'::jsonb, 'وضع الصيانة لتطبيق العملاء'),
-  ('policies', '{"return_days": 7, "terms_url": "https://shanza.app/terms", "privacy_url": "https://shanza.app/privacy"}'::jsonb, 'سياسات الاسترجاع والخصوصية')
+  ('policies', '{"return_days": 7, "terms_url": "https://shanzastorbackend.vercel.app/terms", "privacy_url": "https://shanzastorbackend.vercel.app/privacy"}'::jsonb, 'سياسات الاسترجاع والخصوصية')
 ON CONFLICT (key) DO NOTHING;
 
 COMMIT;

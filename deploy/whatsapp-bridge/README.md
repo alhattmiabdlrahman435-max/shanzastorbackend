@@ -1,15 +1,38 @@
-# SHANZA Free WhatsApp OTP Bridge (Optional External Worker)
+# SHANZA Free Self-Hosted WhatsApp OTP Bridge (Baileys)
 
-Vercel Serverless functions cannot keep a persistent WhatsApp WebSocket open, so if you want **100% free automated WhatsApp OTP**, run this tiny bridge on any always-on machine (Mac/PC/VPS/Docker) and point Vercel's `WHATSAPP_GATEWAY_URL` to it:
+جسر مجاني 100% (`$0` لكل رسالة) لإرسال رموز التحقق (OTP) تلقائياً عبر رقم واتساب المتجر دون رسوم Twilio أو Meta Business.
+
+> **ملاحظة مهمة:** خادم لوحة التحكم على Vercel يعمل كـ Serverless ولا يستطيع إبقاء اتصال WebSocket دائم مع واتساب. لذلك يجب تشغيل هذا الجسر على جهاز دائم الاتصال (خادم/VPS أو Render/Railway/Fly.io أو جهازك المحلي مع نفق HTTPS أثناء التطوير).
+
+## 1) التشغيل محلياً (مباشرة عبر Node.js)
 
 ```bash
-cd dashboard/deploy/whatsapp-bridge
+cd /Users/abdurahmanal-hattami/tecommers/dashboard/deploy/whatsapp-bridge
 npm install
-WHATSAPP_GATEWAY_TOKEN="change-me-strong-token" npm start
+WHATSAPP_GATEWAY_TOKEN="اختر-رمز-حماية-قوي" PORT=3001 npm start
 ```
 
-1. Scan the terminal QR code once using your SHANZA support WhatsApp (`967733271647`).
-2. Expose port `3001` via a Cloudflare Tunnel / public HTTPS URL, and set in Vercel Environment Variables (or in Admin Dashboard `store_settings['otp_channels']`):
-   - `WHATSAPP_GATEWAY_URL=https://your-bridge-url/send-otp`
-   - `WHATSAPP_GATEWAY_TOKEN=change-me-strong-token`
-   - `DEFAULT_COUNTRY_CODE=967`
+- افتح في المتصفح: `http://localhost:3001/qr?token=اختر-رمز-حماية-قوي` (أو امسح رمز QR الظاهر في التيرمنال).
+- من تطبيق واتساب في جوال المتجر: **الأجهزة المرتبطة (Linked Devices) ← ربط جهاز (Link a device)**.
+- افحص الحالة:
+
+```bash
+curl -sS http://localhost:3001/health
+```
+
+## 2) ربط الجسر مع السيرفر (Vercel أو المحلي)
+
+من **لوحة تحكم SHANZA ← الإعدادات ← إعدادات المتجر ← قنوات OTP المجانية**:
+- **رابط بوابة واتساب**:
+  - إذا كان الخادم والجسر على نفس الجهاز: `http://127.0.0.1:3001`
+  - إذا كان الخادم على Vercel (`https://shanzastorbackend.vercel.app`): ضع رابط HTTPS العام للجسر (سواء نفق مثل `cloudflared tunnel --url http://localhost:3001` للتجربة، أو رابط خادم دائم مثل Railway / Render / VPS).
+- **رمز الحماية (Token)**: نفس قيمة `WHATSAPP_GATEWAY_TOKEN`.
+- **رمز الدولة الافتراضي**: `967`.
+- اضغط **حفظ إعدادات OTP** ثم **إرسال OTP تجريبي** للتأكد من وصول الرسالة خلال ثوانٍ.
+
+## 3) النقاط البرمجية (Endpoints)
+
+- `GET /health` — حالة الجسر واتصال واتساب (`whatsapp_ready`, `needs_qr`, `connected_jid`).
+- `GET /qr?token=...` — صفحة ويب تعرض رمز QR محدثاً تلقائياً للمسح من أي متصفح.
+- `POST /send-otp` — إرسال رسالة OTP (`Authorization: Bearer <token>` أو `X-Api-Key: <token>`).
+- `POST /logout` — تسجيل الخروج ومسح مجلد الجلسة لإعادة ربط رقم جديد.

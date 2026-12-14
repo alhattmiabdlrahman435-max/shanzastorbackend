@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import asyncio
+import html
+import re
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -165,30 +167,37 @@ async def serve_dashboard() -> FileResponse:
 
 
 def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:
-    html = f"""<!DOCTYPE html>
+    page_html = f"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{title_ar} — SHANZA Store</title>
+  <title>{html.escape(title_ar)} — SHANZA Store</title>
   <style>
-    body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#FAF8F3;color:#1E1915;margin:0;padding:32px 16px;line-height:1.8}}
-    .card{{max-width:760px;margin:0 auto;background:#FFF;border:1px solid #EAE5DC;border-radius:20px;padding:28px;box-shadow:0 8px 28px rgba(30,25,21,.05)}}
+    body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#FAF8F3;color:#1E1915;margin:0;padding:32px 16px;line-height:1.85}}
+    .card{{max-width:780px;margin:0 auto;background:#FFF;border:1px solid #EAE5DC;border-radius:20px;padding:28px;box-shadow:0 8px 28px rgba(30,25,21,.05)}}
     h1{{color:#654321;margin-top:0;font-size:24px}}
     h2{{color:#4E3219;font-size:17px;margin-top:24px}}
     .muted{{color:#77716A;font-size:14px}}
+    .meta{{background:#FAF8F3;border:1px solid #EAE5DC;border-radius:12px;padding:12px 16px;margin-top:24px;font-size:14px}}
+    a{{color:#654321;font-weight:600}}
   </style>
 </head>
 <body>
   <div class="card">
-    <p class="muted">متجر شانزا — SHANZA Store</p>
-    <h1>{title_ar}</h1>
+    <p class="muted">متجر شانزا — SHANZA Store (Yemen)</p>
+    <h1>{html.escape(title_ar)}</h1>
     {body_html}
+    <div class="meta">
+      <strong>التواصل والدعم الفني / Contact &amp; Privacy Inquiries:</strong><br>
+      البريد الإلكتروني: <a href="mailto:support@shanza.ye">support@shanza.ye</a><br>
+      واتساب خدمة العملاء: <a href="https://wa.me/967733271647">+967733271647</a>
+    </div>
   </div>
 </body>
 </html>"""
     return HTMLResponse(
-        content=html,
+        content=page_html,
         headers={"Cache-Control": "public, max-age=3600, s-maxage=86400"},
     )
 
@@ -196,16 +205,26 @@ def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:
 @app.get("/privacy", include_in_schema=False)
 async def privacy_policy_page() -> HTMLResponse:
     return _render_legal_page(
-        "سياسة الخصوصية",
+        "سياسة الخصوصية — Privacy Policy",
         """
-        <h2>١. جمع واستخدام البيانات الضرورية</h2>
-        <p>يقتصر تطبيق متجر SHANZA على جمع البيانات اللازمة لتنفيذ وتوصيل طلباتك (الاسم، رقم الهاتف، العنوان أو الإحداثيات المختارة عند الطلب).</p>
-        <h2>٢. حماية البيانات والمدفوعات</h2>
-        <p>تُحفظ البيانات عبر اتصالات مشفرة HTTPS، كما تُحفظ صور إيصالات الحوالات في مسارات خاصة محمية بصلاحيات وتوقيع رقمي مؤقت.</p>
-        <h2>٣. عدم مشاركة البيانات</h2>
-        <p>لا نبيع أو نؤجر بيانات العملاء لأي طرف ثالث، وتقتصر المشاركة على منسق الشحن لتسليم الطلب فقط.</p>
-        <h2>٤. حذف الحساب</h2>
-        <p>يمكن للعميل تعديل بياناته أو حذف حسابه نهائياً مباشرة من داخل صفحة الملف الشخصي في التطبيق.</p>
+        <p class="muted">آخر تحديث: ديسمبر 2026 • المطور والكيان المشغل: متجر شانزا (SHANZA)</p>
+        <h2>١. البيانات التي نجمعها</h2>
+        <p>يقتصر تطبيق متجر SHANZA على جمع البيانات اللازمة لتشغيل الحساب ومعالجة الطلبات وتوصيلها: الاسم الكامل، رقم الجوال، البريد الإلكتروني (إن وُجد)، عنوان التوصيل والإحداثيات الجغرافية المختارة، صور الملف الشخصي وإيصالات الحوالات البنكية التي يختار المستخدم رفعها، ورمز إشعارات الجهاز (FCM Token).</p>
+        <h2>٢. استخدام أذونات الجهاز</h2>
+        <ul>
+          <li><strong>الموقع الجغرافي (Location):</strong> يُستخدم فقط عند اختيارك تحديد موقع التوصيل على الخريطة بدقة.</li>
+          <li><strong>الكاميرا ومكتبة الصور (Camera &amp; Photos):</strong> تُستخدم فقط لالتقاط أو إرفاق صورة إشعار الحوالة البنكية أو تحديث الصورة الشخصية.</li>
+          <li><strong>الإشعارات (Notifications):</strong> لإرسال تحديثات حالة الطلب والعروض المعتمدة.</li>
+        </ul>
+        <h2>٣. الأمان وعدم مشاركة البيانات</h2>
+        <p>تُنقل جميع البيانات عبر اتصالات مشفرة (HTTPS)، وتُحفظ إيصالات الدفع في مسارات خاصة بتوقيع رقمي مؤقت. لا نبيع أو نؤجر بيانات العملاء لأي طرف ثالث، ولا نستخدم معرّفات التتبع الإعلاني (AD_ID / IDFA)، وتقتصر المشاركة على منسق الشحن لتسليم الطلب فقط.</p>
+        <h2>٤. الاحتفاظ بالبيانات وحذف الحساب</h2>
+        <p>تُحفظ بيانات الحساب طوال فترة نشاطه. يمكنك تعديل بياناتك أو حذف حسابك نهائياً في أي وقت من داخل صفحة <strong>الملف الشخصي &larr; حذف الحساب</strong> في التطبيق، أو عبر مراسلتنا على <a href="mailto:support@shanza.ye">support@shanza.ye</a>.</p>
+        <hr style="border:none;border-top:1px solid #EAE5DC;margin:24px 0">
+        <div dir="ltr" style="text-align:left">
+          <h2>Privacy Policy (English Summary)</h2>
+          <p><strong>SHANZA Store</strong> collects only essential order and account information (name, phone number, optional email, delivery address/GPS coordinates, user-uploaded receipt/avatar images, and device push token). We do not sell personal data or use advertising tracking SDKs. You can permanently delete your account inside the app (Profile &rarr; Delete Account) or contact <a href="mailto:support@shanza.ye">support@shanza.ye</a>.</p>
+        </div>
         """,
     )
 
@@ -213,15 +232,105 @@ async def privacy_policy_page() -> HTMLResponse:
 @app.get("/terms", include_in_schema=False)
 async def terms_and_conditions_page() -> HTMLResponse:
     return _render_legal_page(
-        "الشروط والأحكام",
+        "الشروط والأحكام — Terms & Conditions",
         """
-        <h2>١. الطلبات والأسعار</h2>
-        <p>جميع الأسعار بالريال اليمني (ر.ي)، ويتم اعتماد السعر النهائي وتكلفة التوصيل وحالة المخزون وقت تأكيد الطلب في الخادم.</p>
-        <h2>٢. التحويلات المالية والدفع</h2>
-        <p>طلبات المحافظ والتحويلات البنكية في اليمن تُراجع عبر فريق المالية بعد إرفاق رقم المرجع أو صورة الإشعار.</p>
-        <h2>٣. التوصيل والاسترجاع</h2>
-        <p>تخضع سياسة التوصيل والاستبدال أو الاسترجاع للإعدادات المعتمدة في المتجر والموضحة داخل التطبيق.</p>
+        <p class="muted">آخر تحديث: ديسمبر 2026 • متجر شانزا (SHANZA)</p>
+        <h2>١. استخدام الحساب والطلبات</h2>
+        <p>يلتزم العميل بتقديم بيانات تواصل وعنوان صحيحين لتسهيل تسليم الطلبات. تخضع كافة الطلبات لتوفر المخزون واعتماد السعر النهائي وتكلفة التوصيل في الخادم وقت التأكيد.</p>
+        <h2>٢. الأسعار والتحويلات المالية</h2>
+        <p>الأسعار معلنة بوضوح بالريال اليمني (ر.ي). تشمل طرق الدفع الدفع عند الاستلام والحوالات عبر البنوك والمحافظ المعتمدة مع إرفاق رقم المرجع أو صورة الإشعار للمراجعة المالية.</p>
+        <h2>٣. الشحن والإرجاع والاستبدال</h2>
+        <p>تخضع رسوم ومدة التوصيل للمنطقة المختارة، ويحق للعميل طلب الاستبدال أو الاسترجاع وفق سياسة المتجر وبحالة المنتج وتغليفه الأصلي خلال المدة المحددة.</p>
+        <hr style="border:none;border-top:1px solid #EAE5DC;margin:24px 0">
+        <div dir="ltr" style="text-align:left">
+          <h2>Terms &amp; Conditions (English Summary)</h2>
+          <p>By using SHANZA Store, customers agree to provide accurate delivery details. Orders are confirmed against live server inventory and shipping zone rates. Cash on delivery and verified local transfers are supported. For order inquiries or returns, contact <a href="mailto:support@shanza.ye">support@shanza.ye</a>.</p>
+        </div>
         """,
+    )
+
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+@app.get("/product/{product_id}", include_in_schema=False)
+async def share_product_landing(product_id: str, request: Request) -> HTMLResponse:
+    row = None
+    if _UUID_RE.match(product_id) and db.mode == "postgres":
+        row = db.query_one(
+            """
+            SELECT id::text AS id, name, name_ar, name_en, description_ar, description, price, sale_price, thumbnail, images
+            FROM public.products
+            WHERE id = %s AND is_active = true
+            LIMIT 1
+            """,
+            (product_id,),
+        )
+    if not row:
+        return HTMLResponse(
+            status_code=404,
+            content=_render_legal_page(
+                "المنتج غير متوفر",
+                "<p>عذراً، لم يتم العثور على هذا المنتج أو لم يعد متاحاً حالياً.</p>",
+            ).body,
+        )
+
+    title = str(row.get("name_ar") or row.get("name") or row.get("name_en") or "منتج في متجر شانزا")
+    desc = str(row.get("description_ar") or row.get("description") or "تسوق الآن عبر تطبيق SHANZA")[:180]
+    effective_price = row.get("sale_price") if row.get("sale_price") is not None else row.get("price")
+    price_text = f"{int(float(effective_price)):,} ر.ي" if effective_price is not None else ""
+    raw_img = row.get("thumbnail") or ((row.get("images") or [None])[0] if isinstance(row.get("images"), list) else None)
+    base_url = str(request.base_url).rstrip("/")
+    og_image = (
+        raw_img
+        if isinstance(raw_img, str) and raw_img.startswith(("http://", "https://"))
+        else (f"{base_url}{raw_img}" if isinstance(raw_img, str) and raw_img.startswith("/") else "")
+    )
+    deep_link = f"tstore://product/{html.escape(product_id)}"
+    img_block = (
+        f'<img src="{html.escape(og_image)}" alt="{html.escape(title)}" style="width:100%;max-height:320px;object-fit:cover;border-radius:16px;margin-bottom:16px">'
+        if og_image
+        else ""
+    )
+    og_img_meta = f'<meta property="og:image" content="{html.escape(og_image)}">' if og_image else ""
+    landing_html = f"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{html.escape(title)} — SHANZA</title>
+  <meta property="og:title" content="{html.escape(title)}">
+  <meta property="og:description" content="{html.escape(price_text + ' — ' + desc)}">
+  {og_img_meta}
+  <style>
+    body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#FAF8F3;color:#1E1915;margin:0;padding:28px 16px;line-height:1.7}}
+    .card{{max-width:520px;margin:0 auto;background:#FFF;border:1px solid #EAE5DC;border-radius:24px;padding:24px;box-shadow:0 12px 32px rgba(30,25,21,.08);text-align:center}}
+    h1{{font-size:22px;color:#1E1915;margin:8px 0}}
+    .price{{font-size:20px;font-weight:800;color:#654321;margin:8px 0 14px}}
+    .desc{{font-size:14px;color:#5A534C;margin-bottom:22px}}
+    .btn{{display:inline-block;background:#654321;color:#FFF;text-decoration:none;padding:14px 28px;border-radius:999px;font-weight:700}}
+  </style>
+</head>
+<body>
+  <div class="card">
+    {img_block}
+    <h1>{html.escape(title)}</h1>
+    <div class="price">{html.escape(price_text)}</div>
+    <p class="desc">{html.escape(desc)}</p>
+    <a class="btn" href="{deep_link}">فتح المنتج في تطبيق SHANZA</a>
+  </div>
+</body>
+</html>"""
+    return HTMLResponse(content=landing_html, headers={"Cache-Control": "public, max-age=120"})
+
+
+@app.get("/order/{order_id}", include_in_schema=False)
+async def share_order_landing(order_id: str) -> HTMLResponse:
+    deep_link = f"tstore://order/{html.escape(order_id)}"
+    return _render_legal_page(
+        "متابعة الطلب في تطبيق SHANZA",
+        f'<p>لعرض تفاصيل وحالة طلبك، اضغط الزر التالي لفتح تطبيق SHANZA:</p>'
+        f'<p><a href="{deep_link}" style="display:inline-block;background:#654321;color:#fff;padding:12px 24px;border-radius:999px;text-decoration:none">فتح الطلب في التطبيق</a></p>',
     )
 
 

@@ -171,3 +171,22 @@ def test_private_receipt_upload_requires_signature_and_password_reset_flow() -> 
     finally:
         if user_id:
             db.execute("DELETE FROM auth.users WHERE id = %s", (user_id,))
+
+
+def test_legal_pages_and_share_landing_routes() -> None:
+    privacy = client.get("/privacy")
+    assert privacy.status_code == 200
+    assert "support@shanza.ye" in privacy.text
+    assert "AD_ID" in privacy.text
+
+    terms = client.get("/terms")
+    assert terms.status_code == 200
+    assert "SHANZA" in terms.text
+
+    order_page = client.get("/order/ord-123")
+    assert order_page.status_code == 200
+    assert "tstore://order/ord-123" in order_page.text
+
+    missing_prod = client.get("/product/not-a-uuid")
+    assert missing_prod.status_code == 404
+    assert "text/html" in missing_prod.headers.get("content-type", "")
