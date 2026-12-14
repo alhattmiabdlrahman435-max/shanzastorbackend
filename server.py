@@ -173,9 +173,12 @@ def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{html.escape(title_ar)} — SHANZA Store</title>
+  <link rel="icon" type="image/png" href="/static/logos/shanza-splash-logo.png">
   <style>
     body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#FAF8F3;color:#1E1915;margin:0;padding:32px 16px;line-height:1.85}}
     .card{{max-width:780px;margin:0 auto;background:#FFF;border:1px solid #EAE5DC;border-radius:20px;padding:28px;box-shadow:0 8px 28px rgba(30,25,21,.05)}}
+    .brand-bar{{display:flex;align-items:center;gap:12px;margin-bottom:14px}}
+    .brand-logo{{width:44px;height:44px;object-fit:contain;flex-shrink:0}}
     h1{{color:#654321;margin-top:0;font-size:24px}}
     h2{{color:#4E3219;font-size:17px;margin-top:24px}}
     .muted{{color:#77716A;font-size:14px}}
@@ -185,7 +188,10 @@ def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:
 </head>
 <body>
   <div class="card">
-    <p class="muted">متجر شانزا — SHANZA Store (Yemen)</p>
+    <div class="brand-bar">
+      <img src="/static/logos/shanza-splash-logo.png" alt="SHANZA" class="brand-logo">
+      <p class="muted" style="margin:0;font-weight:700;color:#4E3219">متجر شانزا — SHANZA Store (Yemen)</p>
+    </div>
     <h1>{html.escape(title_ar)}</h1>
     {body_html}
     <div class="meta">
@@ -299,6 +305,7 @@ async def share_product_landing(product_id: str, request: Request) -> HTMLRespon
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{html.escape(title)} — SHANZA</title>
+  <link rel="icon" type="image/png" href="/static/logos/shanza-splash-logo.png">
   <meta property="og:title" content="{html.escape(title)}">
   <meta property="og:description" content="{html.escape(price_text + ' — ' + desc)}">
   {og_img_meta}
@@ -313,6 +320,10 @@ async def share_product_landing(product_id: str, request: Request) -> HTMLRespon
 </head>
 <body>
   <div class="card">
+    <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:14px">
+      <img src="/static/logos/shanza-splash-logo.png" alt="SHANZA" style="width:36px;height:36px;object-fit:contain">
+      <span style="font-weight:800;font-size:15px;color:#4E3219;letter-spacing:.5px">SHANZA</span>
+    </div>
     {img_block}
     <h1>{html.escape(title)}</h1>
     <div class="price">{html.escape(price_text)}</div>

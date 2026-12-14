@@ -178,6 +178,7 @@ def test_legal_pages_and_share_landing_routes() -> None:
     assert privacy.status_code == 200
     assert "support@shanza.ye" in privacy.text
     assert "AD_ID" in privacy.text
+    assert "/static/logos/shanza-splash-logo.png" in privacy.text
 
     terms = client.get("/terms")
     assert terms.status_code == 200
@@ -190,3 +191,14 @@ def test_legal_pages_and_share_landing_routes() -> None:
     missing_prod = client.get("/product/not-a-uuid")
     assert missing_prod.status_code == 404
     assert "text/html" in missing_prod.headers.get("content-type", "")
+
+
+def test_dashboard_uses_store_logo_assets() -> None:
+    logo = client.get("/static/logos/shanza-splash-logo.png")
+    assert logo.status_code == 200
+    assert "image/png" in logo.headers.get("content-type", "")
+
+    dashboard_html = client.get("/")
+    assert dashboard_html.status_code == 200
+    assert "/static/logos/shanza-splash-logo.png" in dashboard_html.text
+    assert 'data-lucide="store"' not in dashboard_html.text
