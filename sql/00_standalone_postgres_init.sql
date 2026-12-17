@@ -83,6 +83,18 @@ CREATE TABLE IF NOT EXISTS public.brands (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS public.suppliers (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  store_name TEXT NOT NULL,
+  store_address TEXT NOT NULL,
+  notes TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS public.products (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   name TEXT NOT NULL,
@@ -91,6 +103,7 @@ CREATE TABLE IF NOT EXISTS public.products (
   sale_price NUMERIC(12,2),
   category_id UUID REFERENCES public.categories(id) ON DELETE SET NULL,
   brand_id UUID REFERENCES public.brands(id) ON DELETE SET NULL,
+  supplier_id UUID REFERENCES public.suppliers(id) ON DELETE SET NULL,
   stock INTEGER DEFAULT 0,
   thumbnail TEXT,
   images TEXT[],

@@ -102,6 +102,20 @@ ALTER TABLE public.brands
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_brands_slug_unique ON public.brands(slug) WHERE slug IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS public.suppliers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  store_name TEXT NOT NULL,
+  store_address TEXT NOT NULL,
+  notes TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_suppliers_active ON public.suppliers(is_active, created_at DESC);
+
 -- ==================== 5. PRODUCTS EXPANSION & VARIATIONS ====================
 ALTER TABLE public.products
   ADD COLUMN IF NOT EXISTS sku TEXT,
@@ -112,7 +126,8 @@ ALTER TABLE public.products
   ADD COLUMN IF NOT EXISTS cost_price NUMERIC(12,2) DEFAULT 0,
   ADD COLUMN IF NOT EXISTS low_stock_threshold INTEGER NOT NULL DEFAULT 10,
   ADD COLUMN IF NOT EXISTS has_variations BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS is_yemeni BOOLEAN NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS is_yemeni BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS supplier_id UUID REFERENCES public.suppliers(id) ON DELETE SET NULL;
 
 -- Normalize price/stock before adding constraints
 UPDATE public.products SET stock = GREATEST(COALESCE(stock, 0), 0) WHERE stock IS NULL OR stock < 0;
@@ -121,6 +136,7 @@ UPDATE public.products SET sale_price = NULL WHERE sale_price IS NOT NULL AND (s
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_products_sku_unique ON public.products(sku) WHERE sku IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_products_yemeni ON public.products(is_yemeni) WHERE is_yemeni = true;
+CREATE INDEX IF NOT EXISTS idx_products_supplier_id ON public.products(supplier_id);
 
 CREATE TABLE IF NOT EXISTS public.media_files (
   bucket TEXT NOT NULL,

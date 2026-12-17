@@ -44,6 +44,7 @@ from backend.routers import (
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     realtime_hub.set_loop(asyncio.get_running_loop())
+    db.ensure_suppliers_schema()
     yield
     db.close()
 
@@ -103,6 +104,9 @@ _VALIDATION_FIELD_LABELS: dict[str, str] = {
     "email": "البريد الإلكتروني",
     "password": "كلمة المرور",
     "phone": "رقم الهاتف",
+    "store_name": "اسم المحل (المتجر)",
+    "store_address": "عنوان المحل (المتجر)",
+    "supplier_id": "المورد",
     "code": "كود الخصم",
     "governorate": "المحافظة",
 }

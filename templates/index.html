@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261213_2">
-  <script src="/static/js/i18n.js?v=20261213_2"></script>
-  <script src="/static/js/app.js?v=20261213_2"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_1">
+  <script src="/static/js/i18n.js?v=20261217_1"></script>
+  <script src="/static/js/app.js?v=20261217_1"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -420,6 +420,13 @@
           class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
           <i data-lucide="tags" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('categories')"></span>
+        </button>
+
+        <button x-show="can('catalog.read')" @click="setActiveTab('suppliers')"
+          :class="activeTab === 'suppliers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          <i data-lucide="building-2" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('suppliers')"></span>
         </button>
 
         <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
@@ -1068,7 +1075,7 @@
         <section x-show="activeTab === 'products'" class="space-y-5">
           <div class="ts-card p-4 flex flex-wrap items-center gap-3 text-xs">
             <input type="text" x-model="productsFilter.search" @keyup.enter="loadProducts(1)"
-              placeholder="بحث بالاسم أو SKU..." class="ts-filter-input flex-1 min-w-[200px]">
+              placeholder="بحث بالاسم أو SKU أو المورد..." class="ts-filter-input flex-1 min-w-[200px]">
             <select x-model="productsFilter.category_id" @change="loadProducts(1)" class="ts-filter-input">
               <option value="">كل التصنيفات</option>
               <template x-for="c in categories" :key="c.id">
@@ -1079,6 +1086,13 @@
               <option value="">كل الماركات</option>
               <template x-for="b in brands" :key="b.id">
                 <option :value="b.id" x-text="b.name_ar || b.name"></option>
+              </template>
+            </select>
+            <select x-model="productsFilter.supplier_id" @change="loadProducts(1)" class="ts-filter-input">
+              <option value="">كل الموردين</option>
+              <option value="none">بدون مورد</option>
+              <template x-for="s in suppliers" :key="s.id">
+                <option :value="s.id" x-text="s.store_name ? `${s.name} (${s.store_name})` : s.name"></option>
               </template>
             </select>
             <select x-model="productsFilter.stock_status" @change="loadProducts(1)" class="ts-filter-input">
@@ -1104,6 +1118,7 @@
                     <th class="px-4 py-3.5 text-start">المنتج</th>
                     <th class="px-4 py-3.5 text-start">SKU</th>
                     <th class="px-4 py-3.5 text-start">التصنيف / الماركة</th>
+                    <th class="px-4 py-3.5 text-start">المورد / المحل</th>
                     <th class="px-4 py-3.5 text-start">السعر / العرض</th>
                     <th class="px-4 py-3.5 text-start">المخزون</th>
                     <th class="px-4 py-3.5 text-start">الحالة</th>
@@ -1130,6 +1145,21 @@
                         <p class="font-semibold" x-text="p.category_name_ar || p.category_name || '—'"></p>
                         <p class="text-[11px] text-[var(--ts-text-secondary)]"
                           x-text="p.brand_name_ar || p.brand_name || '—'"></p>
+                      </td>
+                      <td class="px-4 py-3">
+                        <template x-if="p.supplier_name">
+                          <div class="space-y-0.5">
+                            <p class="font-bold text-[var(--ts-text-primary)]" x-text="p.supplier_name"></p>
+                            <p class="text-[11px] text-[var(--ts-primary)] font-semibold"
+                              x-text="p.supplier_store_name || ''"></p>
+                            <p x-show="p.supplier_phone" dir="ltr"
+                              class="text-[10px] font-latin text-[var(--ts-text-secondary)] text-end"
+                              x-text="p.supplier_phone"></p>
+                          </div>
+                        </template>
+                        <template x-if="!p.supplier_name">
+                          <span class="text-[var(--ts-text-tertiary)]">—</span>
+                        </template>
                       </td>
                       <td class="px-4 py-3 font-latin">
                         <div class="flex items-center gap-2">
@@ -1331,6 +1361,104 @@
                   </div>
                 </div>
               </template>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 6B. SUPPLIERS (صفحة المورد) ==================== -->
+        <section x-show="activeTab === 'suppliers'" class="space-y-5">
+          <div class="ts-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+              <input type="text" x-model="suppliersSearch" @keyup.enter="loadSuppliers()"
+                placeholder="بحث باسم المورد أو الرقم أو اسم المحل أو العنوان..."
+                class="ts-filter-input flex-1 min-w-[220px]">
+              <button @click="loadSuppliers()" class="ts-btn-secondary">بحث</button>
+              <button x-show="suppliersSearch" @click="suppliersSearch = ''; loadSuppliers()"
+                class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">مسح</button>
+            </div>
+            <button x-show="can('catalog.write')" @click="openSupplierModal()" class="ts-btn-primary">
+              + إضافة مورد جديد
+            </button>
+          </div>
+
+          <div class="ts-card overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-start text-xs">
+                <thead class="ts-table-head font-bold">
+                  <tr>
+                    <th class="px-4 py-3.5 text-start">اسم المورد</th>
+                    <th class="px-4 py-3.5 text-start">الرقم</th>
+                    <th class="px-4 py-3.5 text-start">اسم المحل (المتجر)</th>
+                    <th class="px-4 py-3.5 text-start">عنوان المحل (المتجر)</th>
+                    <th class="px-4 py-3.5 text-center">المنتجات المرتبطة</th>
+                    <th class="px-4 py-3.5 text-start">الحالة</th>
+                    <th class="px-4 py-3.5 text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="s in suppliers" :key="s.id">
+                    <tr class="ts-table-row">
+                      <td class="px-4 py-3">
+                        <div class="flex items-center gap-2.5">
+                          <div
+                            class="w-9 h-9 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] flex items-center justify-center font-extrabold text-xs shrink-0"
+                            x-text="(s.name || 'م').charAt(0)"></div>
+                          <div>
+                            <p class="font-bold text-[var(--ts-text-primary)]" x-text="s.name"></p>
+                            <p x-show="s.notes" class="text-[11px] text-[var(--ts-text-secondary)] max-w-[220px] truncate"
+                              x-text="s.notes"></p>
+                          </div>
+                        </div>
+                      </td>
+                      <td class="px-4 py-3">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <span dir="ltr" class="font-latin font-bold text-[var(--ts-text-primary)]"
+                            x-text="s.phone"></span>
+                          <a :href="`tel:${s.phone}`"
+                            class="ts-pill-action bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] hover:border-[var(--ts-primary)] text-[10px]"
+                            title="اتصال هاتفي">اتصال</a>
+                          <a :href="supplierWhatsAppUrl(s.phone)" target="_blank" rel="noopener noreferrer"
+                            class="ts-pill-action bg-[#27865B]/15 text-[#27865B] text-[10px]"
+                            title="مراسلة عبر واتساب">واتساب</a>
+                        </div>
+                      </td>
+                      <td class="px-4 py-3">
+                        <span class="font-bold text-[var(--ts-primary)]" x-text="s.store_name"></span>
+                      </td>
+                      <td class="px-4 py-3">
+                        <p class="text-[var(--ts-text-secondary)] max-w-xs leading-relaxed" x-text="s.store_address"></p>
+                      </td>
+                      <td class="px-4 py-3 text-center">
+                        <button type="button" @click="filterProductsBySupplier(s.id)"
+                          class="ts-badge ts-badge-primary hover:opacity-85 cursor-pointer"
+                          title="اضغط لعرض منتجات هذا المورد"
+                          x-text="`${s.products_count || 0} منتج`"></button>
+                      </td>
+                      <td class="px-4 py-3">
+                        <span :class="s.is_active ? 'ts-badge ts-badge-success' : 'ts-badge ts-badge-neutral'"
+                          x-text="s.is_active ? 'نشط' : 'متوقف'"></span>
+                      </td>
+                      <td class="px-4 py-3 text-center">
+                        <div class="flex items-center justify-center gap-2">
+                          <button type="button" @click="filterProductsBySupplier(s.id)"
+                            class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] text-[var(--ts-text-primary)]">المنتجات</button>
+                          <button x-show="can('catalog.write')" @click="openSupplierModal(s)"
+                            class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">تعديل</button>
+                          <button x-show="can('catalog.write')" @click="deleteSupplier(s)"
+                            class="ts-pill-action bg-[var(--ts-error-soft)] text-[var(--ts-error)]">حذف</button>
+                        </div>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <div x-show="!suppliers.length" class="py-12 text-center text-xs text-[var(--ts-text-secondary)]"
+                x-text="t('emptyData')"></div>
+            </div>
+            <div
+              class="p-4 border-t border-[var(--ts-border)] flex items-center justify-between text-xs bg-[var(--ts-surface-secondary)]/50">
+              <span class="font-semibold text-[var(--ts-text-secondary)]"
+                x-text="`إجمالي الموردين: ${suppliers.length} مورد`"></span>
             </div>
           </div>
         </section>
@@ -3287,6 +3415,16 @@
                       x-text="`(${Object.entries(it.selected_attributes).map(([k,v]) => `${k}: ${v}`).join(' • ')})`"></span>
                   </template>
                 </div>
+                <template x-if="it.supplier_name">
+                  <div class="pt-0.5 flex items-center gap-1.5 flex-wrap text-[10px]">
+                    <span
+                      class="px-2 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-bold"
+                      x-text="`المورد: ${it.supplier_name}${it.supplier_store_name ? ' — ' + it.supplier_store_name : ''}`"></span>
+                    <span x-show="it.supplier_phone" dir="ltr"
+                      class="font-latin text-[var(--ts-text-secondary)] font-semibold"
+                      x-text="it.supplier_phone"></span>
+                  </div>
+                </template>
               </div>
             </div>
 
@@ -3645,6 +3783,45 @@
           </div>
         </div>
 
+        <!-- Supplier Info Box (if linked to a supplier) -->
+        <template x-if="activeProductDetail?.supplier_name">
+          <div class="p-3.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-2 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-extrabold text-[var(--ts-primary)] flex items-center gap-1.5">
+                <i data-lucide="building-2" class="w-4 h-4"></i>
+                <span>بيانات المورد والمحل (المتجر)</span>
+              </p>
+              <div x-show="activeProductDetail?.supplier_phone" class="flex items-center gap-1.5">
+                <a :href="`tel:${activeProductDetail.supplier_phone}`"
+                  class="ts-pill-action bg-[var(--ts-surface)] border border-[var(--ts-border)] text-[10px]">اتصال</a>
+                <a :href="supplierWhatsAppUrl(activeProductDetail.supplier_phone)" target="_blank" rel="noopener noreferrer"
+                  class="ts-pill-action bg-[#27865B]/15 text-[#27865B] text-[10px]">واتساب</a>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <div>
+                <span class="text-[var(--ts-text-secondary)]">اسم المورد:</span>
+                <span class="font-bold text-[var(--ts-text-primary)] ms-1" x-text="activeProductDetail.supplier_name"></span>
+              </div>
+              <div>
+                <span class="text-[var(--ts-text-secondary)]">الرقم:</span>
+                <span dir="ltr" class="font-latin font-bold text-[var(--ts-text-primary)] ms-1"
+                  x-text="activeProductDetail.supplier_phone || '—'"></span>
+              </div>
+              <div>
+                <span class="text-[var(--ts-text-secondary)]">اسم المحل (المتجر):</span>
+                <span class="font-bold text-[var(--ts-primary)] ms-1"
+                  x-text="activeProductDetail.supplier_store_name || '—'"></span>
+              </div>
+              <div>
+                <span class="text-[var(--ts-text-secondary)]">عنوان المحل (المتجر):</span>
+                <span class="font-semibold text-[var(--ts-text-primary)] ms-1"
+                  x-text="activeProductDetail.supplier_store_address || '—'"></span>
+              </div>
+            </div>
+          </div>
+        </template>
+
         <!-- Order Context (Attributes in this order) -->
         <template
           x-if="activeProductDetail?.selected_attributes && Object.keys(activeProductDetail.selected_attributes).length">
@@ -3880,17 +4057,52 @@
           </select>
           <label class="md-label">العلامة التجارية</label>
         </div>
-        <div class="md-field">
-          <input type="number" step="0.01" x-model="productForm.price" placeholder=" " class="md-input font-latin">
-          <label class="md-label">السعر الأساسي (ر.ي) *</label>
+        <div class="flex items-start gap-2">
+          <div class="md-field md-field--static flex-1">
+            <select x-model="productForm.supplier_id" class="md-input">
+              <option value="">اختر المورد</option>
+              <template x-for="s in suppliers" :key="s.id">
+                <option :value="s.id" x-text="s.store_name ? `${s.name} — ${s.store_name}` : s.name"></option>
+              </template>
+            </select>
+            <label class="md-label">المورد</label>
+          </div>
+          <button type="button" x-show="can('catalog.write')" @click="openSupplierModal(null, true)"
+            title="إضافة مورد جديد سريعاً"
+            class="h-[48px] w-[48px] shrink-0 rounded-[12px] border border-[var(--ts-border-strong)] bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] text-[var(--ts-primary)] flex items-center justify-center font-extrabold text-base transition">
+            +
+          </button>
         </div>
-        <div class="md-field">
-          <input type="number" step="0.01" x-model="productForm.sale_price" placeholder=" " class="md-input font-latin">
-          <label class="md-label">سعر العرض (اختياري)</label>
-        </div>
-        <div class="md-field">
-          <input type="number" step="0.01" x-model="productForm.cost_price" placeholder=" " class="md-input font-latin">
-          <label class="md-label">التكلفة (ر.ي)</label>
+
+        <template x-if="selectedProductSupplier()">
+          <div
+            class="md:col-span-2 px-3.5 py-2.5 rounded-[14px] bg-[var(--ts-primary-soft)]/70 border border-[var(--ts-primary)]/20 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span class="font-extrabold text-[var(--ts-primary)]"
+                x-text="`المورد: ${selectedProductSupplier().name}`"></span>
+              <span class="text-[var(--ts-text-primary)] font-semibold"
+                x-text="`المحل: ${selectedProductSupplier().store_name}`"></span>
+              <span class="text-[var(--ts-text-secondary)]"
+                x-text="`العنوان: ${selectedProductSupplier().store_address}`"></span>
+            </div>
+            <span dir="ltr" class="font-latin font-bold text-[var(--ts-primary)]"
+              x-text="selectedProductSupplier().phone"></span>
+          </div>
+        </template>
+
+        <div class="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="md-field">
+            <input type="number" step="0.01" x-model="productForm.price" placeholder=" " class="md-input font-latin">
+            <label class="md-label">السعر الأساسي (ر.ي) *</label>
+          </div>
+          <div class="md-field">
+            <input type="number" step="0.01" x-model="productForm.sale_price" placeholder=" " class="md-input font-latin">
+            <label class="md-label">سعر العرض (اختياري)</label>
+          </div>
+          <div class="md-field">
+            <input type="number" step="0.01" x-model="productForm.cost_price" placeholder=" " class="md-input font-latin">
+            <label class="md-label">التكلفة (ر.ي)</label>
+          </div>
         </div>
         <div class="md-field">
           <input type="number" x-model="productForm.stock" placeholder=" " class="md-input font-latin">
@@ -4364,6 +4576,60 @@
       <div class="flex justify-end gap-2">
         <button @click="showBrandModal = false" class="ts-btn-secondary">إلغاء</button>
         <button @click="saveBrand()" class="ts-btn-primary">حفظ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Supplier Modal (إضافة / تعديل مورد) -->
+  <div x-show="showSupplierModal" x-cloak
+    class="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-3">
+        <h3 class="text-base font-extrabold"
+          x-text="supplierForm.id ? 'تعديل بيانات المورد' : 'إضافة مورد جديد'"></h3>
+        <button type="button" @click="showSupplierModal = false" class="ts-icon-btn">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="space-y-3.5 pt-1">
+        <div class="md-field">
+          <input type="text" x-model="supplierForm.name" placeholder=" " class="md-input">
+          <label class="md-label">اسم المورد *</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="supplierForm.phone" placeholder=" " dir="ltr" class="md-input font-latin">
+          <label class="md-label">الرقم (رقم الهاتف / الجوال) *</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="supplierForm.store_name" placeholder=" " class="md-input">
+          <label class="md-label">اسم المحل (المتجر) *</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="supplierForm.store_address" placeholder=" " class="md-input">
+          <label class="md-label">عنوان المحل (المتجر) *</label>
+        </div>
+        <div class="md-field">
+          <textarea rows="2" x-model="supplierForm.notes" placeholder=" " class="md-input"></textarea>
+          <label class="md-label">ملاحظات إضافية (اختياري)</label>
+        </div>
+        <label class="flex items-center gap-2 font-bold pt-1">
+          <input type="checkbox" x-model="supplierForm.is_active" class="accent-[#654321]">
+          <span>مورد نشط</span>
+        </label>
+      </div>
+
+      <div x-show="supplierFormError" x-cloak
+        class="p-3 rounded-[14px] bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/40 text-[var(--ts-error)] font-bold flex items-center gap-2 text-xs">
+        <i data-lucide="alert-circle" class="w-4 h-4 shrink-0"></i>
+        <span x-text="supplierFormError"></span>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showSupplierModal = false" class="ts-btn-secondary">إلغاء</button>
+        <button type="button" @click="saveSupplier()" :disabled="savingSupplier"
+          class="ts-btn-primary disabled:opacity-60"
+          x-text="savingSupplier ? 'جاري الحفظ...' : 'حفظ المورد'"></button>
       </div>
     </div>
   </div>

@@ -75,7 +75,7 @@ function shanzaApp() {
 
     products: [],
     productsPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
-    productsFilter: { search: '', category_id: '', brand_id: '', stock_status: 'all', is_yemeni: '' },
+    productsFilter: { search: '', category_id: '', brand_id: '', supplier_id: '', stock_status: 'all', is_yemeni: '' },
     showProductModal: false,
     showImageUrlInput: false,
     customImageUrl: '',
@@ -125,6 +125,14 @@ function shanzaApp() {
     showBrandModal: false,
     showBrandUrlInput: false,
     brandForm: {},
+
+    suppliers: [],
+    suppliersSearch: '',
+    showSupplierModal: false,
+    supplierModalFromProduct: false,
+    supplierForm: {},
+    supplierFormError: '',
+    savingSupplier: false,
 
     shippingZones: [],
     zonesSearch: '',
@@ -245,6 +253,10 @@ function shanzaApp() {
         });
         window.addEventListener('keydown', (event) => {
           if (event.key === 'Escape') {
+            if (this.showSupplierModal) {
+              this.showSupplierModal = false;
+              return;
+            }
             this.showCustomerModal = false;
             this.showProductModal = false;
             this.showProductDetailViewModal = false;
@@ -531,6 +543,7 @@ function shanzaApp() {
       await Promise.allSettled([
         this.loadDashboard(),
         this.loadCategoriesAndBrands(),
+        this.loadSuppliers(),
         this.api('/api/settings').then((r) => { this.storeSettings = r.data || []; }).catch(() => {}),
       ]);
       this.setActiveTab('overview');
@@ -545,9 +558,10 @@ function shanzaApp() {
         if (tab === 'overview') await this.loadDashboard();
         else if (tab === 'orders') await this.loadOrders();
         else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts()]);
-        else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands()]);
+        else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands(), this.loadSuppliers()]);
         else if (tab === 'inventory') await Promise.all([this.loadMovements(), this.loadProducts()]);
         else if (tab === 'categories') await this.loadCategoriesAndBrands();
+        else if (tab === 'suppliers') await this.loadSuppliers();
         else if (tab === 'shipping') await this.loadShippingZones();
         else if (tab === 'banners') await this.loadBanners();
         else if (tab === 'coupons') await this.loadCoupons();
@@ -1339,6 +1353,9 @@ function shanzaApp() {
       this.customColorName = '';
       this.productFormError = '';
       this.savingProduct = false;
+      if (!this.suppliers.length) {
+        try { await this.loadSuppliers(); } catch (_) {}
+      }
       if (prod) {
         const detail = await this.api(`/api/products/${prod.id}`);
         const rawImgs = Array.isArray(detail.data.images)
@@ -1346,7 +1363,15 @@ function shanzaApp() {
           : [];
         const thumb = detail.data.thumbnail || rawImgs[0] || '';
         const mergedImgs = thumb && !rawImgs.includes(thumb) ? [thumb, ...rawImgs] : rawImgs;
-        this.productForm = { ...detail.data, is_yemeni: Boolean(detail.data.is_yemeni), thumbnail: thumb, images: mergedImgs };
+        this.productForm = {
+          ...detail.data,
+          category_id: detail.data.category_id || '',
+          brand_id: detail.data.brand_id || '',
+          supplier_id: detail.data.supplier_id || '',
+          is_yemeni: Boolean(detail.data.is_yemeni),
+          thumbnail: thumb,
+          images: mergedImgs,
+        };
         this.productVariations = detail.variations || [];
         const attrs = detail.data.attributes || {};
         const colorMedia = detail.data.color_media || {};
@@ -1382,7 +1407,7 @@ function shanzaApp() {
       } else {
         this.productForm = {
           sku: '', name: '', name_ar: '', name_en: '', description_ar: '', description_en: '',
-          price: 0, sale_price: null, cost_price: 0, category_id: '', brand_id: '',
+          price: 0, sale_price: null, cost_price: 0, category_id: '', brand_id: '', supplier_id: '',
           stock: 10, low_stock_threshold: 10, has_variations: false,
           thumbnail: '', images: [], is_featured: false, is_yemeni: false, is_active: true,
         };
@@ -1875,6 +1900,7 @@ function shanzaApp() {
         low_stock_threshold: Number(this.productForm.low_stock_threshold || 10),
         category_id: this.productForm.category_id || null,
         brand_id: this.productForm.brand_id || null,
+        supplier_id: this.productForm.supplier_id || null,
         is_yemeni: Boolean(this.productForm.is_yemeni),
         attributes: attrs,
         color_media: colorMedia,
@@ -1889,7 +1915,7 @@ function shanzaApp() {
         this.productForm.id = res.data.id;
         this.showProductModal = false;
         this.showToast(this.lang === 'ar' ? 'تم حفظ المنتج بنجاح' : 'Product saved');
-        await this.loadProducts();
+        await Promise.all([this.loadProducts(), this.loadSuppliers().catch(() => {})]);
       } catch (e) {
         this.productFormError = e?.message || (this.lang === 'ar' ? 'تعذر حفظ المنتج' : 'Failed to save product');
         this.showToast(this.productFormError, 'error');
@@ -2056,6 +2082,128 @@ function shanzaApp() {
           await this.loadCategoriesAndBrands();
         },
       });
+    },
+
+    // ==================== 5B. SUPPLIERS ====================
+    selectedProductSupplier() {
+      const sid = this.productForm?.supplier_id;
+      if (!sid) return null;
+      return (this.suppliers || []).find((s) => s.id === sid) || null;
+    },
+
+    supplierWhatsAppUrl(phone) {
+      let digits = String(phone || '').replace(/[^\d]/g, '');
+      if (digits.startsWith('00')) digits = digits.slice(2);
+      if (digits.length === 9 && digits.startsWith('7')) digits = `967${digits}`;
+      return digits ? `https://wa.me/${digits}` : '#';
+    },
+
+    async loadSuppliers() {
+      const qs = this.suppliersSearch && this.suppliersSearch.trim()
+        ? `?search=${encodeURIComponent(this.suppliersSearch.trim())}`
+        : '';
+      const res = await this.api(`/api/suppliers${qs}`);
+      this.suppliers = res.data || [];
+    },
+
+    openSupplierModal(sup = null, fromProduct = false) {
+      this.supplierModalFromProduct = Boolean(fromProduct);
+      this.supplierFormError = '';
+      this.savingSupplier = false;
+      this.supplierForm = sup
+        ? { ...sup }
+        : { name: '', phone: '', store_name: '', store_address: '', notes: '', is_active: true };
+      this.showSupplierModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async saveSupplier() {
+      this.supplierFormError = '';
+      const name = String(this.supplierForm.name || '').trim();
+      const phone = String(this.supplierForm.phone || '').trim();
+      const storeName = String(this.supplierForm.store_name || '').trim();
+      const storeAddress = String(this.supplierForm.store_address || '').trim();
+      const notes = String(this.supplierForm.notes || '').trim() || null;
+
+      if (!name) {
+        this.supplierFormError = this.lang === 'ar' ? 'يرجى إدخال اسم المورد' : 'Please enter supplier name';
+        this.showToast(this.supplierFormError, 'error');
+        return;
+      }
+      if (!phone) {
+        this.supplierFormError = this.lang === 'ar' ? 'يرجى إدخال رقم المورد' : 'Please enter supplier phone';
+        this.showToast(this.supplierFormError, 'error');
+        return;
+      }
+      if (!storeName) {
+        this.supplierFormError = this.lang === 'ar' ? 'يرجى إدخال اسم المحل (المتجر)' : 'Please enter store name';
+        this.showToast(this.supplierFormError, 'error');
+        return;
+      }
+      if (!storeAddress) {
+        this.supplierFormError = this.lang === 'ar' ? 'يرجى إدخال عنوان المحل (المتجر)' : 'Please enter store address';
+        this.showToast(this.supplierFormError, 'error');
+        return;
+      }
+
+      const isEdit = Boolean(this.supplierForm.id);
+      this.savingSupplier = true;
+      try {
+        const res = await this.api(isEdit ? `/api/suppliers/${this.supplierForm.id}` : '/api/suppliers', {
+          method: isEdit ? 'PUT' : 'POST',
+          body: JSON.stringify({
+            name,
+            phone,
+            store_name: storeName,
+            store_address: storeAddress,
+            notes,
+            is_active: Boolean(this.supplierForm.is_active ?? true),
+          }),
+        });
+        this.showSupplierModal = false;
+        this.suppliersSearch = '';
+        await this.loadSuppliers();
+        if (this.supplierModalFromProduct && res?.data?.id) {
+          this.productForm.supplier_id = res.data.id;
+        }
+        if (isEdit && this.products.length) {
+          this.loadProducts().catch(() => {});
+        }
+        this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات المورد بنجاح' : 'Supplier saved');
+      } catch (e) {
+        this.supplierFormError = e?.message || (this.lang === 'ar' ? 'تعذر حفظ بيانات المورد' : 'Failed to save supplier');
+        this.showToast(this.supplierFormError, 'error');
+      } finally {
+        this.savingSupplier = false;
+      }
+    },
+
+    async deleteSupplier(sup) {
+      const label = sup.store_name ? `${sup.name} (${sup.store_name})` : sup.name;
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف المورد' : 'Delete Supplier',
+        message: this.lang === 'ar'
+          ? `هل تريد حذف المورد "${label}"؟ ستبقى المنتجات المرتبطة به محفوظة بدون مورد.`
+          : `Delete supplier "${label}"? Linked products will remain saved without a supplier.`,
+        onConfirm: async () => {
+          await this.api(`/api/suppliers/${sup.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف المورد' : 'Supplier deleted');
+          await Promise.all([this.loadSuppliers(), this.products.length ? this.loadProducts() : Promise.resolve()]);
+        },
+      });
+    },
+
+    async filterProductsBySupplier(supplierId) {
+      this.productsFilter = {
+        search: '',
+        category_id: '',
+        brand_id: '',
+        supplier_id: supplierId || '',
+        stock_status: 'all',
+        is_yemeni: '',
+      };
+      this.productsPagination.page = 1;
+      await this.setActiveTab('products');
     },
 
     // ==================== 6. SHIPPING ZONES ====================

@@ -138,6 +138,7 @@ def get_order_detail(
     order_id: str,
     staff: StaffPrincipal = Depends(require_permission("orders.read")),
 ) -> dict:
+    db.ensure_suppliers_schema()
     order = db.query_one(
         """
         SELECT
@@ -192,13 +193,19 @@ def get_order_detail(
           p.stock AS current_product_stock,
           p.description_ar,
           p.description_en,
+          p.supplier_id,
           c.name_ar AS category_name_ar,
-          b.name_ar AS brand_name_ar
+          b.name_ar AS brand_name_ar,
+          s.name AS supplier_name,
+          s.phone AS supplier_phone,
+          s.store_name AS supplier_store_name,
+          s.store_address AS supplier_store_address
         FROM public.order_items oi
         LEFT JOIN public.products p ON p.id = oi.product_id
         LEFT JOIN public.product_variations pv ON pv.id = oi.variation_id
         LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN public.brands b ON b.id = p.brand_id
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
         WHERE oi.order_id = %s
         ORDER BY oi.created_at ASC
         """,

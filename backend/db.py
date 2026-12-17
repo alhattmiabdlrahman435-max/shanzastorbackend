@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -69,6 +70,71 @@ class DatabaseManager:
 
     def __init__(self) -> None:
         self._pool: ConnectionPool | None = None
+        self._suppliers_schema_ensured: bool = False
+        self._schema_lock = threading.Lock()
+
+    def ensure_suppliers_schema(self) -> None:
+        """Idempotently ensure public.suppliers and products.supplier_id exist (once per process)."""
+        if self._suppliers_schema_ensured or self.mode != "postgres":
+            return
+        with self._schema_lock:
+            if self._suppliers_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        """
+                        SELECT
+                          to_regclass('public.suppliers') IS NOT NULL AS has_table,
+                          EXISTS (
+                            SELECT 1
+                            FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'products'
+                              AND column_name = 'supplier_id'
+                          ) AS has_col
+                        """
+                    ).fetchone()
+                    if not (check and check.get("has_table") and check.get("has_col")):
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS public.suppliers (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              name TEXT NOT NULL,
+                              phone TEXT NOT NULL,
+                              store_name TEXT NOT NULL,
+                              store_address TEXT NOT NULL,
+                              notes TEXT,
+                              is_active BOOLEAN NOT NULL DEFAULT true,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_suppliers_active
+                              ON public.suppliers(is_active, created_at DESC);
+                            ALTER TABLE public.products
+                              ADD COLUMN IF NOT EXISTS supplier_id UUID REFERENCES public.suppliers(id) ON DELETE SET NULL;
+                            CREATE INDEX IF NOT EXISTS idx_products_supplier_id
+                              ON public.products(supplier_id);
+                            ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY;
+                            DO $$
+                            BEGIN
+                              IF to_regprocedure('public.is_staff()') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Staff read all suppliers" ON public.suppliers;
+                                CREATE POLICY "Staff read all suppliers" ON public.suppliers
+                                  FOR SELECT USING (public.is_staff());
+                              END IF;
+                              IF to_regprocedure('public.has_role(text[])') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Catalog managers write suppliers" ON public.suppliers;
+                                CREATE POLICY "Catalog managers write suppliers" ON public.suppliers
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+                              END IF;
+                            END $$;
+                            """
+                        )
+                self._suppliers_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure suppliers schema")
 
     @property
     def mode(self) -> str:
@@ -218,6 +284,7 @@ class DatabaseManager:
             "profiles",
             "categories",
             "brands",
+            "suppliers",
             "products",
             "product_variations",
             "inventory_movements",
@@ -247,6 +314,7 @@ class DatabaseManager:
         ]
         if self.mode == "postgres":
             try:
+                self.ensure_suppliers_schema()
                 ver_row = self.query_one("SELECT version() AS ver")
                 info["postgres_version"] = ver_row["ver"] if ver_row else None
                 info["connected"] = True

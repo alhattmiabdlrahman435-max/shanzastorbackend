@@ -62,6 +62,7 @@ def test_password_hashing_and_verification() -> None:
         "/api/dashboard/metrics",
         "/api/orders",
         "/api/products",
+        "/api/suppliers",
         "/api/payments/transfers",
         "/api/shipping/zones",
         "/api/staff",
@@ -286,7 +287,7 @@ def test_sql_migration_files_completeness_and_integrity() -> None:
     combined_sql = "\n".join((SQL_DIR / f).read_text(encoding="utf-8") for f in expected_files[:-1])
 
     required_tables = [
-        "profiles", "addresses", "categories", "brands", "products",
+        "profiles", "addresses", "categories", "brands", "suppliers", "products",
         "product_variations", "inventory_movements", "wishlist", "cart_items",
         "shipping_zones", "payment_accounts", "coupons", "coupon_usages",
         "orders", "order_items", "order_status_history", "reviews", "banners",
@@ -1439,6 +1440,187 @@ def test_product_color_media_normalization_and_ui_picker() -> None:
             if created_id:
                 db.execute("DELETE FROM public.inventory_movements WHERE product_id = %s", (created_id,))
                 db.execute("DELETE FROM public.products WHERE id = %s", (created_id,))
+
+
+def test_suppliers_page_ui_rbac_and_live_product_linking() -> None:
+    """Verify Suppliers page UI, product supplier selector, RBAC, and live Postgres CRUD & product linkage."""
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    i18n = (BASE_DIR / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
+    inc_sql = (SQL_DIR / "01_incremental_migration.sql").read_text(encoding="utf-8")
+    rls_sql = (SQL_DIR / "03_rls_and_storage.sql").read_text(encoding="utf-8")
+
+    # 1. SQL schema, FK index, and RLS verification
+    assert "CREATE TABLE IF NOT EXISTS public.suppliers" in inc_sql
+    assert "supplier_id UUID REFERENCES public.suppliers(id) ON DELETE SET NULL" in inc_sql
+    assert "idx_products_supplier_id" in inc_sql
+    assert "ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY" in rls_sql
+
+    # 2. UI markers: Suppliers page, 4 required fields, product form dropdown, and product filter
+    for marker in (
+        "setActiveTab('suppliers')",
+        "activeTab === 'suppliers'",
+        "اسم المورد",
+        "اسم المحل (المتجر)",
+        "عنوان المحل (المتجر)",
+        "productForm.supplier_id",
+        "productsFilter.supplier_id",
+        "showSupplierModal",
+    ):
+        assert marker in html, f"Missing Suppliers UI marker in index.html: {marker}"
+
+    for fn in ("loadSuppliers(", "openSupplierModal(", "saveSupplier(", "deleteSupplier(", "filterProductsBySupplier("):
+        assert fn in js, f"Missing Suppliers JS method: {fn}"
+    assert "suppliers: 'المورد'" in i18n
+
+    # 3. RBAC & validation enforcement
+    def _mock_role_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
+        role = user_id.replace("role-", "") if user_id.startswith("role-") else "super_admin"
+        return _make_principal(role, uid=user_id)
+
+    support_headers = {
+        "Authorization": f"Bearer {create_access_token(_make_principal('support_agent', uid='role-support_agent'))}"
+    }
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token(_make_principal('super_admin', uid='d1000000-0000-0000-0000-000000000001'))}"
+    }
+
+    with patch("backend.security.load_staff_profile", side_effect=_mock_role_loader):
+        # support_agent cannot create suppliers (403)
+        forbidden = client.post(
+            "/api/suppliers",
+            json={
+                "name": "مورد تجريبي",
+                "phone": "777123456",
+                "store_name": "محل التجربة",
+                "store_address": "صنعاء - شارع الزبيري",
+            },
+            headers=support_headers,
+        )
+        assert forbidden.status_code == 403
+
+        # Blank fields rejected with Arabic error
+        bad_payload = client.post(
+            "/api/suppliers",
+            json={"name": "  ", "phone": "777000111", "store_name": "محل", "store_address": "عنوان"},
+            headers=admin_headers,
+        )
+        assert bad_payload.status_code == 400
+        assert "اسم المورد" in bad_payload.json()["detail"]
+
+    if db.mode != "postgres":
+        pytest.skip("Requires local PostgreSQL mode")
+
+    supplier_id: str | None = None
+    product_id: str | None = None
+    try:
+        with patch("backend.security.load_staff_profile", side_effect=_mock_role_loader):
+            # Create supplier
+            s_resp = client.post(
+                "/api/suppliers",
+                json={
+                    "name": "عبدالله الهمداني",
+                    "phone": "+967777112233",
+                    "store_name": "معرض الهمداني للإلكترونيات",
+                    "store_address": "صنعاء - شارع صخر - جوار مول العرب",
+                    "notes": "توريد جملة يومي",
+                    "is_active": True,
+                },
+                headers=admin_headers,
+            )
+            assert s_resp.status_code == 200, s_resp.text
+            sup = s_resp.json()["data"]
+            supplier_id = sup["id"]
+            assert sup["name"] == "عبدالله الهمداني"
+            assert sup["phone"] == "+967777112233"
+            assert sup["store_name"] == "معرض الهمداني للإلكترونيات"
+            assert sup["store_address"] == "صنعاء - شارع صخر - جوار مول العرب"
+
+            # Create product linked to this supplier
+            p_resp = client.post(
+                "/api/products",
+                json={
+                    "name": "Supplier Linked Watch",
+                    "name_ar": "ساعة ذكية مرتبطة بمورد",
+                    "price": 35000,
+                    "cost_price": 24000,
+                    "stock": 12,
+                    "supplier_id": supplier_id,
+                    "is_active": True,
+                },
+                headers=admin_headers,
+            )
+            assert p_resp.status_code == 200, p_resp.text
+            product_id = p_resp.json()["data"]["id"]
+            assert p_resp.json()["data"]["supplier_id"] == supplier_id
+
+            # Verify supplier list counts linked product & search works
+            s_list = client.get("/api/suppliers?search=الهمداني", headers=admin_headers)
+            assert s_list.status_code == 200
+            matched = [row for row in s_list.json()["data"] if row["id"] == supplier_id]
+            assert len(matched) == 1
+            assert matched[0]["products_count"] == 1
+
+            # Verify supplier detail returns linked products
+            s_detail = client.get(f"/api/suppliers/{supplier_id}", headers=admin_headers)
+            assert s_detail.status_code == 200
+            assert product_id in {p["id"] for p in s_detail.json()["products"]}
+
+            # Verify product list & detail hydrate supplier fields and filter by supplier_id
+            p_filtered = client.get(f"/api/products?supplier_id={supplier_id}", headers=admin_headers)
+            assert p_filtered.status_code == 200
+            p_rows = p_filtered.json()["data"]
+            assert len(p_rows) == 1
+            assert p_rows[0]["id"] == product_id
+            assert p_rows[0]["supplier_name"] == "عبدالله الهمداني"
+            assert p_rows[0]["supplier_store_name"] == "معرض الهمداني للإلكترونيات"
+            assert p_rows[0]["supplier_phone"] == "+967777112233"
+            assert p_rows[0]["supplier_store_address"] == "صنعاء - شارع صخر - جوار مول العرب"
+
+            p_none = client.get("/api/products?supplier_id=none&page_size=200", headers=admin_headers)
+            assert p_none.status_code == 200
+            assert product_id not in {r["id"] for r in p_none.json()["data"]}
+
+            # Update supplier store address & verify reflected on product detail
+            s_upd = client.put(
+                f"/api/suppliers/{supplier_id}",
+                json={
+                    "name": "عبدالله الهمداني",
+                    "phone": "+967777112233",
+                    "store_name": "مركز الهمداني التجاري",
+                    "store_address": "صنعاء - شارع حدة",
+                    "is_active": True,
+                },
+                headers=admin_headers,
+            )
+            assert s_upd.status_code == 200
+            p_det = client.get(f"/api/products/{product_id}", headers=admin_headers)
+            assert p_det.status_code == 200
+            assert p_det.json()["data"]["supplier_store_name"] == "مركز الهمداني التجاري"
+            assert p_det.json()["data"]["supplier_store_address"] == "صنعاء - شارع حدة"
+
+            # Public mobile storefront must NOT leak supplier information
+            mob_det = client.get(f"/api/mobile/products/{product_id}")
+            assert mob_det.status_code == 200
+            for private_key in ("supplier_id", "supplier_name", "supplier_phone", "supplier_store_name", "supplier_store_address"):
+                assert private_key not in mob_det.json()["data"]
+
+            # Deleting supplier sets product.supplier_id = NULL without deleting product
+            s_del = client.delete(f"/api/suppliers/{supplier_id}", headers=admin_headers)
+            assert s_del.status_code == 200
+            supplier_id = None
+
+            p_after = client.get(f"/api/products/{product_id}", headers=admin_headers)
+            assert p_after.status_code == 200
+            assert p_after.json()["data"]["supplier_id"] is None
+            assert p_after.json()["data"]["supplier_name"] is None
+    finally:
+        if product_id:
+            db.execute("DELETE FROM public.inventory_movements WHERE product_id = %s", (product_id,))
+            db.execute("DELETE FROM public.products WHERE id = %s", (product_id,))
+        if supplier_id:
+            db.execute("DELETE FROM public.suppliers WHERE id = %s", (supplier_id,))
+
 
 
 

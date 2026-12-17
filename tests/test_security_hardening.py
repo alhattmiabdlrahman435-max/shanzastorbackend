@@ -92,6 +92,8 @@ def test_mobile_products_hide_cost_price_and_orders_hide_admin_notes() -> None:
     for item in resp.json().get("data") or []:
         assert "cost_price" not in item
         assert "low_stock_threshold" not in item
+        assert "supplier_id" not in item
+        assert "supplier_name" not in item
 
 
 @pytest.mark.skipif(db.mode != "postgres", reason="Requires live PostgreSQL")

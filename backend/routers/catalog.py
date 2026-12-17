@@ -1,4 +1,4 @@
-"""Catalog, variations, categories tree, brands, and inventory ledger router."""
+"""Catalog, variations, categories tree, brands, suppliers, and inventory ledger router."""
 
 from __future__ import annotations
 
@@ -46,6 +46,15 @@ class BrandPayload(BaseModel):
     is_active: bool = True
 
 
+class SupplierPayload(BaseModel):
+    name: str = Field(..., min_length=1)
+    phone: str = Field(..., min_length=3)
+    store_name: str = Field(..., min_length=1)
+    store_address: str = Field(..., min_length=1)
+    notes: Optional[str] = None
+    is_active: bool = True
+
+
 class ProductPayload(BaseModel):
     sku: Optional[str] = None
     name: str = Field(..., min_length=1)
@@ -59,6 +68,7 @@ class ProductPayload(BaseModel):
     cost_price: float = Field(default=0, ge=0)
     category_id: Optional[str] = None
     brand_id: Optional[str] = None
+    supplier_id: Optional[str] = None
     stock: int = Field(default=0, ge=0)
     low_stock_threshold: int = Field(default=10, ge=0)
     has_variations: bool = False
@@ -283,12 +293,167 @@ def delete_brand(
     return {"success": True, "id": brand_id}
 
 
+# ==================== SUPPLIERS ====================
+def _validate_supplier_fields(payload: SupplierPayload) -> tuple[str, str, str, str, Optional[str]]:
+    name = (payload.name or "").strip()
+    phone = (payload.phone or "").strip()
+    store_name = (payload.store_name or "").strip()
+    store_address = (payload.store_address or "").strip()
+    notes = (payload.notes or "").strip() or None
+    if not name:
+        raise HTTPException(status_code=400, detail="يرجى إدخال اسم المورد")
+    if not phone:
+        raise HTTPException(status_code=400, detail="يرجى إدخال رقم هاتف المورد")
+    if not store_name:
+        raise HTTPException(status_code=400, detail="يرجى إدخال اسم المحل (المتجر)")
+    if not store_address:
+        raise HTTPException(status_code=400, detail="يرجى إدخال عنوان المحل (المتجر)")
+    return name, phone, store_name, store_address, notes
+
+
+@router.get("/suppliers")
+def list_suppliers(
+    search: Optional[str] = None,
+    is_active: Optional[bool] = None,
+    staff: StaffPrincipal = Depends(require_permission("catalog.read")),
+) -> dict:
+    db.ensure_suppliers_schema()
+    conditions = ["1=1"]
+    params: list[Any] = []
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        conditions.append(
+            "(s.name ILIKE %s OR s.phone ILIKE %s OR s.store_name ILIKE %s OR s.store_address ILIKE %s)"
+        )
+        params.extend([like, like, like, like])
+    if is_active is not None:
+        conditions.append("s.is_active = %s")
+        params.append(is_active)
+
+    where_sql = " AND ".join(conditions)
+    rows = db.query(
+        f"""
+        SELECT
+          s.*,
+          COUNT(p.id)::int AS products_count
+        FROM public.suppliers s
+        LEFT JOIN public.products p ON p.supplier_id = s.id
+        WHERE {where_sql}
+        GROUP BY s.id
+        ORDER BY s.is_active DESC, s.created_at DESC
+        """,
+        tuple(params),
+        actor_id=staff.id,
+    )
+    return {"success": True, "data": serialize_rows(rows)}
+
+
+@router.get("/suppliers/{supplier_id}")
+def get_supplier_detail(
+    supplier_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.read")),
+) -> dict:
+    db.ensure_suppliers_schema()
+    supplier = db.query_one(
+        """
+        SELECT s.*, COUNT(p.id)::int AS products_count
+        FROM public.suppliers s
+        LEFT JOIN public.products p ON p.supplier_id = s.id
+        WHERE s.id = %s
+        GROUP BY s.id
+        """,
+        (supplier_id,),
+        actor_id=staff.id,
+    )
+    if not supplier:
+        raise HTTPException(status_code=404, detail="المورد غير موجود")
+
+    products = db.query(
+        """
+        SELECT id, sku, name, name_ar, name_en, price, sale_price, cost_price, stock, thumbnail, is_active
+        FROM public.products
+        WHERE supplier_id = %s
+        ORDER BY created_at DESC
+        """,
+        (supplier_id,),
+        actor_id=staff.id,
+    )
+    return {
+        "success": True,
+        "data": serialize_row(supplier),
+        "products": serialize_rows(products),
+    }
+
+
+@router.post("/suppliers")
+def create_supplier(
+    payload: SupplierPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    db.ensure_suppliers_schema()
+    name, phone, store_name, store_address, notes = _validate_supplier_fields(payload)
+    row = db.query_one(
+        """
+        INSERT INTO public.suppliers (name, phone, store_name, store_address, notes, is_active)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        RETURNING *
+        """,
+        (name, phone, store_name, store_address, notes, payload.is_active),
+        actor_id=staff.id,
+    )
+    db.audit(staff.id, "supplier.created", "supplier", row["id"], new_data=row)
+    out = serialize_row(row) or {}
+    out.setdefault("products_count", 0)
+    return {"success": True, "data": out}
+
+
+@router.put("/suppliers/{supplier_id}")
+def update_supplier(
+    supplier_id: str,
+    payload: SupplierPayload,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    name, phone, store_name, store_address, notes = _validate_supplier_fields(payload)
+    row = db.query_one(
+        """
+        UPDATE public.suppliers
+        SET name = %s, phone = %s, store_name = %s, store_address = %s,
+            notes = %s, is_active = %s, updated_at = NOW()
+        WHERE id = %s
+        RETURNING *
+        """,
+        (name, phone, store_name, store_address, notes, payload.is_active, supplier_id),
+        actor_id=staff.id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="المورد غير موجود")
+    db.audit(staff.id, "supplier.updated", "supplier", supplier_id, new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.delete("/suppliers/{supplier_id}")
+def delete_supplier(
+    supplier_id: str,
+    staff: StaffPrincipal = Depends(require_permission("catalog.write")),
+) -> dict:
+    deleted = db.query_one(
+        "DELETE FROM public.suppliers WHERE id = %s RETURNING id, name, store_name",
+        (supplier_id,),
+        actor_id=staff.id,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="المورد غير موجود")
+    db.audit(staff.id, "supplier.deleted", "supplier", supplier_id, old_data=deleted)
+    return {"success": True, "id": supplier_id}
+
+
 # ==================== PRODUCTS ====================
 @router.get("/products")
 def list_products(
     search: Optional[str] = None,
     category_id: Optional[str] = None,
     brand_id: Optional[str] = None,
+    supplier_id: Optional[str] = None,
     is_featured: Optional[bool] = None,
     is_yemeni: Optional[bool] = None,
     on_sale: Optional[bool] = None,
@@ -298,19 +463,27 @@ def list_products(
     page_size: int = Query(default=20, ge=1, le=200),
     staff: StaffPrincipal = Depends(require_permission("catalog.read")),
 ) -> dict:
+    db.ensure_suppliers_schema()
     conditions = ["1=1"]
     params: list[Any] = []
 
     if search:
         like = f"%{search.strip()}%"
-        conditions.append("(p.name ILIKE %s OR p.name_ar ILIKE %s OR p.name_en ILIKE %s OR p.sku ILIKE %s)")
-        params.extend([like, like, like, like])
+        conditions.append(
+            "(p.name ILIKE %s OR p.name_ar ILIKE %s OR p.name_en ILIKE %s OR p.sku ILIKE %s OR s.name ILIKE %s OR s.store_name ILIKE %s)"
+        )
+        params.extend([like, like, like, like, like, like])
     if category_id:
         conditions.append("p.category_id = %s")
         params.append(category_id)
     if brand_id:
         conditions.append("p.brand_id = %s")
         params.append(brand_id)
+    if supplier_id == "none":
+        conditions.append("p.supplier_id IS NULL")
+    elif supplier_id:
+        conditions.append("p.supplier_id = %s")
+        params.append(supplier_id)
     if is_featured is not None:
         conditions.append("p.is_featured = %s")
         params.append(is_featured)
@@ -331,7 +504,12 @@ def list_products(
 
     where_sql = " AND ".join(conditions)
     count_row = db.query_one(
-        f"SELECT COUNT(*)::int AS total FROM public.products p WHERE {where_sql}",
+        f"""
+        SELECT COUNT(*)::int AS total
+        FROM public.products p
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
+        WHERE {where_sql}
+        """,
         tuple(params),
         actor_id=staff.id,
     )
@@ -344,10 +522,13 @@ def list_products(
           p.*,
           c.name AS category_name, c.name_ar AS category_name_ar,
           b.name AS brand_name, b.name_ar AS brand_name_ar,
+          s.name AS supplier_name, s.phone AS supplier_phone,
+          s.store_name AS supplier_store_name, s.store_address AS supplier_store_address,
           (SELECT COUNT(*)::int FROM public.product_variations pv WHERE pv.product_id = p.id) AS variations_count
         FROM public.products p
         LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN public.brands b ON b.id = p.brand_id
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
         WHERE {where_sql}
         ORDER BY p.created_at DESC
         LIMIT %s OFFSET %s
@@ -365,13 +546,17 @@ def get_product_detail(
     product_id: str,
     staff: StaffPrincipal = Depends(require_permission("catalog.read")),
 ) -> dict:
+    db.ensure_suppliers_schema()
     product = db.query_one(
         """
         SELECT p.*, c.name AS category_name, c.name_ar AS category_name_ar,
-               b.name AS brand_name, b.name_ar AS brand_name_ar
+               b.name AS brand_name, b.name_ar AS brand_name_ar,
+               s.name AS supplier_name, s.phone AS supplier_phone,
+               s.store_name AS supplier_store_name, s.store_address AS supplier_store_address
         FROM public.products p
         LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN public.brands b ON b.id = p.brand_id
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
         WHERE p.id = %s
         """,
         (product_id,),
@@ -414,23 +599,25 @@ def create_product(
     payload: ProductPayload,
     staff: StaffPrincipal = Depends(require_permission("catalog.write")),
 ) -> dict:
+    db.ensure_suppliers_schema()
     if payload.sale_price is not None and payload.sale_price >= payload.price:
         raise HTTPException(status_code=400, detail="سعر العرض يجب أن يكون أقل من السعر الأساسي")
 
     images = payload.images or ([payload.thumbnail] if payload.thumbnail else [])
     thumbnail = payload.thumbnail or (images[0] if images else None)
     prepared_attrs = prepare_attributes_for_storage(payload.attributes, payload.color_media)
+    clean_supplier_id = (payload.supplier_id or "").strip() or None
 
     with db.transaction(actor_id=staff.id) as conn:
         row = conn.execute(
             """
             INSERT INTO public.products (
               sku, name, name_ar, name_en, description, description_ar, description_en,
-              price, sale_price, cost_price, category_id, brand_id,
+              price, sale_price, cost_price, category_id, brand_id, supplier_id,
               stock, low_stock_threshold, has_variations, thumbnail, images,
               is_featured, is_yemeni, is_active, attributes
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING *
             """,
             (
@@ -446,6 +633,7 @@ def create_product(
                 payload.cost_price,
                 payload.category_id or None,
                 payload.brand_id or None,
+                clean_supplier_id,
                 payload.stock,
                 payload.low_stock_threshold,
                 payload.has_variations,
@@ -467,7 +655,13 @@ def create_product(
                 (row["id"], payload.stock, payload.stock, staff.id),
             )
 
-    db.audit(staff.id, "product.created", "product", row["id"], new_data={"name": payload.name, "price": payload.price})
+    db.audit(
+        staff.id,
+        "product.created",
+        "product",
+        row["id"],
+        new_data={"name": payload.name, "price": payload.price, "supplier_id": clean_supplier_id},
+    )
     return {"success": True, "data": hydrate_product_color_and_attributes(serialize_row(row) or {})}
 
 
@@ -477,12 +671,14 @@ def update_product(
     payload: ProductPayload,
     staff: StaffPrincipal = Depends(require_permission("catalog.write")),
 ) -> dict:
+    db.ensure_suppliers_schema()
     if payload.sale_price is not None and payload.sale_price >= payload.price:
         raise HTTPException(status_code=400, detail="سعر العرض يجب أن يكون أقل من السعر الأساسي")
 
     images = payload.images or ([payload.thumbnail] if payload.thumbnail else [])
     thumbnail = payload.thumbnail or (images[0] if images else None)
     prepared_attrs = prepare_attributes_for_storage(payload.attributes, payload.color_media)
+    clean_supplier_id = (payload.supplier_id or "").strip() or None
 
     with db.transaction(actor_id=staff.id) as conn:
         prev = conn.execute(
@@ -498,7 +694,7 @@ def update_product(
             SET sku = %s, name = %s, name_ar = %s, name_en = %s,
                 description = %s, description_ar = %s, description_en = %s,
                 price = %s, sale_price = %s, cost_price = %s,
-                category_id = %s, brand_id = %s, stock = %s, low_stock_threshold = %s,
+                category_id = %s, brand_id = %s, supplier_id = %s, stock = %s, low_stock_threshold = %s,
                 has_variations = %s, thumbnail = %s, images = %s,
                 is_featured = %s, is_yemeni = %s, is_active = %s, attributes = %s, updated_at = NOW()
             WHERE id = %s
@@ -517,6 +713,7 @@ def update_product(
                 payload.cost_price,
                 payload.category_id or None,
                 payload.brand_id or None,
+                clean_supplier_id,
                 payload.stock,
                 payload.low_stock_threshold,
                 payload.has_variations,
@@ -541,7 +738,13 @@ def update_product(
                 (product_id, delta, int(payload.stock), staff.id),
             )
 
-    db.audit(staff.id, "product.updated", "product", product_id, new_data={"name": payload.name, "price": payload.price})
+    db.audit(
+        staff.id,
+        "product.updated",
+        "product",
+        product_id,
+        new_data={"name": payload.name, "price": payload.price, "supplier_id": clean_supplier_id},
+    )
     return {"success": True, "data": hydrate_product_color_and_attributes(serialize_row(row) or {})}
 
 
