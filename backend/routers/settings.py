@@ -12,6 +12,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from backend.cache import catalog_cache, invalidate_storefront_cache
 from backend.config import settings
 from backend.db import adapt_jsonb, db
 from backend.helpers import build_pagination, serialize_row, serialize_rows
@@ -25,9 +26,11 @@ from backend.security import StaffPrincipal, extract_token, get_current_staff, d
 from backend.uploads import (
     ALLOWED_UPLOAD_BUCKETS,
     PRIVATE_BUCKETS,
+    check_r2_storage_health,
     load_media_from_postgres,
     resolve_private_media_path,
     resolve_public_media_path,
+    s3_get_object,
     save_validated_image,
     stream_read_upload,
     verify_private_media_signature,
@@ -69,10 +72,98 @@ def readiness_health() -> JSONResponse:
     )
 
 
+def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str, Any]:
+    """Summarize Neon DB footprint, Cloudflare R2 status, and Edge/Origin cache metrics."""
+    neon_quota_mb = float(settings.neon_free_quota_mb)
+    db_size_bytes = 0
+    media_bytes = 0
+    media_count = 0
+    customers_count = 0
+    active_products_count = 0
+
+    if db.mode == "postgres":
+        try:
+            row = db.query_one(
+                """
+                SELECT
+                  pg_database_size(current_database())::bigint AS db_size_bytes,
+                  (SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM public.media_files) AS media_bytes,
+                  (SELECT COUNT(*)::int FROM public.media_files) AS media_count,
+                  (SELECT COUNT(*)::int FROM public.profiles WHERE role = 'customer') AS customers_count,
+                  (SELECT COUNT(*)::int FROM public.products WHERE is_active = true) AS active_products_count
+                """
+            )
+            if row:
+                db_size_bytes = int(row.get("db_size_bytes") or 0)
+                media_bytes = int(row.get("media_bytes") or 0)
+                media_count = int(row.get("media_count") or 0)
+                customers_count = int(row.get("customers_count") or 0)
+                active_products_count = int(row.get("active_products_count") or 0)
+        except Exception:
+            pass
+
+    db_size_mb = round(db_size_bytes / (1024 * 1024), 2)
+    media_mb = round(media_bytes / (1024 * 1024), 2)
+    neon_usage_pct = round(min(100.0, (db_size_mb / neon_quota_mb) * 100), 1) if neon_quota_mb > 0 else 0.0
+
+    storage_info: dict[str, Any] = {
+        "backend": settings.media_storage_backend,
+        "r2_configured": settings.s3_storage_enabled,
+        "r2_bucket": settings.s3_bucket or None,
+        "r2_public_cdn_url": settings.s3_public_base_url or None,
+        "r2_free_quota_gb": settings.r2_free_quota_gb,
+        "webp_optimization": settings.media_webp_optimize,
+        "cdn_base_url": settings.cdn_base_url or None,
+        "cloudflare_purge_enabled": settings.cloudflare_purge_enabled,
+        "db_size_bytes": db_size_bytes,
+        "db_size_mb": db_size_mb,
+        "neon_free_quota_mb": neon_quota_mb,
+        "neon_usage_percent": neon_usage_pct,
+        "pg_media_files_count": media_count,
+        "pg_media_files_mb": media_mb,
+        "customers_count": customers_count,
+        "active_products_count": active_products_count,
+        "migration_recommended": bool(media_count > 0 and settings.s3_storage_enabled),
+    }
+    if probe_r2:
+        storage_info["r2_probe"] = check_r2_storage_health()
+
+    return {
+        "storage": storage_info,
+        "cache": catalog_cache.stats(),
+    }
+
+
 @router.get("/system/status")
-def system_status(staff: StaffPrincipal = Depends(require_permission("settings.read"))) -> dict:
+def system_status(
+    probe_r2: bool = Query(default=False),
+    staff: StaffPrincipal = Depends(require_permission("settings.read")),
+) -> dict:
     health = db.check_health()
-    return {"success": True, "data": health}
+    telemetry = _collect_storage_and_cache_telemetry(probe_r2=probe_r2)
+    return {"success": True, "data": {**health, **telemetry}}
+
+
+@router.get("/storage/status")
+def storage_status(
+    probe_r2: bool = Query(default=False),
+    staff: StaffPrincipal = Depends(require_permission("settings.read")),
+) -> dict:
+    return {"success": True, "data": _collect_storage_and_cache_telemetry(probe_r2=probe_r2)}
+
+
+@router.post("/cache/purge")
+def purge_storefront_cache_endpoint(
+    staff: StaffPrincipal = Depends(require_permission("settings.write")),
+) -> dict:
+    cleared = invalidate_storefront_cache()
+    db.audit(staff.id, "purge", "storefront_cache", None, None, {"cleared_entries": cleared})
+    return {
+        "success": True,
+        "cleared_entries": cleared,
+        "cache": catalog_cache.stats(),
+        "cloudflare_purge_dispatched": settings.cloudflare_purge_enabled,
+    }
 
 
 @router.get("/settings")
@@ -351,6 +442,7 @@ def serve_public_media(bucket: str, filename: str, request: Request) -> Response
     cache_headers = {
         "Cache-Control": "public, max-age=31536000, immutable",
         "CDN-Cache-Control": "public, max-age=31536000, immutable",
+        "Cloudflare-CDN-Cache-Control": "public, max-age=31536000, immutable",
         "Vercel-CDN-Cache-Control": "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
     }
@@ -359,17 +451,24 @@ def serve_public_media(bucket: str, filename: str, request: Request) -> Response
     if filepath:
         return FileResponse(path=str(filepath), headers=cache_headers)
 
-    pg_media = load_media_from_postgres(bucket, filename)
-    if pg_media and not pg_media.get("is_private"):
+    media_obj = None
+    if settings.s3_storage_enabled and settings.media_storage_backend == "s3":
+        media_obj = s3_get_object(bucket, filename)
+    if media_obj is None:
+        media_obj = load_media_from_postgres(bucket, filename)
+    if media_obj is None and settings.s3_storage_enabled and settings.media_storage_backend != "s3":
+        media_obj = s3_get_object(bucket, filename)
+
+    if media_obj and not media_obj.get("is_private"):
         headers = dict(cache_headers)
-        if pg_media.get("sha256"):
-            etag = f'"{pg_media["sha256"]}"'
+        if media_obj.get("sha256"):
+            etag = f'"{media_obj["sha256"]}"'
             headers["ETag"] = etag
             if request.headers.get("if-none-match", "").strip() == etag:
                 return Response(status_code=304, headers=headers)
         return Response(
-            content=pg_media["data"],
-            media_type=str(pg_media["content_type"]),
+            content=media_obj["data"],
+            media_type=str(media_obj["content_type"]),
             headers=headers,
         )
 
@@ -407,25 +506,28 @@ def serve_private_media(
     if not authorized:
         raise HTTPException(status_code=403, detail="غير مصرح بالوصول إلى هذا الملف")
 
+    private_headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+
     filepath = resolve_private_media_path(bucket, filename)
     if filepath:
-        return FileResponse(
-            path=str(filepath),
-            headers={
-                "Cache-Control": "private, max-age=300",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+        return FileResponse(path=str(filepath), headers=private_headers)
 
-    pg_media = load_media_from_postgres(bucket, filename)
-    if pg_media:
+    media_obj = None
+    if settings.s3_storage_enabled and settings.media_storage_backend == "s3":
+        media_obj = s3_get_object(bucket, filename)
+    if media_obj is None:
+        media_obj = load_media_from_postgres(bucket, filename)
+    if media_obj is None and settings.s3_storage_enabled and settings.media_storage_backend != "s3":
+        media_obj = s3_get_object(bucket, filename)
+
+    if media_obj:
         return Response(
-            content=pg_media["data"],
-            media_type=str(pg_media["content_type"]),
-            headers={
-                "Cache-Control": "private, max-age=300",
-                "X-Content-Type-Options": "nosniff",
-            },
+            content=media_obj["data"],
+            media_type=str(media_obj["content_type"]),
+            headers=private_headers,
         )
 
     raise HTTPException(status_code=404, detail="الملف غير موجود")

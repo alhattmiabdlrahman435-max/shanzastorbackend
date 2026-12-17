@@ -126,6 +126,13 @@ class Settings:
     s3_public_base_url: str
     s3_storage_enabled: bool
     media_storage_backend: str
+    media_webp_optimize: bool
+    cdn_base_url: str
+    cloudflare_zone_id: str
+    cloudflare_api_token: str
+    cloudflare_purge_enabled: bool
+    r2_free_quota_gb: float
+    neon_free_quota_mb: float
     uploads_dir: Path
     private_uploads_dir: Path
     templates_dir: Path
@@ -227,12 +234,23 @@ def load_settings() -> Settings:
     else:
         supabase_storage_enabled = bool(supabase_url and supabase_service_role_key)
 
-    s3_endpoint_url = os.getenv("S3_ENDPOINT_URL", "").strip().rstrip("/")
-    s3_bucket = os.getenv("S3_BUCKET", "").strip()
-    s3_access_key_id = os.getenv("S3_ACCESS_KEY_ID", "").strip()
-    s3_secret_access_key = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
-    s3_region = os.getenv("S3_REGION", "auto").strip() or "auto"
-    s3_public_base_url = os.getenv("S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    r2_account_id = os.getenv("R2_ACCOUNT_ID", "").strip()
+    s3_endpoint_url = (
+        os.getenv("S3_ENDPOINT_URL", "").strip()
+        or os.getenv("R2_ENDPOINT_URL", "").strip()
+        or (f"https://{r2_account_id}.r2.cloudflarestorage.com" if r2_account_id else "")
+    ).rstrip("/")
+    s3_bucket = os.getenv("S3_BUCKET", "").strip() or os.getenv("R2_BUCKET", "").strip()
+    s3_access_key_id = (
+        os.getenv("S3_ACCESS_KEY_ID", "").strip() or os.getenv("R2_ACCESS_KEY_ID", "").strip()
+    )
+    s3_secret_access_key = (
+        os.getenv("S3_SECRET_ACCESS_KEY", "").strip() or os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
+    )
+    s3_region = os.getenv("S3_REGION", "").strip() or os.getenv("R2_REGION", "").strip() or "auto"
+    s3_public_base_url = (
+        os.getenv("S3_PUBLIC_BASE_URL", "").strip() or os.getenv("R2_PUBLIC_BASE_URL", "").strip()
+    ).rstrip("/")
     s3_storage_enabled = bool(s3_endpoint_url and s3_bucket and s3_access_key_id and s3_secret_access_key)
 
     database_url = os.getenv("DATABASE_URL", "").strip()
@@ -249,6 +267,20 @@ def load_settings() -> Settings:
         media_storage_backend = "postgres"
     else:
         media_storage_backend = "local"
+
+    webp_flag = os.getenv("MEDIA_WEBP_OPTIMIZE", "true").strip().lower()
+    media_webp_optimize = webp_flag not in ("false", "0", "no")
+
+    cdn_base_url = (
+        os.getenv("CDN_BASE_URL", "").strip().rstrip("/")
+        or (f"https://{paas_hosts[0]}" if paas_hosts else "")
+    )
+    cloudflare_zone_id = os.getenv("CLOUDFLARE_ZONE_ID", "").strip()
+    cloudflare_api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    cloudflare_purge_enabled = bool(cloudflare_zone_id and cloudflare_api_token and cdn_base_url)
+
+    r2_free_quota_gb = max(1.0, float(os.getenv("R2_FREE_QUOTA_GB", "10.0")))
+    neon_free_quota_mb = max(64.0, float(os.getenv("NEON_FREE_QUOTA_MB", "512.0")))
 
     return Settings(
         app_env=app_env,
@@ -274,6 +306,13 @@ def load_settings() -> Settings:
         s3_public_base_url=s3_public_base_url,
         s3_storage_enabled=s3_storage_enabled,
         media_storage_backend=media_storage_backend,
+        media_webp_optimize=media_webp_optimize,
+        cdn_base_url=cdn_base_url,
+        cloudflare_zone_id=cloudflare_zone_id,
+        cloudflare_api_token=cloudflare_api_token,
+        cloudflare_purge_enabled=cloudflare_purge_enabled,
+        r2_free_quota_gb=r2_free_quota_gb,
+        neon_free_quota_mb=neon_free_quota_mb,
         uploads_dir=uploads_dir,
         private_uploads_dir=private_uploads_dir,
         templates_dir=BASE_DIR / "templates",

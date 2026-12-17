@@ -245,6 +245,7 @@ function shanzaApp() {
     customerResetCode: null,
     allProductsPicker: [],
     systemStatus: null,
+    systemActionBusy: false,
     showProfileModal: false,
     profileForm: { full_name: '', phone: '', avatar_url: '' },
     passwordForm: { current_password: '', new_password: '' },
@@ -3092,6 +3093,46 @@ function shanzaApp() {
 
     openEditStaffModal(s) {
       this.staffEditModal = { open: true, staff: s, role: s.role, is_blocked: s.is_blocked, blocked_reason: s.blocked_reason || '' };
+    },
+
+    async refreshSystemStatus(probeR2 = false) {
+      this.systemActionBusy = true;
+      try {
+        const res = await this.api(`/api/system/status${probeR2 ? '?probe_r2=true' : ''}`);
+        this.systemStatus = res.data;
+        if (probeR2) {
+          const probe = res.data?.storage?.r2_probe;
+          if (probe?.configured && probe?.reachable) {
+            this.showToast(this.lang === 'ar' ? 'تم التحقق: اتصال Cloudflare R2 يعمل بنجاح' : 'Cloudflare R2 reachable');
+          } else if (probe?.configured) {
+            this.showToast(probe?.error || (this.lang === 'ar' ? 'تعذر الوصول إلى R2' : 'R2 unreachable'), 'error');
+          } else {
+            this.showToast(this.lang === 'ar' ? 'لم يتم ضبط متغيرات R2_ACCOUNT_ID / S3 بعد' : 'R2 env vars not configured yet', 'warning');
+          }
+        }
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.systemActionBusy = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    async purgeStorefrontEdgeCache() {
+      this.systemActionBusy = true;
+      try {
+        const res = await this.api('/api/cache/purge', { method: 'POST' });
+        await this.refreshSystemStatus(false);
+        this.showToast(
+          this.lang === 'ar'
+            ? `تم تحديث الكاش (الإصدار v${res.cache?.catalog_version || '1'})`
+            : `Storefront cache purged (v${res.cache?.catalog_version || '1'})`
+        );
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.systemActionBusy = false;
+      }
     },
 
     async saveStaffEdit() {

@@ -1,0 +1,14 @@
+name = "shanza-cdn"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[vars]
+ORIGIN_URL = "https://shanzastorbackend.vercel.app"
+
+# Bind your Cloudflare R2 bucket for zero-egress Edge image delivery at `/media/<bucket>/<filename>`.
+# Create once in Cloudflare Dashboard (R2 -> Create bucket `shanza-media`), or via:
+#   npx wrangler r2 bucket create shanza-media
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "shanza-media"

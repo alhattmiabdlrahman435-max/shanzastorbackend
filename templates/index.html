@@ -3330,31 +3330,93 @@
           </div>
 
           <!-- System Health Sub-tab -->
-          <div x-show="settingsSubTab === 'system'" class="ts-card p-6 space-y-4 text-xs">
-            <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">حالة اتصال PostgreSQL وهيكلة قاعدة البيانات
-            </h3>
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
-                <p class="text-[var(--ts-text-secondary)]">وضع قاعدة البيانات</p>
-                <p class="font-latin font-extrabold text-sm mt-1 text-[var(--ts-text-primary)]"
-                  x-text="systemStatus?.mode"></p>
+          <div x-show="settingsSubTab === 'system'" class="space-y-4 text-xs">
+            <div class="ts-card p-6 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">حالة اتصال PostgreSQL وهيكلة قاعدة البيانات</h3>
+                  <p class="text-[var(--ts-text-secondary)] mt-0.5">مراقبة استهلاك Neon (512 MB) وتخزين صور Cloudflare R2 (10 GB) وأداء كاش Edge CDN (`s-maxage`)</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" :disabled="systemActionBusy" @click="refreshSystemStatus(true)"
+                    class="ts-btn-secondary py-1.5 px-3 disabled:opacity-50">فحص اتصال R2 الفعلي</button>
+                  <button x-show="can('settings.write')" type="button" :disabled="systemActionBusy" @click="purgeStorefrontEdgeCache()"
+                    class="ts-btn-primary py-1.5 px-3 disabled:opacity-50">تحديث كاش المتجر</button>
+                </div>
               </div>
-              <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
-                <p class="text-[var(--ts-text-secondary)]">حالة الاتصال</p>
-                <p class="font-bold text-sm mt-1"
-                  :class="systemStatus?.connected ? 'text-[var(--ts-success)]' : 'text-[var(--ts-error)]'"
-                  x-text="systemStatus?.connected ? 'متصل بنجاح' : 'غير متصل'"></p>
+
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[var(--ts-text-secondary)]">وضع قاعدة البيانات</p>
+                  <p class="font-latin font-extrabold text-sm mt-1 text-[var(--ts-text-primary)]"
+                    x-text="systemStatus?.mode"></p>
+                </div>
+                <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[var(--ts-text-secondary)]">حالة الاتصال</p>
+                  <p class="font-bold text-sm mt-1"
+                    :class="systemStatus?.connected ? 'text-[var(--ts-success)]' : 'text-[var(--ts-error)]'"
+                    x-text="systemStatus?.connected ? 'متصل بنجاح' : 'غير متصل'"></p>
+                </div>
+                <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[var(--ts-text-secondary)]">اكتمال جداول SRS</p>
+                  <p class="font-bold text-sm mt-1"
+                    :class="systemStatus?.schema_ready ? 'text-[var(--ts-success)]' : 'text-[var(--ts-warning)]'"
+                    x-text="systemStatus?.schema_ready ? 'مكتملة 100%' : 'تحتاج تشغيل sql/'"></p>
+                </div>
               </div>
-              <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
-                <p class="text-[var(--ts-text-secondary)]">اكتمال جداول SRS</p>
-                <p class="font-bold text-sm mt-1"
-                  :class="systemStatus?.schema_ready ? 'text-[var(--ts-success)]' : 'text-[var(--ts-warning)]'"
-                  x-text="systemStatus?.schema_ready ? 'مكتملة 100%' : 'تحتاج تشغيل sql/'"></p>
+
+              <!-- Neon + Cloudflare R2 + CDN Telemetry -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+                <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-[var(--ts-text-primary)]">مساحة Neon Free (512 MB)</span>
+                    <span class="font-latin font-bold text-[var(--ts-primary)]"
+                      x-text="`${systemStatus?.storage?.db_size_mb ?? 0} MB`"></span>
+                  </div>
+                  <div class="w-full h-2 rounded-full bg-[var(--ts-surface)] overflow-hidden">
+                    <div class="h-full rounded-full transition-all"
+                      :class="(systemStatus?.storage?.neon_usage_percent || 0) > 80 ? 'bg-[var(--ts-error)]' : 'bg-[var(--ts-primary)]'"
+                      :style="`width: ${Math.min(100, systemStatus?.storage?.neon_usage_percent || 0)}%`"></div>
+                  </div>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`العملاء: ${systemStatus?.storage?.customers_count ?? 0} • صور داخل DB: ${systemStatus?.storage?.pg_media_files_count ?? 0} (${systemStatus?.storage?.pg_media_files_mb ?? 0} MB)`"></p>
+                </div>
+
+                <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-[var(--ts-text-primary)]">تخزين الصور (R2 / Media)</span>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                      :class="systemStatus?.storage?.r2_configured ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'"
+                      x-text="systemStatus?.storage?.r2_configured ? 'Cloudflare R2 مفعّل' : (systemStatus?.storage?.backend || 'local')"></span>
+                  </div>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin truncate"
+                    x-text="systemStatus?.storage?.r2_public_cdn_url || systemStatus?.storage?.r2_bucket || 'fallback: postgres / local'"></p>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="systemStatus?.storage?.webp_optimization ? 'ضغط WebP التلقائي: مفعّل (~50k صورة / 10GB)' : 'ضغط WebP: متوقف'"></p>
+                </div>
+
+                <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-[var(--ts-text-primary)]">كاش المتجر و Edge CDN</span>
+                    <span class="font-latin font-bold text-[var(--ts-primary)]"
+                      x-text="`v${systemStatus?.cache?.catalog_version ?? 1} • ${systemStatus?.cache?.hit_rate_percent ?? 0}% HIT`"></span>
+                  </div>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`الطلبات المحجوزة عن DB: ${(systemStatus?.cache?.hits || 0) + (systemStatus?.cache?.coalesced_waits || 0)} • دمج التزامن: ${systemStatus?.cache?.coalesced_waits || 0}`"></p>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`استهلاك الذاكرة للكاش: ${systemStatus?.cache?.ram_kb ?? 0} KB / ${systemStatus?.cache?.max_ram_mb ?? 8} MB`"></p>
+                </div>
               </div>
-            </div>
-            <div x-show="systemStatus?.missing_tables?.length"
-              class="p-3.5 rounded-2xl bg-[var(--ts-warning-soft)] text-[var(--ts-warning)] font-latin">
-              Missing tables: <span x-text="systemStatus?.missing_tables?.join(', ')"></span>
+
+              <div x-show="systemStatus?.storage?.migration_recommended"
+                class="p-3.5 rounded-2xl bg-[var(--ts-warning-soft)] text-[var(--ts-warning)] font-semibold">
+                يوجد <span x-text="systemStatus?.storage?.pg_media_files_count"></span> صورة مخزنة حالياً داخل قاعدة بيانات Neon. يمكنك نقلها إلى Cloudflare R2 عبر <code class="font-latin">python3 deploy/migrate_media_to_r2.py --prune-pg-media</code> لتوفير مساحة الـ 512 MB بالكامل لحسابات العملاء والطلبات.
+              </div>
+
+              <div x-show="systemStatus?.missing_tables?.length"
+                class="p-3.5 rounded-2xl bg-[var(--ts-warning-soft)] text-[var(--ts-warning)] font-latin">
+                Missing tables: <span x-text="systemStatus?.missing_tables?.join(', ')"></span>
+              </div>
             </div>
           </div>
         </section>

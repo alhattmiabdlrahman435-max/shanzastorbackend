@@ -6,9 +6,10 @@ import re
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from backend.cache import build_cached_json_response, catalog_cache
 from backend.db import db
 from backend.helpers import serialize_row, serialize_rows
 from backend.rate_limit import rate_limit
@@ -199,54 +200,98 @@ def list_in_app_messages(
 
 @router.get("/active")
 def list_active_client_messages(
+    request: Request,
     response: Response,
     trigger_event: Optional[str] = Query(default=None),
     governorate: Optional[str] = Query(default=None),
     customer: Optional[CustomerPrincipal] = Depends(get_optional_customer),
-) -> dict:
+) -> Any:
     """Public delivery endpoint consumed by SHANZA mobile/web app SDK."""
-    conditions = [
+    base_conditions = [
         "status = 'active'",
         "(starts_at IS NULL OR starts_at <= NOW())",
         "(ends_at IS NULL OR ends_at > NOW())",
     ]
-    params: list[Any] = []
-    if trigger_event and trigger_event in IN_APP_TRIGGERS:
-        conditions.append("trigger_event = %s")
-        params.append(trigger_event)
+    base_params: list[Any] = []
+    clean_trigger = trigger_event if (trigger_event and trigger_event in IN_APP_TRIGGERS) else None
+    if clean_trigger:
+        base_conditions.append("trigger_event = %s")
+        base_params.append(clean_trigger)
+
+    if customer is None:
+        cache_key = f"t={clean_trigger or 'any'}|g={governorate or 'none'}"
+
+        def _compute_public() -> dict[str, Any]:
+            conds = list(base_conditions)
+            params = list(base_params)
+            audience_clauses = ["target_audience = ANY(%s)"]
+            params.append(["all"])
+            if governorate:
+                audience_clauses.append("(target_audience = 'governorate' AND target_value = %s)")
+                params.append(governorate)
+            conds.append(f"({' OR '.join(audience_clauses)})")
+            rows = db.query(
+                f"""
+                SELECT id, campaign_name, layout, bg_color, text_color, title, body,
+                       portrait_image_url, landscape_image_url, same_landscape_image,
+                       primary_button_text, primary_button_text_color, primary_button_action,
+                       secondary_button_text, secondary_button_text_color, secondary_button_action,
+                       target_audience, target_value, trigger_event, frequency_limit, starts_at, ends_at
+                FROM public.in_app_messages
+                WHERE {' AND '.join(conds)}
+                ORDER BY updated_at DESC
+                LIMIT 20
+                """,
+                tuple(params),
+            )
+            return {"success": True, "data": serialize_rows(rows)}
+
+        _, raw_bytes, etag, tier = catalog_cache.get_or_compute(
+            "in_app_messages",
+            cache_key,
+            _compute_public,
+            ttl_seconds=30.0,
+            swr_seconds=60.0,
+        )
+        return build_cached_json_response(
+            request,
+            raw_bytes,
+            etag,
+            client_seconds=30,
+            edge_seconds=120,
+            swr_seconds=240,
+            origin_cache_tier=tier,
+        )
 
     allowed_audiences = ["all"]
-    if customer:
-        stats = db.query_one(
-            """
-            SELECT
-              COUNT(*)::int AS orders_count,
-              COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS total_spent
-            FROM public.orders
-            WHERE user_id = %s
-            """,
-            (customer.id,),
-            actor_id=customer.id,
-        ) or {}
-        orders_count = int(stats.get("orders_count") or 0)
-        total_spent = float(stats.get("total_spent") or 0)
-        if orders_count == 0:
-            allowed_audiences.append("new_customers")
-        if orders_count >= 3 or total_spent >= 100000:
-            allowed_audiences.append("vip_customers")
-        response.headers["Cache-Control"] = "private, no-store"
-    else:
-        response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+    stats = db.query_one(
+        """
+        SELECT
+          COUNT(*)::int AS orders_count,
+          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS total_spent
+        FROM public.orders
+        WHERE user_id = %s
+        """,
+        (customer.id,),
+        actor_id=customer.id,
+    ) or {}
+    orders_count = int(stats.get("orders_count") or 0)
+    total_spent = float(stats.get("total_spent") or 0)
+    if orders_count == 0:
+        allowed_audiences.append("new_customers")
+    if orders_count >= 3 or total_spent >= 100000:
+        allowed_audiences.append("vip_customers")
+    response.headers["Cache-Control"] = "private, no-store"
 
     audience_clauses = ["target_audience = ANY(%s)"]
+    params = list(base_params)
     params.append(allowed_audiences)
     if governorate:
         audience_clauses.append("(target_audience = 'governorate' AND target_value = %s)")
         params.append(governorate)
-    if customer:
-        audience_clauses.append("(target_audience = 'user' AND target_value = %s)")
-        params.append(customer.id)
-    conditions.append(f"({' OR '.join(audience_clauses)})")
+    audience_clauses.append("(target_audience = 'user' AND target_value = %s)")
+    params.append(customer.id)
+    base_conditions.append(f"({' OR '.join(audience_clauses)})")
 
     rows = db.query(
         f"""
@@ -256,7 +301,7 @@ def list_active_client_messages(
                secondary_button_text, secondary_button_text_color, secondary_button_action,
                target_audience, target_value, trigger_event, frequency_limit, starts_at, ends_at
         FROM public.in_app_messages
-        WHERE {' AND '.join(conditions)}
+        WHERE {' AND '.join(base_conditions)}
         ORDER BY updated_at DESC
         LIMIT 20
         """,

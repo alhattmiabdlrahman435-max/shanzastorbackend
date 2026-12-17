@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from backend.cache import build_cached_json_response, catalog_cache
 from backend.db import db
 from backend.helpers import (
     hydrate_product_color_and_attributes,
@@ -18,12 +19,31 @@ from backend.security import CustomerPrincipal, get_optional_customer
 
 router = APIRouter(prefix="/api/mobile", tags=["Mobile Storefront"])
 
-_PUBLIC_CACHE_HEADER = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
-
-
-def _set_public_cache(response: Response, seconds: int = 30, edge_seconds: int = 60) -> None:
-    response.headers["Cache-Control"] = (
-        f"public, max-age={seconds}, s-maxage={edge_seconds}, stale-while-revalidate={edge_seconds * 2}"
+def _cached_storefront_response(
+    request: Request,
+    *,
+    namespace: str,
+    cache_key: str,
+    compute_fn: Any,
+    origin_ttl: float,
+    client_seconds: int,
+    edge_seconds: int,
+) -> Response:
+    _, raw_bytes, etag, tier = catalog_cache.get_or_compute(
+        namespace,
+        cache_key,
+        compute_fn,
+        ttl_seconds=origin_ttl,
+        swr_seconds=origin_ttl * 2,
+    )
+    return build_cached_json_response(
+        request,
+        raw_bytes,
+        etag,
+        client_seconds=client_seconds,
+        edge_seconds=edge_seconds,
+        swr_seconds=edge_seconds * 2,
+        origin_cache_tier=tier,
     )
 
 PUBLIC_PRODUCT_COLUMNS = """
@@ -104,69 +124,99 @@ class ValidateCouponRequest(BaseModel):
 
 
 @router.get("/categories")
-def list_categories(response: Response, parent_id: Optional[str] = None) -> dict[str, Any]:
-    _set_public_cache(response, seconds=60, edge_seconds=180)
-    if parent_id:
-        rows = db.query(
-            """
-            SELECT * FROM public.categories
-            WHERE is_active = true AND parent_id = %s
-            ORDER BY sort_order ASC, name ASC
-            """,
-            (parent_id,),
-        )
-    else:
-        rows = db.query(
-            """
-            SELECT * FROM public.categories
-            WHERE is_active = true
-            ORDER BY sort_order ASC, name ASC
-            """
-        )
-    return {"success": True, "data": serialize_rows(rows)}
+def list_categories(request: Request, parent_id: Optional[str] = None) -> Response:
+    def _compute() -> dict[str, Any]:
+        if parent_id:
+            rows = db.query(
+                """
+                SELECT * FROM public.categories
+                WHERE is_active = true AND parent_id = %s
+                ORDER BY sort_order ASC, name ASC
+                """,
+                (parent_id,),
+            )
+        else:
+            rows = db.query(
+                """
+                SELECT * FROM public.categories
+                WHERE is_active = true
+                ORDER BY sort_order ASC, name ASC
+                """
+            )
+        return {"success": True, "data": serialize_rows(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="categories",
+        cache_key=f"parent={parent_id or 'all'}",
+        compute_fn=_compute,
+        origin_ttl=45.0,
+        client_seconds=60,
+        edge_seconds=300,
+    )
 
 
 @router.get("/brands")
-def list_brands(response: Response, featured: Optional[bool] = None) -> dict[str, Any]:
-    _set_public_cache(response, seconds=60, edge_seconds=180)
-    if featured is True:
-        rows = db.query(
-            """
-            SELECT * FROM public.brands
-            WHERE is_active = true AND is_featured = true
-            ORDER BY name ASC
-            """
-        )
-    else:
-        rows = db.query(
-            """
-            SELECT * FROM public.brands
-            WHERE is_active = true
-            ORDER BY is_featured DESC, name ASC
-            """
-        )
-    return {"success": True, "data": serialize_rows(rows)}
+def list_brands(request: Request, featured: Optional[bool] = None) -> Response:
+    def _compute() -> dict[str, Any]:
+        if featured is True:
+            rows = db.query(
+                """
+                SELECT * FROM public.brands
+                WHERE is_active = true AND is_featured = true
+                ORDER BY name ASC
+                """
+            )
+        else:
+            rows = db.query(
+                """
+                SELECT * FROM public.brands
+                WHERE is_active = true
+                ORDER BY is_featured DESC, name ASC
+                """
+            )
+        return {"success": True, "data": serialize_rows(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="brands",
+        cache_key=f"featured={featured}",
+        compute_fn=_compute,
+        origin_ttl=45.0,
+        client_seconds=60,
+        edge_seconds=300,
+    )
 
 
 @router.get("/banners")
-def list_banners(response: Response) -> dict[str, Any]:
-    _set_public_cache(response, seconds=60, edge_seconds=120)
-    rows = db.query(
-        """
-        SELECT *
-        FROM public.banners
-        WHERE is_active = true
-          AND (start_date IS NULL OR start_date <= NOW())
-          AND (end_date IS NULL OR end_date >= NOW())
-        ORDER BY sort_order ASC, created_at DESC
-        """
+def list_banners(request: Request) -> Response:
+    def _compute() -> dict[str, Any]:
+        rows = db.query(
+            """
+            SELECT *
+            FROM public.banners
+            WHERE is_active = true
+              AND (start_date IS NULL OR start_date <= NOW())
+              AND (end_date IS NULL OR end_date >= NOW())
+            ORDER BY sort_order ASC, created_at DESC
+            """
+        )
+        return {"success": True, "data": serialize_rows(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="banners",
+        cache_key="active",
+        compute_fn=_compute,
+        origin_ttl=30.0,
+        client_seconds=60,
+        edge_seconds=180,
     )
-    return {"success": True, "data": serialize_rows(rows)}
 
 
 @router.get("/products")
 def list_products(
-    response: Response,
+    request: Request,
     category_id: Optional[str] = None,
     brand_id: Optional[str] = None,
     is_featured: Optional[bool] = None,
@@ -181,218 +231,297 @@ def list_products(
     ascending: bool = False,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-) -> dict[str, Any]:
-    _set_public_cache(response, seconds=20, edge_seconds=45)
-    conditions = ["p.is_active = true"]
-    params: list[Any] = []
-
-    if category_id:
-        conditions.append("p.category_id = %s")
-        params.append(category_id)
-    if brand_id:
-        conditions.append("p.brand_id = %s")
-        params.append(brand_id)
-    if is_featured is True:
-        conditions.append("p.is_featured = true")
-    if is_yemeni is not None:
-        conditions.append("p.is_yemeni = %s")
-        params.append(is_yemeni)
-    if on_sale is True:
-        conditions.append("p.sale_price IS NOT NULL AND p.sale_price < p.price")
-    if in_stock is True:
-        conditions.append("p.stock > 0")
-    if min_price is not None:
-        conditions.append("COALESCE(p.sale_price, p.price) >= %s")
-        params.append(min_price)
-    if max_price is not None:
-        conditions.append("COALESCE(p.sale_price, p.price) <= %s")
-        params.append(max_price)
-    if min_rating is not None:
-        conditions.append("p.rating >= %s")
-        params.append(min_rating)
-    if search and search.strip():
-        like = f"%{search.strip()}%"
-        conditions.append(
-            """(
-              p.name ILIKE %s OR COALESCE(p.name_ar, '') ILIKE %s OR COALESCE(p.name_en, '') ILIKE %s
-              OR COALESCE(p.description, '') ILIKE %s OR COALESCE(p.description_ar, '') ILIKE %s
-              OR COALESCE(p.description_en, '') ILIKE %s OR COALESCE(p.sku, '') ILIKE %s
-            )"""
-        )
-        params.extend([like] * 7)
-
-    order_expr = _ALLOWED_SORT_COLUMNS.get(sort_by, "p.created_at")
-    direction = "ASC" if ascending else "DESC"
-    where_sql = " AND ".join(conditions)
-
-    rows = db.query(
-        f"""
-        SELECT {PUBLIC_PRODUCT_COLUMNS},
-               c.name AS _cat_name, c.name_ar AS _cat_name_ar, c.name_en AS _cat_name_en,
-               b.name AS _brand_name, b.name_ar AS _brand_name_ar, b.name_en AS _brand_name_en
-        FROM public.products p
-        LEFT JOIN public.categories c ON c.id = p.category_id
-        LEFT JOIN public.brands b ON b.id = p.brand_id
-        WHERE {where_sql}
-        ORDER BY {order_expr} {direction}, p.created_at DESC
-        LIMIT %s OFFSET %s
-        """,
-        (*params, limit, offset),
+) -> Response:
+    clean_search = search.strip().lower() if search and search.strip() else ""
+    key = (
+        f"c={category_id}|b={brand_id}|f={is_featured}|y={is_yemeni}|s={on_sale}|"
+        f"st={in_stock}|minp={min_price}|maxp={max_price}|minr={min_rating}|"
+        f"q={clean_search}|sb={sort_by}|asc={ascending}|l={limit}|o={offset}"
     )
-    return {"success": True, "data": _hydrate_products(rows)}
+
+    def _compute() -> dict[str, Any]:
+        conditions = ["p.is_active = true"]
+        params: list[Any] = []
+
+        if category_id:
+            conditions.append("p.category_id = %s")
+            params.append(category_id)
+        if brand_id:
+            conditions.append("p.brand_id = %s")
+            params.append(brand_id)
+        if is_featured is True:
+            conditions.append("p.is_featured = true")
+        if is_yemeni is not None:
+            conditions.append("p.is_yemeni = %s")
+            params.append(is_yemeni)
+        if on_sale is True:
+            conditions.append("p.sale_price IS NOT NULL AND p.sale_price < p.price")
+        if in_stock is True:
+            conditions.append("p.stock > 0")
+        if min_price is not None:
+            conditions.append("COALESCE(p.sale_price, p.price) >= %s")
+            params.append(min_price)
+        if max_price is not None:
+            conditions.append("COALESCE(p.sale_price, p.price) <= %s")
+            params.append(max_price)
+        if min_rating is not None:
+            conditions.append("p.rating >= %s")
+            params.append(min_rating)
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            conditions.append(
+                """(
+                  p.name ILIKE %s OR COALESCE(p.name_ar, '') ILIKE %s OR COALESCE(p.name_en, '') ILIKE %s
+                  OR COALESCE(p.description, '') ILIKE %s OR COALESCE(p.description_ar, '') ILIKE %s
+                  OR COALESCE(p.description_en, '') ILIKE %s OR COALESCE(p.sku, '') ILIKE %s
+                )"""
+            )
+            params.extend([like] * 7)
+
+        order_expr = _ALLOWED_SORT_COLUMNS.get(sort_by, "p.created_at")
+        direction = "ASC" if ascending else "DESC"
+        where_sql = " AND ".join(conditions)
+
+        rows = db.query(
+            f"""
+            SELECT {PUBLIC_PRODUCT_COLUMNS},
+                   c.name AS _cat_name, c.name_ar AS _cat_name_ar, c.name_en AS _cat_name_en,
+                   b.name AS _brand_name, b.name_ar AS _brand_name_ar, b.name_en AS _brand_name_en
+            FROM public.products p
+            LEFT JOIN public.categories c ON c.id = p.category_id
+            LEFT JOIN public.brands b ON b.id = p.brand_id
+            WHERE {where_sql}
+            ORDER BY {order_expr} {direction}, p.created_at DESC
+            LIMIT %s OFFSET %s
+            """,
+            (*params, limit, offset),
+        )
+        return {"success": True, "data": _hydrate_products(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="products",
+        cache_key=key,
+        compute_fn=_compute,
+        origin_ttl=15.0,
+        client_seconds=20,
+        edge_seconds=60,
+    )
 
 
 @router.get("/products/{product_id}")
-def get_product_detail(product_id: str, response: Response) -> dict[str, Any]:
-    _set_public_cache(response, seconds=30, edge_seconds=60)
-    row = db.query_one(
-        f"""
-        SELECT {PUBLIC_PRODUCT_COLUMNS},
-               c.name AS _cat_name, c.name_ar AS _cat_name_ar, c.name_en AS _cat_name_en,
-               b.name AS _brand_name, b.name_ar AS _brand_name_ar, b.name_en AS _brand_name_en
-        FROM public.products p
-        LEFT JOIN public.categories c ON c.id = p.category_id
-        LEFT JOIN public.brands b ON b.id = p.brand_id
-        WHERE p.id = %s AND p.is_active = true
-        """,
-        (product_id,),
+def get_product_detail(product_id: str, request: Request) -> Response:
+    def _compute() -> dict[str, Any]:
+        row = db.query_one(
+            f"""
+            SELECT {PUBLIC_PRODUCT_COLUMNS},
+                   c.name AS _cat_name, c.name_ar AS _cat_name_ar, c.name_en AS _cat_name_en,
+                   b.name AS _brand_name, b.name_ar AS _brand_name_ar, b.name_en AS _brand_name_en
+            FROM public.products p
+            LEFT JOIN public.categories c ON c.id = p.category_id
+            LEFT JOIN public.brands b ON b.id = p.brand_id
+            WHERE p.id = %s AND p.is_active = true
+            """,
+            (product_id,),
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="المنتج غير موجود")
+        return {"success": True, "data": _hydrate_products([row])[0]}
+
+    return _cached_storefront_response(
+        request,
+        namespace="products",
+        cache_key=f"detail:{product_id}",
+        compute_fn=_compute,
+        origin_ttl=15.0,
+        client_seconds=30,
+        edge_seconds=60,
     )
-    if not row:
-        raise HTTPException(status_code=404, detail="المنتج غير موجود")
-    return {"success": True, "data": _hydrate_products([row])[0]}
 
 
 @router.get("/products/{product_id}/reviews")
 def get_product_reviews(
     product_id: str,
+    request: Request,
     page: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
-) -> dict[str, Any]:
-    offset = page * limit
-    rows = db.query(
-        """
-        SELECT r.*, p.full_name AS _user_name, p.avatar_url AS _user_avatar
-        FROM public.reviews r
-        LEFT JOIN public.profiles p ON p.id = r.user_id
-        WHERE r.product_id = %s AND r.is_hidden = false AND r.is_approved = true
-        ORDER BY r.created_at DESC
-        LIMIT %s OFFSET %s
-        """,
-        (product_id, limit, offset),
+) -> Response:
+    def _compute() -> dict[str, Any]:
+        offset = page * limit
+        rows = db.query(
+            """
+            SELECT r.*, p.full_name AS _user_name, p.avatar_url AS _user_avatar
+            FROM public.reviews r
+            LEFT JOIN public.profiles p ON p.id = r.user_id
+            WHERE r.product_id = %s AND r.is_hidden = false AND r.is_approved = true
+            ORDER BY r.created_at DESC
+            LIMIT %s OFFSET %s
+            """,
+            (product_id, limit, offset),
+        )
+        out = []
+        for row in rows:
+            item = serialize_row(row) or {}
+            u_name = item.pop("_user_name", None)
+            u_avatar = item.pop("_user_avatar", None)
+            item["profiles"] = {"full_name": u_name, "avatar_url": u_avatar}
+            out.append(item)
+        return {"success": True, "data": out}
+
+    return _cached_storefront_response(
+        request,
+        namespace="reviews",
+        cache_key=f"{product_id}:p={page}:l={limit}",
+        compute_fn=_compute,
+        origin_ttl=30.0,
+        client_seconds=30,
+        edge_seconds=120,
     )
-    out = []
-    for row in rows:
-        item = serialize_row(row) or {}
-        u_name = item.pop("_user_name", None)
-        u_avatar = item.pop("_user_avatar", None)
-        item["profiles"] = {"full_name": u_name, "avatar_url": u_avatar}
-        out.append(item)
-    return {"success": True, "data": out}
 
 
 @router.get("/storefront/payment-accounts")
-def get_active_payment_accounts(response: Response) -> dict[str, Any]:
-    _set_public_cache(response, seconds=120, edge_seconds=300)
-    rows = db.query(
-        """
-        SELECT * FROM public.payment_accounts
-        WHERE is_active = true
-        ORDER BY sort_order ASC, method_code ASC
-        """
+def get_active_payment_accounts(request: Request) -> Response:
+    def _compute() -> dict[str, Any]:
+        rows = db.query(
+            """
+            SELECT * FROM public.payment_accounts
+            WHERE is_active = true
+            ORDER BY sort_order ASC, method_code ASC
+            """
+        )
+        return {"success": True, "data": serialize_rows(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="payment_accounts",
+        cache_key="active",
+        compute_fn=_compute,
+        origin_ttl=60.0,
+        client_seconds=120,
+        edge_seconds=600,
     )
-    return {"success": True, "data": serialize_rows(rows)}
 
 
 @router.get("/storefront/shipping-zones")
-def get_active_shipping_zones(response: Response) -> dict[str, Any]:
-    _set_public_cache(response, seconds=120, edge_seconds=300)
-    rows = db.query(
-        """
-        SELECT * FROM public.shipping_zones
-        WHERE is_active = true
-        ORDER BY governorate ASC, district NULLS FIRST
-        """
+def get_active_shipping_zones(request: Request) -> Response:
+    def _compute() -> dict[str, Any]:
+        rows = db.query(
+            """
+            SELECT * FROM public.shipping_zones
+            WHERE is_active = true
+            ORDER BY governorate ASC, district NULLS FIRST
+            """
+        )
+        return {"success": True, "data": serialize_rows(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="shipping_zones",
+        cache_key="active",
+        compute_fn=_compute,
+        origin_ttl=60.0,
+        client_seconds=120,
+        edge_seconds=600,
     )
-    return {"success": True, "data": serialize_rows(rows)}
 
 
 @router.get("/storefront/flash-sales/active")
-def get_active_flash_sale(response: Response) -> dict[str, Any]:
-    _set_public_cache(response, seconds=20, edge_seconds=30)
-    sale = db.query_one(
-        """
-        SELECT *
-        FROM public.flash_sales
-        WHERE is_active = true
-          AND starts_at <= NOW()
-          AND ends_at > NOW()
-        ORDER BY ends_at ASC
-        LIMIT 1
-        """
-    )
-    if not sale:
-        return {"success": True, "data": None}
-
-    raw_items = db.query(
-        f"""
-        SELECT {PUBLIC_PRODUCT_COLUMNS},
-               fsi.id AS _fsi_id, fsi.flash_sale_id AS _fsi_sale_id,
-               fsi.product_id AS _fsi_product_id, fsi.flash_price AS _fsi_flash_price,
-               fsi.stock_limit AS _fsi_stock_limit, fsi.sold_count AS _fsi_sold_count,
-               fsi.sort_order AS _fsi_sort_order,
-               c.name AS _cat_name, c.name_ar AS _cat_name_ar, c.name_en AS _cat_name_en,
-               b.name AS _brand_name, b.name_ar AS _brand_name_ar, b.name_en AS _brand_name_en
-        FROM public.flash_sale_items fsi
-        JOIN public.products p ON p.id = fsi.product_id
-        LEFT JOIN public.categories c ON c.id = p.category_id
-        LEFT JOIN public.brands b ON b.id = p.brand_id
-        WHERE fsi.flash_sale_id = %s AND p.is_active = true
-        ORDER BY fsi.sort_order ASC
-        """,
-        (sale["id"],),
-    )
-
-    product_rows = []
-    fsi_meta: list[dict[str, Any]] = []
-    for r in raw_items:
-        fsi_meta.append(
-            {
-                "id": str(r["_fsi_id"]),
-                "flash_sale_id": str(r["_fsi_sale_id"]),
-                "product_id": str(r["_fsi_product_id"]),
-                "flash_price": float(r["_fsi_flash_price"]),
-                "stock_limit": r["_fsi_stock_limit"],
-                "sold_count": int(r["_fsi_sold_count"] or 0),
-                "sort_order": int(r["_fsi_sort_order"] or 0),
-            }
+def get_active_flash_sale(request: Request) -> Response:
+    def _compute() -> dict[str, Any]:
+        sale = db.query_one(
+            """
+            SELECT *
+            FROM public.flash_sales
+            WHERE is_active = true
+              AND starts_at <= NOW()
+              AND ends_at > NOW()
+            ORDER BY ends_at ASC
+            LIMIT 1
+            """
         )
-        prod_row = {
-            k: v
-            for k, v in r.items()
-            if not k.startswith("_fsi_") and k not in ("flash_sale_id", "flash_price", "stock_limit", "sold_count")
-        }
-        prod_row["id"] = r["_fsi_product_id"]
-        product_rows.append(prod_row)
+        if not sale:
+            return {"success": True, "data": None}
 
-    hydrated_products = _hydrate_products(product_rows)
-    items_payload = []
-    for meta, prod in zip(fsi_meta, hydrated_products):
-        meta["products"] = prod
-        items_payload.append(meta)
+        raw_items = db.query(
+            f"""
+            SELECT {PUBLIC_PRODUCT_COLUMNS},
+                   fsi.id AS _fsi_id, fsi.flash_sale_id AS _fsi_sale_id,
+                   fsi.product_id AS _fsi_product_id, fsi.flash_price AS _fsi_flash_price,
+                   fsi.stock_limit AS _fsi_stock_limit, fsi.sold_count AS _fsi_sold_count,
+                   fsi.sort_order AS _fsi_sort_order,
+                   c.name AS _cat_name, c.name_ar AS _cat_name_ar, c.name_en AS _cat_name_en,
+                   b.name AS _brand_name, b.name_ar AS _brand_name_ar, b.name_en AS _brand_name_en
+            FROM public.flash_sale_items fsi
+            JOIN public.products p ON p.id = fsi.product_id
+            LEFT JOIN public.categories c ON c.id = p.category_id
+            LEFT JOIN public.brands b ON b.id = p.brand_id
+            WHERE fsi.flash_sale_id = %s AND p.is_active = true
+            ORDER BY fsi.sort_order ASC
+            """,
+            (sale["id"],),
+        )
 
-    sale_payload = serialize_row(sale) or {}
-    sale_payload["flash_sale_items"] = items_payload
-    return {"success": True, "data": sale_payload}
+        product_rows = []
+        fsi_meta: list[dict[str, Any]] = []
+        for r in raw_items:
+            fsi_meta.append(
+                {
+                    "id": str(r["_fsi_id"]),
+                    "flash_sale_id": str(r["_fsi_sale_id"]),
+                    "product_id": str(r["_fsi_product_id"]),
+                    "flash_price": float(r["_fsi_flash_price"]),
+                    "stock_limit": r["_fsi_stock_limit"],
+                    "sold_count": int(r["_fsi_sold_count"] or 0),
+                    "sort_order": int(r["_fsi_sort_order"] or 0),
+                }
+            )
+            prod_row = {
+                k: v
+                for k, v in r.items()
+                if not k.startswith("_fsi_") and k not in ("flash_sale_id", "flash_price", "stock_limit", "sold_count")
+            }
+            prod_row["id"] = r["_fsi_product_id"]
+            product_rows.append(prod_row)
+
+        hydrated_products = _hydrate_products(product_rows)
+        items_payload = []
+        for meta, prod in zip(fsi_meta, hydrated_products):
+            meta["products"] = prod
+            items_payload.append(meta)
+
+        sale_payload = serialize_row(sale) or {}
+        sale_payload["flash_sale_items"] = items_payload
+        return {"success": True, "data": sale_payload}
+
+    return _cached_storefront_response(
+        request,
+        namespace="flash_sales",
+        cache_key="active",
+        compute_fn=_compute,
+        origin_ttl=10.0,
+        client_seconds=15,
+        edge_seconds=30,
+    )
 
 
 @router.get("/storefront/settings")
-def get_store_settings(response: Response) -> dict[str, Any]:
-    _set_public_cache(response, seconds=30, edge_seconds=60)
-    rows = db.query(
-        "SELECT key, value FROM public.store_settings WHERE key = ANY(%s) ORDER BY key ASC",
-        (list(PUBLIC_STORE_SETTING_KEYS),),
+def get_store_settings(request: Request) -> Response:
+    def _compute() -> dict[str, Any]:
+        rows = db.query(
+            "SELECT key, value FROM public.store_settings WHERE key = ANY(%s) ORDER BY key ASC",
+            (list(PUBLIC_STORE_SETTING_KEYS),),
+        )
+        return {"success": True, "data": serialize_rows(rows)}
+
+    return _cached_storefront_response(
+        request,
+        namespace="settings",
+        cache_key="public",
+        compute_fn=_compute,
+        origin_ttl=30.0,
+        client_seconds=30,
+        edge_seconds=120,
     )
-    return {"success": True, "data": serialize_rows(rows)}
 
 
 @router.post(

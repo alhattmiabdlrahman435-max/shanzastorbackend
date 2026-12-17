@@ -10,12 +10,14 @@ import re
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import os
 
+from backend.cache import invalidate_storefront_cache
 from backend.config import settings
 from backend.db import DatabaseError, DatabaseUnavailableError, db
 from backend.realtime import realtime_hub
@@ -70,16 +72,54 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=512)
+
+_INVALIDATION_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("/api/categories", ("categories", "products")),
+    ("/api/brands", ("brands", "products")),
+    ("/api/products", ("products", "flash_sales")),
+    ("/api/variations", ("products", "flash_sales")),
+    ("/api/inventory", ("products", "flash_sales")),
+    ("/api/banners", ("banners",)),
+    ("/api/flash-sales", ("flash_sales", "products")),
+    ("/api/shipping", ("shipping_zones",)),
+    ("/api/payments/accounts", ("payment_accounts",)),
+    ("/api/settings", ("settings",)),
+    ("/api/in-app-messages", ("in_app_messages",)),
+    ("/api/orders", ("products", "flash_sales")),
+    ("/api/mobile/orders", ("products", "flash_sales")),
+    ("/api/reviews", ("reviews", "products")),
+    ("/api/mobile/reviews", ("reviews", "products")),
+    ("/api/mobile/products/", ("reviews", "products")),
+)
 
 
 @app.middleware("http")
-async def add_security_headers(request: Request, call_next):
+async def add_security_and_cache_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if settings.is_production or request.url.scheme == "https":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+    path = request.url.path
+    method = request.method.upper()
+
+    # Invalidate origin + Edge caches immediately on successful write operations
+    if method in ("POST", "PUT", "PATCH", "DELETE") and response.status_code < 400:
+        if not path.endswith("/impression") and not path.startswith("/api/in-app-messages/active"):
+            for prefix, namespaces in _INVALIDATION_ROUTES:
+                if path.startswith(prefix):
+                    invalidate_storefront_cache(*namespaces)
+                    break
+
+    # Explicitly prevent CDN or shared proxies from caching non-public / personalized API responses
+    if path.startswith("/api/") and "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "private, no-store"
+    elif path.startswith("/static/") and "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=604800"
+
     return response
 
 
