@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_4">
-  <script src="/static/js/i18n.js?v=20261217_4"></script>
-  <script src="/static/js/app.js?v=20261217_4"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_5">
+  <script src="/static/js/i18n.js?v=20261217_5"></script>
+  <script src="/static/js/app.js?v=20261217_5"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -910,6 +910,120 @@
                 </div>
               </div>
 
+              <!-- Universal Smart Search Box (Live Autocomplete + Direct Free-Text Report Search) -->
+              <div id="reportUniversalSearch" class="relative" @click.outside="reportSearchOpen = false">
+                <div class="flex items-center gap-2">
+                  <div class="relative flex-1">
+                    <span class="pointer-events-none absolute inset-y-0 start-3.5 flex items-center text-[var(--ts-text-tertiary)]">
+                      <i data-lucide="search" class="w-4 h-4"></i>
+                    </span>
+                    <input id="reportUniversalSearchInput" type="search" x-model="reportFilter.q"
+                      @input="onReportSearchInput()"
+                      @focus="if ((reportFilter.q || '').trim()) reportSearchOpen = true"
+                      @keydown.enter.prevent="submitReportSearch()"
+                      @keydown.escape="reportSearchOpen = false"
+                      :placeholder="lang === 'ar' ? 'ابحث باسم الصنف أو SKU، التصنيف، المورد، اسم/هاتف العميل، المحافظة، أو رقم الطلب...' : 'Search by item, SKU, category, supplier, customer, city, or order #...'"
+                      class="w-full ps-10 pe-9 py-2.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] focus:border-[var(--ts-primary)] focus:ring-2 focus:ring-[var(--ts-primary)]/15 text-xs font-semibold text-[var(--ts-text-primary)] placeholder:text-[var(--ts-text-tertiary)] outline-none transition">
+                    <button type="button" x-show="(reportFilter.q || '').trim().length > 0" @click="clearReportSearch()"
+                      aria-label="Clear search"
+                      class="absolute inset-y-0 end-2.5 flex items-center text-[var(--ts-text-tertiary)] hover:text-[var(--ts-error)] transition">
+                      <i data-lucide="x" class="w-4 h-4"></i>
+                    </button>
+                  </div>
+                  <button type="button" @click="submitReportSearch()"
+                    class="px-4 py-2.5 rounded-2xl bg-[var(--ts-primary)] text-[var(--ts-on-primary)] text-xs font-bold hover:opacity-90 transition flex items-center gap-1.5 shrink-0">
+                    <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                    <span x-text="lang === 'ar' ? 'بحث' : 'Search'"></span>
+                  </button>
+                </div>
+
+                <!-- Live Categorized Search Suggestions Dropdown -->
+                <div x-show="reportSearchOpen && (reportFilter.q || '').trim().length > 0" x-cloak
+                  class="absolute z-40 mt-1.5 w-full rounded-2xl bg-[var(--ts-surface)] border border-[var(--ts-border)] shadow-xl max-h-80 overflow-y-auto divide-y divide-[var(--ts-border)] text-xs">
+                  <button type="button" @click="submitReportSearch()"
+                    class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-start hover:bg-[var(--ts-primary-soft)]/50 transition">
+                    <span class="font-bold text-[var(--ts-primary)]">
+                      <span x-text="lang === 'ar' ? 'بحث شامل في كامل التقرير عن:' : 'Search full report for:'"></span>
+                      <span class="ms-1 underline" x-text="`«${reportFilter.q}»`"></span>
+                    </span>
+                    <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">Enter ↵</span>
+                  </button>
+
+                  <div x-show="reportSearchLoading" class="px-3.5 py-3 text-[11px] text-[var(--ts-text-secondary)]">
+                    <span x-text="lang === 'ar' ? 'جاري البحث السريع في قاعدة البيانات...' : 'Searching database...'"></span>
+                  </div>
+
+                  <template x-if="!reportSearchLoading && (reportSearchSuggestions.products || []).length">
+                    <div class="p-2 space-y-1">
+                      <div class="px-2 py-0.5 text-[10px] font-black text-[var(--ts-text-tertiary)]" x-text="lang === 'ar' ? 'الأصناف / المنتجات' : 'Products'"></div>
+                      <template x-for="p in reportSearchSuggestions.products.slice(0, 6)" :key="p.id">
+                        <button type="button" @click="selectReportSearchEntity('product', p)"
+                          class="w-full px-2.5 py-1.5 rounded-xl hover:bg-[var(--ts-surface-secondary)] flex items-center justify-between gap-2 text-start transition">
+                          <span class="font-bold text-[var(--ts-text-primary)] truncate" x-text="p.name"></span>
+                          <span class="text-[10px] font-latin text-[var(--ts-text-secondary)] shrink-0" x-text="p.sku || 'صنف'"></span>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+
+                  <template x-if="!reportSearchLoading && (reportSearchSuggestions.suppliers || []).length">
+                    <div class="p-2 space-y-1">
+                      <div class="px-2 py-0.5 text-[10px] font-black text-[var(--ts-text-tertiary)]" x-text="lang === 'ar' ? 'الموردين' : 'Suppliers'"></div>
+                      <template x-for="s in reportSearchSuggestions.suppliers.slice(0, 5)" :key="s.id">
+                        <button type="button" @click="selectReportSearchEntity('supplier', s)"
+                          class="w-full px-2.5 py-1.5 rounded-xl hover:bg-[var(--ts-surface-secondary)] flex items-center justify-between gap-2 text-start transition">
+                          <span class="font-bold text-[var(--ts-text-primary)] truncate" x-text="s.store_name ? `${s.name} — ${s.store_name}` : s.name"></span>
+                          <span class="text-[10px] font-latin text-[var(--ts-text-secondary)] shrink-0" x-text="s.phone || 'مورد'"></span>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+
+                  <template x-if="!reportSearchLoading && can('customers.read') && (reportSearchSuggestions.customers || []).length">
+                    <div class="p-2 space-y-1">
+                      <div class="px-2 py-0.5 text-[10px] font-black text-[var(--ts-text-tertiary)]" x-text="lang === 'ar' ? 'العملاء' : 'Customers'"></div>
+                      <template x-for="cu in reportSearchSuggestions.customers.slice(0, 5)" :key="cu.id">
+                        <button type="button" @click="selectReportSearchEntity('customer', cu)"
+                          class="w-full px-2.5 py-1.5 rounded-xl hover:bg-[var(--ts-surface-secondary)] flex items-center justify-between gap-2 text-start transition">
+                          <span class="font-bold text-[var(--ts-text-primary)] truncate" x-text="cu.full_name"></span>
+                          <span class="text-[10px] font-latin text-[var(--ts-text-secondary)] shrink-0" x-text="cu.phone || 'عميل'"></span>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+
+                  <template x-if="!reportSearchLoading && (reportSearchSuggestions.categories || []).length">
+                    <div class="p-2 space-y-1">
+                      <div class="px-2 py-0.5 text-[10px] font-black text-[var(--ts-text-tertiary)]" x-text="lang === 'ar' ? 'التصنيفات' : 'Categories'"></div>
+                      <template x-for="c in reportSearchSuggestions.categories.slice(0, 5)" :key="c.id">
+                        <button type="button" @click="selectReportSearchEntity('category', c)"
+                          class="w-full px-2.5 py-1.5 rounded-xl hover:bg-[var(--ts-surface-secondary)] flex items-center justify-between gap-2 text-start transition">
+                          <span class="font-bold text-[var(--ts-text-primary)] truncate" x-text="c.name"></span>
+                          <span class="text-[10px] text-[var(--ts-text-secondary)] shrink-0">تصنيف</span>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+
+                  <template x-if="!reportSearchLoading && (reportSearchSuggestions.recent_orders || []).length">
+                    <div class="p-2 space-y-1">
+                      <div class="px-2 py-0.5 text-[10px] font-black text-[var(--ts-text-tertiary)]" x-text="lang === 'ar' ? 'الطلبات' : 'Orders'"></div>
+                      <template x-for="ro in reportSearchSuggestions.recent_orders.slice(0, 5)" :key="ro.id">
+                        <button type="button" @click="selectReportSearchEntity('order', ro)"
+                          class="w-full px-2.5 py-1.5 rounded-xl hover:bg-[var(--ts-surface-secondary)] flex items-center justify-between gap-2 text-start transition">
+                          <span class="font-bold font-latin text-[var(--ts-primary)]" x-text="ro.order_number"></span>
+                          <span class="text-[10px] text-[var(--ts-text-secondary)] shrink-0" x-text="`${statusMeta(ro.status)[lang]} • ${formatMoney(ro.total)}`"></span>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+
+                  <div x-show="!reportSearchLoading && !hasReportSearchResults()" class="px-3.5 py-3 text-[11px] text-[var(--ts-text-tertiary)]">
+                    <span x-text="lang === 'ar' ? 'لا توجد اقتراحات مطابقة — اضغط Enter للبحث الشامل داخل جميع بيانات التقرير.' : 'No direct entity match — press Enter to run full report search.'"></span>
+                  </div>
+                </div>
+              </div>
+
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 text-[11px]">
                 <select x-show="can('catalog.read')" x-model="reportFilter.category_id" @change="reportFilter.product_id = ''; loadComprehensiveReport()"
                   class="px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-semibold outline-none">
@@ -1089,6 +1203,10 @@
                 <template x-if="comprehensiveReport?.report_meta?.active_filters?.order_query">
                   <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold font-latin"
                     x-text="`الطلب: ${comprehensiveReport.report_meta.active_filters.order_query}`"></span>
+                </template>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.q">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
+                    x-text="`بحث شامل: ${comprehensiveReport.report_meta.active_filters.q}`"></span>
                 </template>
               </div>
             </div>

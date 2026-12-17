@@ -197,16 +197,24 @@ def test_reports_ui_letterhead_print_css_and_csv_export_contracts() -> None:
     assert 'id="printableReportArea"' in html
     assert 'id="reportTrendChart"' in html
     assert "shanza-splash-logo.png" in html
-    assert "20261217_4" in html
+    assert "20261217_5" in html
     assert 'id="rep-custom"' in html
+    assert 'id="reportUniversalSearchInput"' in html
     assert 'id="reportOrdersDatalist"' in html
     assert "filteredReportProductsOptions()" in html
+    assert "onReportSearchInput()" in html
+    assert "selectReportSearchEntity(" in html
+    assert "submitReportSearch()" in html
     assert "hasActiveReportFilters()" in html
     assert "resetReportFilters()" in html
     assert "toggleAllReportSections(" in html
     assert "xl:col-span-2" in html
     assert "loadComprehensiveReport" in js
     assert "loadReportFilterOptions" in js
+    assert "onReportSearchInput" in js
+    assert "selectReportSearchEntity" in js
+    assert "submitReportSearch" in js
+    assert "clearReportSearch" in js
     assert "hasActiveReportFilters" in js
     assert "filteredReportProductsOptions" in js
     assert "resetReportFilters" in js
@@ -540,4 +548,17 @@ def test_comprehensive_report_filters_live_postgres_execution() -> None:
         assert d["report_meta"]["active_filters"]["order_query"] == ord_no
         assert d["sections"]["filtered_detail"]["spotlights"]["order"]["order_number"] == ord_no
         assert isinstance(d["sections"]["filtered_detail"]["items_ledger"], list)
+
+        # Universal search box (?q=) on both /filters and /comprehensive
+        fq = client.get(f"/api/reports/filters?q={ord_no}", headers=headers)
+        assert fq.status_code == 200, fq.text
+        assert any(o["order_number"] == ord_no for o in fq.json()["data"].get("recent_orders", []))
+
+        rq = client.get(f"/api/reports/comprehensive?days=365&q={ord_no}", headers=headers)
+        assert rq.status_code == 200, rq.text
+        dq = rq.json()
+        assert dq["report_meta"]["active_filters"]["q"] == ord_no
+        assert dq["report_meta"]["active_filters"]["has_filters"] is True
+        assert dq["sections"]["executive"]["total_orders"] >= 1
+        assert any(o["order_number"] == ord_no for o in dq["sections"]["orders"]["top_orders"])
 

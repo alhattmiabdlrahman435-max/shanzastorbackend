@@ -28,6 +28,7 @@ class ReportFilters:
     customer_id: str | None = None
     order_status: str | None = None
     order_query: str | None = None
+    search_query: str | None = None
 
     @property
     def has_any(self) -> bool:
@@ -38,6 +39,7 @@ class ReportFilters:
             or self.customer_id
             or self.order_status
             or self.order_query
+            or self.search_query
         )
 
     @property
@@ -64,6 +66,7 @@ def _parse_report_filters(
     customer_id: Optional[str],
     order_status: Optional[str],
     order_query: Optional[str],
+    q: Optional[str] = None,
     staff: StaffPrincipal,
 ) -> ReportFilters:
     clean_cat = _validate_optional_uuid(category_id, "التصنيف")
@@ -78,6 +81,7 @@ def _parse_report_filters(
         raise HTTPException(status_code=400, detail=f"حالة الطلب غير صالحة: {clean_status}")
 
     clean_order_q = order_query.strip()[:80] if order_query and order_query.strip() else None
+    clean_search_q = q.strip()[:100] if q and q.strip() else None
     return ReportFilters(
         category_id=clean_cat,
         product_id=clean_prod,
@@ -85,6 +89,7 @@ def _parse_report_filters(
         customer_id=clean_cust,
         order_status=clean_status,
         order_query=clean_order_q,
+        search_query=clean_search_q,
     )
 
 
@@ -137,6 +142,38 @@ def _build_order_conditions(
               WHERE {' AND '.join(item_sub)}
             )"""
         )
+
+    if filters.search_query:
+        like = f"%{filters.search_query}%"
+        clauses.append(
+            f"""(
+              {alias}.order_number ILIKE %s
+              OR COALESCE({alias}.tracking_number, '') ILIKE %s
+              OR COALESCE({alias}.payment_reference, '') ILIKE %s
+              OR COALESCE({alias}.shipping_address->>'full_name', '') ILIKE %s
+              OR COALESCE({alias}.shipping_address->>'phone', '') ILIKE %s
+              OR COALESCE({alias}.shipping_address->>'city', '') ILIKE %s
+              OR EXISTS (
+                SELECT 1
+                FROM public.order_items s_oi
+                LEFT JOIN public.products s_p ON s_p.id = s_oi.product_id
+                LEFT JOIN public.categories s_c ON s_c.id = s_p.category_id
+                LEFT JOIN public.suppliers s_s ON s_s.id = s_p.supplier_id
+                WHERE s_oi.order_id = {alias}.id
+                  AND (
+                    COALESCE(s_p.name_ar, '') ILIKE %s
+                    OR COALESCE(s_p.name, '') ILIKE %s
+                    OR COALESCE(s_oi.product_name, '') ILIKE %s
+                    OR COALESCE(s_p.sku, '') ILIKE %s
+                    OR COALESCE(s_c.name_ar, '') ILIKE %s
+                    OR COALESCE(s_c.name, '') ILIKE %s
+                    OR COALESCE(s_s.name, '') ILIKE %s
+                    OR COALESCE(s_s.store_name, '') ILIKE %s
+                  )
+              )
+            )"""
+        )
+        params.extend([like] * 14)
 
     return clauses, params
 
@@ -247,6 +284,7 @@ def _resolve_active_filter_labels(staff: StaffPrincipal, filters: ReportFilters)
         "customer_name": None,
         "order_status": filters.order_status,
         "order_query": filters.order_query,
+        "q": filters.search_query,
     }
     if filters.category_id:
         row = db.query_one("SELECT name, name_ar FROM public.categories WHERE id = %s", (filters.category_id,), actor_id=staff.id)
@@ -1300,32 +1338,56 @@ def get_report_filter_options(
     }
 
     if staff.can("catalog.read"):
-        data["categories"] = serialize_rows(
-            db.query(
-                "SELECT id::text AS id, COALESCE(name_ar, name) AS name FROM public.categories ORDER BY sort_order ASC, name ASC LIMIT 120",
-                actor_id=staff.id,
-            )
-        )
-        data["suppliers"] = serialize_rows(
-            db.query(
-                "SELECT id::text AS id, name, store_name, phone FROM public.suppliers ORDER BY name ASC LIMIT 200",
-                actor_id=staff.id,
-            )
-        )
         if search:
+            data["categories"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, COALESCE(name_ar, name) AS name
+                    FROM public.categories
+                    WHERE COALESCE(name_ar, '') ILIKE %s OR name ILIKE %s
+                    ORDER BY sort_order ASC, name ASC LIMIT 30
+                    """,
+                    (like, like),
+                    actor_id=staff.id,
+                )
+            )
+            data["suppliers"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, name, store_name, phone
+                    FROM public.suppliers
+                    WHERE name ILIKE %s OR COALESCE(store_name, '') ILIKE %s OR COALESCE(phone, '') ILIKE %s
+                    ORDER BY name ASC LIMIT 30
+                    """,
+                    (like, like, like),
+                    actor_id=staff.id,
+                )
+            )
             data["products"] = serialize_rows(
                 db.query(
                     """
                     SELECT id::text AS id, COALESCE(name_ar, name) AS name, sku, category_id::text AS category_id, supplier_id::text AS supplier_id
                     FROM public.products
                     WHERE COALESCE(name_ar, '') ILIKE %s OR name ILIKE %s OR COALESCE(sku, '') ILIKE %s
-                    ORDER BY created_at DESC LIMIT 80
+                    ORDER BY created_at DESC LIMIT 40
                     """,
                     (like, like, like),
                     actor_id=staff.id,
                 )
             )
         else:
+            data["categories"] = serialize_rows(
+                db.query(
+                    "SELECT id::text AS id, COALESCE(name_ar, name) AS name FROM public.categories ORDER BY sort_order ASC, name ASC LIMIT 120",
+                    actor_id=staff.id,
+                )
+            )
+            data["suppliers"] = serialize_rows(
+                db.query(
+                    "SELECT id::text AS id, name, store_name, phone FROM public.suppliers ORDER BY name ASC LIMIT 200",
+                    actor_id=staff.id,
+                )
+            )
             data["products"] = serialize_rows(
                 db.query(
                     """
@@ -1365,16 +1427,33 @@ def get_report_filter_options(
             )
 
     if staff.can("orders.read"):
-        data["recent_orders"] = serialize_rows(
-            db.query(
-                """
-                SELECT id::text AS id, order_number, status, total
-                FROM public.orders
-                ORDER BY created_at DESC LIMIT 80
-                """,
-                actor_id=staff.id,
+        if search:
+            data["recent_orders"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, order_number, status, total
+                    FROM public.orders
+                    WHERE order_number ILIKE %s
+                       OR COALESCE(tracking_number, '') ILIKE %s
+                       OR COALESCE(shipping_address->>'full_name', '') ILIKE %s
+                       OR COALESCE(shipping_address->>'phone', '') ILIKE %s
+                    ORDER BY created_at DESC LIMIT 30
+                    """,
+                    (like, like, like, like),
+                    actor_id=staff.id,
+                )
             )
-        )
+        else:
+            data["recent_orders"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, order_number, status, total
+                    FROM public.orders
+                    ORDER BY created_at DESC LIMIT 80
+                    """,
+                    actor_id=staff.id,
+                )
+            )
 
     return {"success": True, "data": data}
 
@@ -1391,6 +1470,7 @@ def get_comprehensive_report(
     customer_id: Optional[str] = Query(default=None),
     order_status: Optional[str] = Query(default=None),
     order_query: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
     staff: StaffPrincipal = Depends(get_current_staff),
 ) -> dict[str, Any]:
     """Single-endpoint comprehensive executive report spanning all dashboard modules & multi-dimension filters."""
@@ -1403,6 +1483,7 @@ def get_comprehensive_report(
         customer_id=customer_id,
         order_status=order_status,
         order_query=order_query,
+        q=q,
         staff=staff,
     )
     active_filters = _resolve_active_filter_labels(staff, filters)

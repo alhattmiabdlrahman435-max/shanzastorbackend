@@ -60,7 +60,18 @@ function shanzaApp() {
       customer_id: '',
       order_status: '',
       order_query: '',
+      q: '',
     },
+    reportSearchSuggestions: {
+      categories: [],
+      products: [],
+      suppliers: [],
+      customers: [],
+      recent_orders: [],
+    },
+    reportSearchOpen: false,
+    reportSearchLoading: false,
+    _reportSearchTimer: null,
     reportFilterOptions: {
       categories: [],
       products: [],
@@ -719,7 +730,99 @@ function shanzaApp() {
     // ==================== 1B. UNIFIED EXECUTIVE REPORTS ====================
     hasActiveReportFilters() {
       const f = this.reportFilter;
-      return Boolean(f.category_id || f.product_id || f.supplier_id || f.customer_id || f.order_status || (f.order_query && f.order_query.trim()));
+      return Boolean(
+        f.category_id || f.product_id || f.supplier_id || f.customer_id || f.order_status
+        || (f.order_query && f.order_query.trim()) || (f.q && f.q.trim())
+      );
+    },
+
+    hasReportSearchResults() {
+      const s = this.reportSearchSuggestions || {};
+      return Boolean(
+        (s.products && s.products.length)
+        || (s.categories && s.categories.length)
+        || (s.suppliers && s.suppliers.length)
+        || (s.customers && s.customers.length)
+        || (s.recent_orders && s.recent_orders.length)
+      );
+    },
+
+    onReportSearchInput() {
+      clearTimeout(this._reportSearchTimer);
+      const term = (this.reportFilter.q || '').trim();
+      if (!term) {
+        this.reportSearchOpen = false;
+        this.reportSearchLoading = false;
+        this.reportSearchSuggestions = { categories: [], products: [], suppliers: [], customers: [], recent_orders: [] };
+        if (this.comprehensiveReport?.report_meta?.active_filters?.q) {
+          this.loadComprehensiveReport();
+        }
+        return;
+      }
+      this.reportSearchOpen = true;
+      this.reportSearchLoading = true;
+      this._reportSearchTimer = setTimeout(async () => {
+        try {
+          const res = await this.api(`/api/reports/filters?q=${encodeURIComponent(term)}`);
+          if (res?.data && (this.reportFilter.q || '').trim() === term) {
+            this.reportSearchSuggestions = {
+              categories: res.data.categories || [],
+              products: res.data.products || [],
+              suppliers: res.data.suppliers || [],
+              customers: res.data.customers || [],
+              recent_orders: res.data.recent_orders || [],
+            };
+          }
+        } catch (_) {
+          // ignore transient search errors
+        } finally {
+          this.reportSearchLoading = false;
+        }
+      }, 220);
+    },
+
+    async selectReportSearchEntity(type, item) {
+      if (!item) return;
+      const ensureOption = (listKey, entry) => {
+        const arr = this.reportFilterOptions[listKey] || [];
+        if (!arr.some((x) => x.id === entry.id)) {
+          this.reportFilterOptions[listKey] = [entry, ...arr];
+        }
+      };
+      if (type === 'category') {
+        ensureOption('categories', item);
+        this.reportFilter.category_id = item.id;
+        this.reportFilter.product_id = '';
+      } else if (type === 'product') {
+        ensureOption('products', item);
+        this.reportFilter.product_id = item.id;
+      } else if (type === 'supplier') {
+        ensureOption('suppliers', item);
+        this.reportFilter.supplier_id = item.id;
+      } else if (type === 'customer') {
+        ensureOption('customers', item);
+        this.reportFilter.customer_id = item.id;
+      } else if (type === 'order') {
+        ensureOption('recent_orders', item);
+        this.reportFilter.order_query = item.order_number || item.id;
+      }
+      this.reportFilter.q = '';
+      this.reportSearchOpen = false;
+      await this.loadComprehensiveReport();
+    },
+
+    async submitReportSearch() {
+      clearTimeout(this._reportSearchTimer);
+      this.reportSearchOpen = false;
+      await this.loadComprehensiveReport();
+    },
+
+    async clearReportSearch() {
+      clearTimeout(this._reportSearchTimer);
+      this.reportFilter.q = '';
+      this.reportSearchOpen = false;
+      this.reportSearchSuggestions = { categories: [], products: [], suppliers: [], customers: [], recent_orders: [] };
+      await this.loadComprehensiveReport();
     },
 
     filteredReportProductsOptions() {
@@ -763,8 +866,11 @@ function shanzaApp() {
       this.reportFilter.customer_id = '';
       this.reportFilter.order_status = '';
       this.reportFilter.order_query = '';
+      this.reportFilter.q = '';
       this.reportFilter.from_date = '';
       this.reportFilter.to_date = '';
+      this.reportSearchOpen = false;
+      this.reportSearchSuggestions = { categories: [], products: [], suppliers: [], customers: [], recent_orders: [] };
       await this.loadComprehensiveReport();
     },
 
@@ -782,6 +888,7 @@ function shanzaApp() {
         if (f.customer_id) qs.set('customer_id', f.customer_id);
         if (f.order_status) qs.set('order_status', f.order_status);
         if (f.order_query && f.order_query.trim()) qs.set('order_query', f.order_query.trim());
+        if (f.q && f.q.trim()) qs.set('q', f.q.trim());
 
         const res = await this.api(`/api/reports/comprehensive?${qs.toString()}`);
         this.comprehensiveReport = res;
@@ -912,6 +1019,7 @@ function shanzaApp() {
           af.customer_name ? `العميل: ${af.customer_name}` : '',
           af.order_status ? `حالة الطلب: ${this.statusMeta(af.order_status).ar}` : '',
           af.order_query ? `الطلب: ${af.order_query}` : '',
+          af.q ? `بحث شامل: ${af.q}` : '',
         ]);
       }
       rows.push([]);
