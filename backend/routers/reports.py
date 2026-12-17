@@ -497,27 +497,66 @@ def _build_orders_section(
         (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
-    top_orders = db.query(
-        f"""
-        SELECT
-          o.id::text AS id, o.order_number, o.status, o.payment_status, o.payment_method,
-          o.source, o.subtotal, o.shipping_cost, o.discount, o.total, o.tracking_number, o.created_at,
-          COALESCE(NULLIF(o.shipping_address->>'city', ''), 'غير محدد') AS governorate,
-          COALESCE(o.shipping_address->>'full_name', p.full_name, 'عميل نقدي') AS customer_name,
-          COALESCE(o.shipping_address->>'phone', p.phone, '') AS customer_phone
-        FROM public.orders o
-        LEFT JOIN public.profiles p ON p.id = o.user_id
-        WHERE {where_sql}
-        ORDER BY o.total DESC, o.created_at DESC
-        LIMIT 25
-        """,
-        (dt_from, dt_to, *ord_params),
-        actor_id=staff.id,
+    top_orders = serialize_rows(
+        db.query(
+            f"""
+            SELECT
+              o.id::text AS id, o.order_number, o.status, o.payment_status, o.payment_method,
+              o.source, o.subtotal, o.shipping_cost, o.discount, o.total, o.tracking_number, o.created_at,
+              COALESCE(NULLIF(o.shipping_address->>'city', ''), 'غير محدد') AS governorate,
+              COALESCE(o.shipping_address->>'full_name', p.full_name, 'عميل نقدي') AS customer_name,
+              COALESCE(o.shipping_address->>'phone', p.phone, '') AS customer_phone
+            FROM public.orders o
+            LEFT JOIN public.profiles p ON p.id = o.user_id
+            WHERE {where_sql}
+            ORDER BY o.total DESC, o.created_at DESC
+            LIMIT 25
+            """,
+            (dt_from, dt_to, *ord_params),
+            actor_id=staff.id,
+        )
     )
+    order_ids = [r["id"] for r in top_orders if r.get("id")]
+    items_by_order: dict[str, list[dict[str, Any]]] = {}
+    if order_ids:
+        item_rows = serialize_rows(
+            db.query(
+                """
+                SELECT
+                  oi.order_id::text AS order_id,
+                  oi.product_id::text AS product_id,
+                  COALESCE(p.name_ar, p.name, oi.product_name) AS product_name,
+                  COALESCE(pv.sku, p.sku, '') AS sku,
+                  oi.quantity,
+                  oi.price AS unit_price,
+                  (oi.price * oi.quantity) AS line_total,
+                  oi.selected_attributes,
+                  p.supplier_id::text AS supplier_id,
+                  s.name AS supplier_name,
+                  s.store_name AS supplier_store_name,
+                  s.phone AS supplier_phone,
+                  s.store_address AS supplier_store_address
+                FROM public.order_items oi
+                LEFT JOIN public.products p ON p.id = oi.product_id
+                LEFT JOIN public.product_variations pv ON pv.id = oi.variation_id
+                LEFT JOIN public.suppliers s ON s.id = p.supplier_id
+                WHERE oi.order_id = ANY(%s::uuid[])
+                ORDER BY oi.created_at ASC
+                """,
+                (order_ids,),
+                actor_id=staff.id,
+            )
+        )
+        for item in item_rows:
+            oid = str(item.get("order_id") or "")
+            if oid:
+                items_by_order.setdefault(oid, []).append(item)
+    for ord_row in top_orders:
+        ord_row["items"] = items_by_order.get(str(ord_row.get("id") or ""), [])
     return {
         "by_status": serialize_rows(by_status),
         "by_channel": serialize_rows(by_channel),
-        "top_orders": serialize_rows(top_orders),
+        "top_orders": top_orders,
     }
 
 
@@ -1161,7 +1200,11 @@ def _build_filtered_detail_section(
           COALESCE(p.name_ar, p.name, oi.product_name) AS product_name,
           p.sku,
           COALESCE(c.name_ar, c.name, '—') AS category_name,
-          COALESCE(s.name, '—') AS supplier_name,
+          p.supplier_id::text AS supplier_id,
+          s.name AS supplier_name,
+          s.store_name AS supplier_store_name,
+          s.phone AS supplier_phone,
+          s.store_address AS supplier_store_address,
           oi.quantity,
           oi.price AS unit_price,
           (oi.price * oi.quantity) AS line_total
@@ -1222,7 +1265,11 @@ def _build_filtered_detail_section(
             SELECT
               p.id::text AS id, COALESCE(p.name_ar, p.name) AS name, p.sku, p.price, p.sale_price, p.stock, p.rating,
               COALESCE(c.name_ar, c.name, '—') AS category_name,
-              COALESCE(s.name, '—') AS supplier_name
+              p.supplier_id::text AS supplier_id,
+              s.name AS supplier_name,
+              s.store_name AS supplier_store_name,
+              s.phone AS supplier_phone,
+              s.store_address AS supplier_store_address
               {p_cost}
             FROM public.products p
             LEFT JOIN public.categories c ON c.id = p.category_id
@@ -1298,14 +1345,19 @@ def _build_filtered_detail_section(
                 """
                 SELECT
                   COALESCE(p.name_ar, p.name, oi.product_name) AS product_name,
-                  p.sku,
-                  COALESCE(s.name, '—') AS supplier_name,
+                  COALESCE(pv.sku, p.sku) AS sku,
+                  p.supplier_id::text AS supplier_id,
+                  s.name AS supplier_name,
+                  s.store_name AS supplier_store_name,
+                  s.phone AS supplier_phone,
+                  s.store_address AS supplier_store_address,
                   oi.quantity,
                   oi.price AS unit_price,
                   (oi.price * oi.quantity) AS line_total,
                   oi.selected_attributes
                 FROM public.order_items oi
                 LEFT JOIN public.products p ON p.id = oi.product_id
+                LEFT JOIN public.product_variations pv ON pv.id = oi.variation_id
                 LEFT JOIN public.suppliers s ON s.id = p.supplier_id
                 WHERE oi.order_id = %s
                 ORDER BY oi.created_at ASC

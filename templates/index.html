@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_5">
-  <script src="/static/js/i18n.js?v=20261217_5"></script>
-  <script src="/static/js/app.js?v=20261217_5"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_6">
+  <script src="/static/js/i18n.js?v=20261217_6"></script>
+  <script src="/static/js/app.js?v=20261217_6"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -1108,6 +1108,13 @@
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.governance" class="rounded accent-[#654321]"><span>الحوكمة والنظام</span></label>
                 <button type="button" @click="toggleAllReportSections(true)" class="text-[var(--ts-primary)] font-bold hover:underline"
                   x-text="lang === 'ar' ? 'تحديد الكل' : 'Select All'"></button>
+                <span class="hidden sm:inline text-[var(--ts-border)]">|</span>
+                <button id="toggleReportSuppliersBtn" type="button" @click="toggleReportSuppliers()"
+                  :class="reportShowSuppliers ? 'bg-[var(--ts-primary)] text-[var(--ts-on-primary)] border-[var(--ts-primary)]' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] border-[var(--ts-border)]'"
+                  class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border font-bold text-[11px] transition hover:opacity-90">
+                  <i :data-lucide="reportShowSuppliers ? 'eye' : 'eye-off'" class="w-3.5 h-3.5"></i>
+                  <span x-text="reportShowSuppliers ? (lang === 'ar' ? 'إخفاء بيانات الموردين' : 'Hide Suppliers') : (lang === 'ar' ? 'إظهار بيانات الموردين' : 'Show Suppliers')"></span>
+                </button>
               </div>
             </div>
           </div>
@@ -1188,7 +1195,7 @@
                   <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
                     x-text="`الصنف/المنتج: ${comprehensiveReport.report_meta.active_filters.product_name}`"></span>
                 </template>
-                <template x-if="comprehensiveReport?.report_meta?.active_filters?.supplier_name">
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.supplier_name && reportShowSuppliers">
                   <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
                     x-text="`المورد: ${comprehensiveReport.report_meta.active_filters.supplier_name}`"></span>
                 </template>
@@ -1237,7 +1244,7 @@
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3"
                 x-show="comprehensiveReport?.sections?.filtered_detail?.spotlights && Object.keys(comprehensiveReport.sections.filtered_detail.spotlights).length">
 
-                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.supplier">
+                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.supplier && reportShowSuppliers">
                   <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
                     <p class="text-[10px] font-bold text-[var(--ts-primary)]">بطاقة المورد المحدد</p>
                     <p class="font-black text-sm" x-text="comprehensiveReport.sections.filtered_detail.spotlights.supplier.name"></p>
@@ -1264,7 +1271,11 @@
                     <p class="text-[10px] font-bold text-[var(--ts-primary)]">بطاقة الصنف / المنتج المحدد</p>
                     <p class="font-black text-sm" x-text="comprehensiveReport.sections.filtered_detail.spotlights.product.name"></p>
                     <p class="text-[11px] text-[var(--ts-text-secondary)]"
-                      x-text="`SKU: ${comprehensiveReport.sections.filtered_detail.spotlights.product.sku || '—'} • التصنيف: ${comprehensiveReport.sections.filtered_detail.spotlights.product.category_name} • المورد: ${comprehensiveReport.sections.filtered_detail.spotlights.product.supplier_name}`"></p>
+                      x-text="`SKU: ${comprehensiveReport.sections.filtered_detail.spotlights.product.sku || '—'} • التصنيف: ${comprehensiveReport.sections.filtered_detail.spotlights.product.category_name}`"></p>
+                    <template x-if="reportShowSuppliers && hasItemSupplier(comprehensiveReport.sections.filtered_detail.spotlights.product)">
+                      <p class="text-[11px] font-bold text-[var(--ts-primary)]"
+                        x-text="`المورد: ${formatSupplierLine(comprehensiveReport.sections.filtered_detail.spotlights.product)}`"></p>
+                    </template>
                     <p class="text-[11px] font-bold"
                       x-text="`السعر: ${formatMoney(comprehensiveReport.sections.filtered_detail.spotlights.product.sale_price ?? comprehensiveReport.sections.filtered_detail.spotlights.product.price)} • المخزون الحالي: ${comprehensiveReport.sections.filtered_detail.spotlights.product.stock}`"></p>
                   </div>
@@ -1296,12 +1307,25 @@
                           x-text="formatMoney(comprehensiveReport.sections.filtered_detail.spotlights.order.total)"></span>
                       </div>
                     </div>
+                    <!-- Smart Single vs Multi-Supplier Banner on Order Spotlight -->
+                    <template x-if="reportShowSuppliers && summarizeOrderSuppliers(comprehensiveReport.sections.filtered_detail.spotlights.order.items).uniqueCount > 0">
+                      <div class="px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2"
+                        :class="summarizeOrderSuppliers(comprehensiveReport.sections.filtered_detail.spotlights.order.items).allSameSupplier ? 'bg-[var(--ts-primary-soft)]/60 border-[var(--ts-primary)]/30 text-[var(--ts-primary)]' : 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-300'">
+                        <template x-if="summarizeOrderSuppliers(comprehensiveReport.sections.filtered_detail.spotlights.order.items).allSameSupplier">
+                          <span class="font-bold"
+                            x-text="`مورد موحّد لجميع منتجات الفاتورة: ${formatSupplierLine(comprehensiveReport.sections.filtered_detail.spotlights.order.items[0])}`"></span>
+                        </template>
+                        <template x-if="!summarizeOrderSuppliers(comprehensiveReport.sections.filtered_detail.spotlights.order.items).allSameSupplier">
+                          <span class="font-bold"
+                            x-text="`فاتورة متعددة الموردين (${summarizeOrderSuppliers(comprehensiveReport.sections.filtered_detail.spotlights.order.items).uniqueCount} موردين) — بيانات كل مورد موضّحة بجانب منتجه`"></span>
+                        </template>
+                      </div>
+                    </template>
                     <div class="overflow-x-auto rounded-xl border border-[var(--ts-border)] bg-[var(--ts-surface)]">
                       <table class="w-full text-start text-[11px]">
                         <thead class="ts-table-head font-bold">
                           <tr>
-                            <th class="px-3 py-1.5 text-start">الصنف / المنتج</th>
-                            <th class="px-3 py-1.5 text-start">المورد</th>
+                            <th class="px-3 py-1.5 text-start" x-text="reportShowSuppliers ? 'الصنف / المنتج وبيانات المورد' : 'الصنف / المنتج'"></th>
                             <th class="px-3 py-1.5 text-center">الكمية</th>
                             <th class="px-3 py-1.5 text-end">سعر الوحدة</th>
                             <th class="px-3 py-1.5 text-end">الإجمالي</th>
@@ -1310,8 +1334,19 @@
                         <tbody>
                           <template x-for="(oi, oIdx) in (comprehensiveReport.sections.filtered_detail.spotlights.order.items || [])" :key="oIdx">
                             <tr class="ts-table-row">
-                              <td class="px-3 py-1.5 font-bold" x-text="oi.product_name"></td>
-                              <td class="px-3 py-1.5 text-[var(--ts-text-secondary)]" x-text="oi.supplier_name"></td>
+                              <td class="px-3 py-1.5">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <span class="font-bold text-[var(--ts-text-primary)]" x-text="oi.product_name"></span>
+                                  <span x-show="oi.sku" class="text-[10px] font-latin text-[var(--ts-text-secondary)]" x-text="`(${oi.sku})`"></span>
+                                  <template x-if="reportShowSuppliers && hasItemSupplier(oi)">
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] text-[10px] font-bold"
+                                      x-text="`المورد: ${formatSupplierLine(oi)}`"></span>
+                                  </template>
+                                  <template x-if="reportShowSuppliers && !hasItemSupplier(oi) && summarizeOrderSuppliers(comprehensiveReport.sections.filtered_detail.spotlights.order.items).uniqueCount > 0">
+                                    <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] text-[10px] font-semibold">مخزون المتجر</span>
+                                  </template>
+                                </div>
+                              </td>
                               <td class="px-3 py-1.5 text-center font-latin font-bold" x-text="oi.quantity"></td>
                               <td class="px-3 py-1.5 text-end font-latin" x-text="formatMoney(oi.unit_price)"></td>
                               <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(oi.line_total)"></td>
@@ -1331,8 +1366,8 @@
                     <tr>
                       <th class="px-3 py-2 text-start">رقم الطلب والتاريخ</th>
                       <th class="px-3 py-2 text-start">العميل والمحافظة</th>
-                      <th class="px-3 py-2 text-start">الصنف / المنتج</th>
-                      <th class="px-3 py-2 text-start">التصنيف والمورد</th>
+                      <th class="px-3 py-2 text-start" x-text="reportShowSuppliers ? 'الصنف / المنتج وبيانات المورد' : 'الصنف / المنتج'"></th>
+                      <th class="px-3 py-2 text-start">التصنيف</th>
                       <th class="px-3 py-2 text-start">حالة الطلب</th>
                       <th class="px-3 py-2 text-center">الكمية</th>
                       <th class="px-3 py-2 text-end">سعر الوحدة</th>
@@ -1348,8 +1383,16 @@
                           <p class="text-[10px] font-latin text-[var(--ts-text-secondary)]" x-text="formatDate(it.created_at)"></p>
                         </td>
                         <td class="px-3 py-1.5" x-text="`${it.customer_name} • ${it.governorate}`"></td>
-                        <td class="px-3 py-1.5 font-bold" x-text="it.sku ? `${it.product_name} (${it.sku})` : it.product_name"></td>
-                        <td class="px-3 py-1.5 text-[var(--ts-text-secondary)]" x-text="`${it.category_name} • ${it.supplier_name}`"></td>
+                        <td class="px-3 py-1.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-bold text-[var(--ts-text-primary)]" x-text="it.sku ? `${it.product_name} (${it.sku})` : it.product_name"></span>
+                            <template x-if="reportShowSuppliers && hasItemSupplier(it)">
+                              <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] text-[10px] font-bold"
+                                x-text="`المورد: ${formatSupplierLine(it)}`"></span>
+                            </template>
+                          </div>
+                        </td>
+                        <td class="px-3 py-1.5 text-[var(--ts-text-secondary)]" x-text="it.category_name"></td>
                         <td class="px-3 py-1.5" x-text="statusMeta(it.order_status)[lang]"></td>
                         <td class="px-3 py-1.5 text-center font-latin font-bold" x-text="it.quantity"></td>
                         <td class="px-3 py-1.5 text-end font-latin" x-text="formatMoney(it.unit_price)"></td>
@@ -1510,26 +1553,64 @@
                   </div>
                 </div>
 
-                <!-- Highest-Value Orders in Period -->
+                <!-- Highest-Value / Matched Orders in Period (with itemized products & optional supplier details) -->
                 <div>
-                  <p class="font-bold text-[var(--ts-text-secondary)] mb-2">أكبر الطلبات في الفترة</p>
+                  <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <p class="font-bold text-[var(--ts-text-secondary)]" x-text="hasActiveReportFilters() ? 'تفاصيل الطلبات المطابقة والمنتجات' : 'أكبر الطلبات في الفترة ومنتجاتها'"></p>
+                    <button type="button" @click="toggleReportSuppliers()"
+                      class="no-print inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border transition"
+                      :class="reportShowSuppliers ? 'bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] border-[var(--ts-primary)]/30' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] border-[var(--ts-border)]'">
+                      <i :data-lucide="reportShowSuppliers ? 'eye' : 'eye-off'" class="w-3 h-3"></i>
+                      <span x-text="reportShowSuppliers ? 'إخفاء المورد' : 'إظهار المورد'"></span>
+                    </button>
+                  </div>
                   <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
                     <table class="w-full text-start text-[11px]">
                       <thead class="ts-table-head font-bold">
                         <tr>
                           <th class="px-3 py-2 text-start">رقم الطلب</th>
                           <th class="px-3 py-2 text-start">العميل والمحافظة</th>
+                          <th class="px-3 py-2 text-start" x-text="reportShowSuppliers ? 'المنتجات وبيانات المورد' : 'المنتجات'"></th>
                           <th class="px-3 py-2 text-start">الحالة</th>
                           <th class="px-3 py-2 text-end">الإجمالي</th>
                         </tr>
                       </thead>
                       <tbody>
-                        <template x-for="ord in (comprehensiveReport?.sections?.orders?.top_orders || []).slice(0, 6)" :key="ord.order_number">
-                          <tr class="ts-table-row">
-                            <td class="px-3 py-1.5 font-latin font-bold" x-text="ord.order_number"></td>
-                            <td class="px-3 py-1.5" x-text="`${ord.customer_name} • ${ord.governorate}`"></td>
-                            <td class="px-3 py-1.5" x-text="statusMeta(ord.status)[lang]"></td>
-                            <td class="px-3 py-1.5 text-end font-latin font-bold" x-text="formatMoney(ord.total)"></td>
+                        <template x-for="ord in (comprehensiveReport?.sections?.orders?.top_orders || []).slice(0, hasActiveReportFilters() ? 25 : 8)" :key="ord.order_number">
+                          <tr class="ts-table-row align-top">
+                            <td class="px-3 py-2 font-latin font-bold whitespace-nowrap">
+                              <div x-text="ord.order_number"></div>
+                              <template x-if="reportShowSuppliers && summarizeOrderSuppliers(ord.items).uniqueCount > 0">
+                                <div class="mt-1">
+                                  <span x-show="summarizeOrderSuppliers(ord.items).allSameSupplier"
+                                    class="inline-block px-1.5 py-0.5 rounded-md bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] text-[9px] font-bold">مورد موحّد</span>
+                                  <span x-show="!summarizeOrderSuppliers(ord.items).allSameSupplier"
+                                    class="inline-block px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[9px] font-bold"
+                                    x-text="`متعدد الموردين (${summarizeOrderSuppliers(ord.items).uniqueCount})`"></span>
+                                </div>
+                              </template>
+                            </td>
+                            <td class="px-3 py-2 whitespace-nowrap" x-text="`${ord.customer_name} • ${ord.governorate}`"></td>
+                            <td class="px-3 py-2">
+                              <div class="space-y-1">
+                                <template x-for="(oi, oIdx) in (ord.items || [])" :key="oIdx">
+                                  <div class="flex flex-wrap items-center gap-1.5 leading-snug">
+                                    <span class="font-bold text-[var(--ts-text-primary)]" x-text="oi.product_name"></span>
+                                    <span class="text-[10px] font-latin text-[var(--ts-text-secondary)]" x-text="`×${oi.quantity}`"></span>
+                                    <template x-if="reportShowSuppliers && hasItemSupplier(oi)">
+                                      <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] text-[10px] font-bold"
+                                        x-text="`المورد: ${formatSupplierLine(oi)}`"></span>
+                                    </template>
+                                    <template x-if="reportShowSuppliers && !hasItemSupplier(oi) && summarizeOrderSuppliers(ord.items).uniqueCount > 0">
+                                      <span class="inline-flex items-center px-1.5 py-0.5 rounded-full bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] text-[9px] font-semibold">مخزون المتجر</span>
+                                    </template>
+                                  </div>
+                                </template>
+                                <span x-show="!(ord.items || []).length" class="text-[var(--ts-text-tertiary)]">—</span>
+                              </div>
+                            </td>
+                            <td class="px-3 py-2 whitespace-nowrap" x-text="statusMeta(ord.status)[lang]"></td>
+                            <td class="px-3 py-2 text-end font-latin font-bold whitespace-nowrap" x-text="formatMoney(ord.total)"></td>
                           </tr>
                         </template>
                       </tbody>
@@ -2094,7 +2175,7 @@
                         <div class="flex items-center justify-center gap-1.5">
                           <button @click="openOrderDrawer(o.id)"
                             class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] hover:opacity-85 font-bold">التفاصيل</button>
-                          <button @click="printInvoice(o.id, true)" title="طباعة فاتورة كاشير حرارية"
+                          <button @click="printInvoice(o.id, false)" title="معاينة وطباعة الفاتورة"
                             class="ts-pill-action border border-[var(--ts-border)] hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] hover:text-[var(--ts-primary)] flex items-center gap-1">
                             <i data-lucide="printer" class="w-3.5 h-3.5"></i>
                             <span>فاتورة</span>
@@ -4665,7 +4746,7 @@
           </p>
         </div>
         <div class="flex items-center gap-2">
-          <button @click="printInvoice(selectedOrderDetail.data.id, true)"
+          <button @click="printInvoice(selectedOrderDetail.data.id, false)"
             class="ts-btn-secondary text-xs flex items-center gap-1.5">
             <i data-lucide="printer" class="w-3.5 h-3.5"></i>
             <span>طباعة الفاتورة</span>
@@ -4819,9 +4900,24 @@
 
       <!-- Items -->
       <div class="space-y-2 text-xs">
-        <div class="flex items-center justify-between">
-          <h4 class="font-extrabold text-[var(--ts-text-primary)]">عناصر الطلب</h4>
-          <span class="text-[11px] text-[var(--ts-text-secondary)]">انقر على المنتج لعرض كافة تفاصيله</span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h4 class="font-extrabold text-[var(--ts-text-primary)]">عناصر الطلب</h4>
+            <template x-if="invoiceShowSuppliers && summarizeOrderSuppliers(selectedOrderDetail?.items).uniqueCount > 0">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                :class="summarizeOrderSuppliers(selectedOrderDetail?.items).allSameSupplier ? 'bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]' : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'"
+                x-text="summarizeOrderSuppliers(selectedOrderDetail?.items).allSameSupplier ? `مورد موحّد: ${summarizeOrderSuppliers(selectedOrderDetail?.items).singleSupplier.name}` : `متعدد الموردين (${summarizeOrderSuppliers(selectedOrderDetail?.items).uniqueCount} موردين)`"></span>
+            </template>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="toggleInvoiceSuppliers()"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border transition"
+              :class="invoiceShowSuppliers ? 'bg-[var(--ts-primary)] text-white border-[var(--ts-primary)]' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] border-[var(--ts-border)]'">
+              <i :data-lucide="invoiceShowSuppliers ? 'eye' : 'eye-off'" class="w-3 h-3"></i>
+              <span x-text="invoiceShowSuppliers ? 'إخفاء المورد' : 'إظهار المورد'"></span>
+            </button>
+            <span class="text-[11px] text-[var(--ts-text-secondary)] hidden sm:inline">انقر على المنتج لعرض تفاصيله</span>
+          </div>
         </div>
         <template x-for="it in (selectedOrderDetail?.items || [])" :key="it.id">
           <div @click="openProductDetailView(it)"
@@ -4859,14 +4955,16 @@
                       x-text="`(${Object.entries(it.selected_attributes).map(([k,v]) => `${k}: ${v}`).join(' • ')})`"></span>
                   </template>
                 </div>
-                <template x-if="it.supplier_name">
+                <template x-if="invoiceShowSuppliers && hasItemSupplier(it)">
                   <div class="pt-0.5 flex items-center gap-1.5 flex-wrap text-[10px]">
                     <span
                       class="px-2 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-bold"
-                      x-text="`المورد: ${it.supplier_name}${it.supplier_store_name ? ' — ' + it.supplier_store_name : ''}`"></span>
-                    <span x-show="it.supplier_phone" dir="ltr"
-                      class="font-latin text-[var(--ts-text-secondary)] font-semibold"
-                      x-text="it.supplier_phone"></span>
+                      x-text="`المورد: ${formatSupplierLine(it)}`"></span>
+                  </div>
+                </template>
+                <template x-if="invoiceShowSuppliers && !hasItemSupplier(it) && summarizeOrderSuppliers(selectedOrderDetail?.items).uniqueCount > 0">
+                  <div class="pt-0.5 text-[10px]">
+                    <span class="px-2 py-0.5 rounded-full bg-[var(--ts-surface)] border border-[var(--ts-border)] text-[var(--ts-text-secondary)] font-semibold">المصدر: مخزون المتجر</span>
                   </div>
                 </template>
               </div>
@@ -4932,16 +5030,22 @@
     class="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
     <div class="flex flex-col items-center gap-3 my-auto max-h-[95vh]">
       <!-- Top Action Bar (no-print) -->
-      <div class="flex items-center justify-between w-full max-w-[340px] px-1 no-print">
+      <div class="flex flex-wrap items-center justify-between gap-2 w-full max-w-[360px] px-1 no-print">
         <span class="text-xs font-bold text-white flex items-center gap-1.5">
           <i data-lucide="receipt" class="w-4 h-4 text-amber-400"></i>
           <span>معاينة الفاتورة</span>
         </span>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1.5">
+          <button id="toggleInvoiceSuppliersBtn" type="button" @click="toggleInvoiceSuppliers()"
+            :class="invoiceShowSuppliers ? 'bg-amber-500 text-neutral-950' : 'bg-white/20 text-white hover:bg-white/30'"
+            class="px-2.5 py-1.5 rounded-lg font-bold text-[11px] flex items-center gap-1 shadow-md transition">
+            <i :data-lucide="invoiceShowSuppliers ? 'eye' : 'eye-off'" class="w-3.5 h-3.5"></i>
+            <span x-text="invoiceShowSuppliers ? 'إخفاء المورد' : 'إظهار المورد'"></span>
+          </button>
           <button @click="triggerPrint()"
-            class="px-4 py-1.5 rounded-lg bg-[var(--ts-primary)] text-white font-bold text-xs hover:opacity-90 flex items-center gap-1.5 shadow-md">
+            class="px-3.5 py-1.5 rounded-lg bg-[var(--ts-primary)] text-white font-bold text-xs hover:opacity-90 flex items-center gap-1.5 shadow-md">
             <i data-lucide="printer" class="w-3.5 h-3.5"></i>
-            <span>طباعة الفاتورة</span>
+            <span>طباعة</span>
           </button>
           <button @click="showInvoiceModal = false"
             class="px-2.5 py-1.5 rounded-lg bg-white/20 text-white font-bold text-xs hover:bg-white/30">
@@ -5048,11 +5152,28 @@
 
         <div class="pos-dashed-line"></div>
 
+        <!-- Supplier Summary Bar (only shown when invoiceShowSuppliers is ON) -->
+        <template x-if="invoiceShowSuppliers && summarizeOrderSuppliers(selectedOrderDetail?.items).uniqueCount > 0">
+          <div class="text-[10px] my-1.5 p-2 rounded border border-neutral-300 bg-neutral-100/90 space-y-0.5">
+            <template x-if="summarizeOrderSuppliers(selectedOrderDetail?.items).allSameSupplier">
+              <div>
+                <p class="font-extrabold text-neutral-900">المورد الموحّد للفاتورة (جميع المنتجات):</p>
+                <p class="font-semibold text-neutral-800"
+                  x-text="formatSupplierLine(selectedOrderDetail.items[0])"></p>
+              </div>
+            </template>
+            <template x-if="!summarizeOrderSuppliers(selectedOrderDetail?.items).allSameSupplier">
+              <p class="font-extrabold text-neutral-900"
+                x-text="`فاتورة متعددة الموردين (${summarizeOrderSuppliers(selectedOrderDetail?.items).uniqueCount} موردين) — موضّح بجانب كل منتج`"></p>
+            </template>
+          </div>
+        </template>
+
         <!-- Items Table -->
         <table class="w-full text-[11px] my-2 border-collapse">
           <thead>
             <tr class="border-b border-neutral-400 font-bold text-neutral-700">
-              <th class="py-1 text-start">الصنف</th>
+              <th class="py-1 text-start" x-text="invoiceShowSuppliers ? 'الصنف / المورد' : 'الصنف'"></th>
               <th class="py-1 text-center w-10">الكمية</th>
               <th class="py-1 text-end w-14">السعر</th>
               <th class="py-1 text-end w-16">المجموع</th>
@@ -5067,6 +5188,14 @@
                     <span x-show="it.sku && it.sku !== '—'" class="text-[9px] text-neutral-500 font-latin font-semibold"
                       x-text="` [${it.sku}]`"></span>
                   </p>
+                  <!-- Supplier Info right beside/under product name when enabled -->
+                  <template x-if="invoiceShowSuppliers && hasItemSupplier(it)">
+                    <p class="text-[9px] font-bold text-neutral-800 leading-tight pt-0.5"
+                      x-text="`المورد: ${formatSupplierLine(it)}`"></p>
+                  </template>
+                  <template x-if="invoiceShowSuppliers && !hasItemSupplier(it) && summarizeOrderSuppliers(selectedOrderDetail?.items).uniqueCount > 0">
+                    <p class="text-[9px] text-neutral-500 leading-tight pt-0.5">المصدر: مخزون المتجر</p>
+                  </template>
                   <!-- Attributes if any -->
                   <template x-if="it.selected_attributes && Object.keys(it.selected_attributes).length">
                     <p class="text-[9px] text-neutral-500 font-normal leading-tight pt-0.5"

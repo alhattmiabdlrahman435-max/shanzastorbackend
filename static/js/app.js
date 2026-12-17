@@ -83,6 +83,8 @@ function shanzaApp() {
     _reportFiltersLoaded: false,
     reportLoading: false,
     comprehensiveReport: null,
+    reportShowSuppliers: localStorage.getItem('shanza_report_show_suppliers') !== 'false',
+    invoiceShowSuppliers: localStorage.getItem('shanza_invoice_show_suppliers') !== 'false',
     reportVisible: {
       filtered_detail: true,
       executive: true,
@@ -841,6 +843,69 @@ function shanzaApp() {
       if (state) this.$nextTick(() => this.renderReportCharts());
     },
 
+    toggleReportSuppliers(val = null) {
+      this.reportShowSuppliers = val === null ? !this.reportShowSuppliers : Boolean(val);
+      localStorage.setItem('shanza_report_show_suppliers', String(this.reportShowSuppliers));
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    toggleInvoiceSuppliers(val = null) {
+      this.invoiceShowSuppliers = val === null ? !this.invoiceShowSuppliers : Boolean(val);
+      localStorage.setItem('shanza_invoice_show_suppliers', String(this.invoiceShowSuppliers));
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    hasItemSupplier(item) {
+      const name = String(item?.supplier_name || '').trim();
+      return Boolean(name && name !== '—' && name !== '-');
+    },
+
+    formatSupplierLine(item) {
+      if (!this.hasItemSupplier(item)) return '';
+      const parts = [String(item.supplier_name).trim()];
+      const store = String(item.supplier_store_name || '').trim();
+      if (store && store !== parts[0]) parts.push(store);
+      const phone = String(item.supplier_phone || '').trim();
+      if (phone) parts.push(phone);
+      const addr = String(item.supplier_store_address || '').trim();
+      if (addr) parts.push(addr);
+      return parts.join(' • ');
+    },
+
+    summarizeOrderSuppliers(items) {
+      const list = Array.isArray(items) ? items : [];
+      const byKey = new Map();
+      let withSupplierCount = 0;
+      for (const it of list) {
+        if (!this.hasItemSupplier(it)) continue;
+        withSupplierCount += 1;
+        const key = String(it.supplier_id || it.supplier_name).trim().toLowerCase();
+        if (!byKey.has(key)) {
+          byKey.set(key, {
+            id: it.supplier_id || key,
+            name: String(it.supplier_name).trim(),
+            store_name: String(it.supplier_store_name || '').trim(),
+            phone: String(it.supplier_phone || '').trim(),
+            address: String(it.supplier_store_address || '').trim(),
+            items_count: 0,
+          });
+        }
+        byKey.get(key).items_count += 1;
+      }
+      const suppliers = Array.from(byKey.values());
+      const uniqueCount = suppliers.length;
+      return {
+        suppliers,
+        uniqueCount,
+        totalItems: list.length,
+        withSupplierCount,
+        allSameSupplier: uniqueCount === 1 && list.length > 0 && withSupplierCount === list.length,
+        isMultiSupplier: uniqueCount > 1,
+        isMixedWithStore: uniqueCount >= 1 && withSupplierCount < list.length,
+        singleSupplier: uniqueCount === 1 ? suppliers[0] : null,
+      };
+    },
+
     async loadReportFilterOptions(force = false) {
       if (this._reportFiltersLoaded && !force) return;
       try {
@@ -1015,7 +1080,7 @@ function shanzaApp() {
           'فلاتر التقرير',
           af.category_name ? `التصنيف: ${af.category_name}` : '',
           af.product_name ? `الصنف/المنتج: ${af.product_name}` : '',
-          af.supplier_name ? `المورد: ${af.supplier_name}` : '',
+          af.supplier_name && this.reportShowSuppliers ? `المورد: ${af.supplier_name}` : '',
           af.customer_name ? `العميل: ${af.customer_name}` : '',
           af.order_status ? `حالة الطلب: ${this.statusMeta(af.order_status).ar}` : '',
           af.order_query ? `الطلب: ${af.order_query}` : '',
@@ -1028,23 +1093,45 @@ function shanzaApp() {
       if (sec.filtered_detail && (sec.filtered_detail.items_ledger || []).length) {
         const fd = sec.filtered_detail;
         rows.push(['=== كشف الطلبات والأصناف التفصيلي المطابق ===']);
-        rows.push(['رقم الطلب', 'التاريخ', 'العميل', 'المحافظة', 'الصنف/المنتج', 'SKU', 'التصنيف', 'المورد', 'الكمية', 'سعر الوحدة', 'الإجمالي', 'حالة الطلب']);
-        (fd.items_ledger || []).forEach((it) =>
-          rows.push([
-            it.order_number,
-            it.created_at,
-            it.customer_name,
-            it.governorate,
-            it.product_name,
-            it.sku || '',
-            it.category_name,
-            it.supplier_name,
-            it.quantity,
-            it.unit_price,
-            it.line_total,
-            this.statusMeta(it.order_status).ar,
-          ])
-        );
+        if (this.reportShowSuppliers) {
+          rows.push(['رقم الطلب', 'التاريخ', 'العميل', 'المحافظة', 'الصنف/المنتج', 'SKU', 'التصنيف', 'المورد', 'متجر المورد', 'هاتف المورد', 'عنوان المورد', 'الكمية', 'سعر الوحدة', 'الإجمالي', 'حالة الطلب']);
+          (fd.items_ledger || []).forEach((it) =>
+            rows.push([
+              it.order_number,
+              it.created_at,
+              it.customer_name,
+              it.governorate,
+              it.product_name,
+              it.sku || '',
+              it.category_name,
+              it.supplier_name || '',
+              it.supplier_store_name || '',
+              it.supplier_phone || '',
+              it.supplier_store_address || '',
+              it.quantity,
+              it.unit_price,
+              it.line_total,
+              this.statusMeta(it.order_status).ar,
+            ])
+          );
+        } else {
+          rows.push(['رقم الطلب', 'التاريخ', 'العميل', 'المحافظة', 'الصنف/المنتج', 'SKU', 'التصنيف', 'الكمية', 'سعر الوحدة', 'الإجمالي', 'حالة الطلب']);
+          (fd.items_ledger || []).forEach((it) =>
+            rows.push([
+              it.order_number,
+              it.created_at,
+              it.customer_name,
+              it.governorate,
+              it.product_name,
+              it.sku || '',
+              it.category_name,
+              it.quantity,
+              it.unit_price,
+              it.line_total,
+              this.statusMeta(it.order_status).ar,
+            ])
+          );
+        }
         rows.push([]);
       }
       if (sec.executive) {

@@ -197,14 +197,20 @@ def test_reports_ui_letterhead_print_css_and_csv_export_contracts() -> None:
     assert 'id="printableReportArea"' in html
     assert 'id="reportTrendChart"' in html
     assert "shanza-splash-logo.png" in html
-    assert "20261217_5" in html
+    assert "20261217_6" in html
     assert 'id="rep-custom"' in html
     assert 'id="reportUniversalSearchInput"' in html
+    assert 'id="toggleReportSuppliersBtn"' in html
+    assert 'id="toggleInvoiceSuppliersBtn"' in html
     assert 'id="reportOrdersDatalist"' in html
     assert "filteredReportProductsOptions()" in html
     assert "onReportSearchInput()" in html
     assert "selectReportSearchEntity(" in html
     assert "submitReportSearch()" in html
+    assert "toggleReportSuppliers()" in html
+    assert "toggleInvoiceSuppliers()" in html
+    assert "summarizeOrderSuppliers(" in html
+    assert "formatSupplierLine(" in html
     assert "hasActiveReportFilters()" in html
     assert "resetReportFilters()" in html
     assert "toggleAllReportSections(" in html
@@ -215,6 +221,11 @@ def test_reports_ui_letterhead_print_css_and_csv_export_contracts() -> None:
     assert "selectReportSearchEntity" in js
     assert "submitReportSearch" in js
     assert "clearReportSearch" in js
+    assert "toggleReportSuppliers" in js
+    assert "toggleInvoiceSuppliers" in js
+    assert "summarizeOrderSuppliers" in js
+    assert "formatSupplierLine" in js
+    assert "hasItemSupplier" in js
     assert "hasActiveReportFilters" in js
     assert "filteredReportProductsOptions" in js
     assert "resetReportFilters" in js
@@ -560,5 +571,146 @@ def test_comprehensive_report_filters_live_postgres_execution() -> None:
         assert dq["report_meta"]["active_filters"]["q"] == ord_no
         assert dq["report_meta"]["active_filters"]["has_filters"] is True
         assert dq["sections"]["executive"]["total_orders"] >= 1
-        assert any(o["order_number"] == ord_no for o in dq["sections"]["orders"]["top_orders"])
+        top_orders = dq["sections"]["orders"]["top_orders"]
+        assert any(o["order_number"] == ord_no for o in top_orders)
+        matched_ord = next(o for o in top_orders if o["order_number"] == ord_no)
+        assert isinstance(matched_ord.get("items"), list)
+        for it in matched_ord["items"]:
+            for key in ("product_name", "supplier_id", "supplier_name", "supplier_store_name", "supplier_phone", "supplier_store_address"):
+                assert key in it
+
+        # Verify order spotlight items and ledger rows expose full supplier metadata
+        for it in d["sections"]["filtered_detail"]["spotlights"]["order"]["items"]:
+            for key in ("supplier_id", "supplier_name", "supplier_store_name", "supplier_phone", "supplier_store_address"):
+                assert key in it
+        for it in d["sections"]["filtered_detail"]["items_ledger"]:
+            for key in ("supplier_id", "supplier_name", "supplier_store_name", "supplier_phone", "supplier_store_address"):
+                assert key in it
+
+
+def test_top_orders_hydrates_single_and_multi_supplier_items() -> None:
+    ord_single = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    ord_multi = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+    def _fake_query(sql: str, params=None, actor_id=None):
+        if "FROM public.store_settings" in sql:
+            return []
+        if "ORDER BY o.total DESC, o.created_at DESC" in sql:
+            return [
+                {
+                    "id": ord_single,
+                    "order_number": "SHZ-2026-S1",
+                    "status": "delivered",
+                    "payment_status": "paid",
+                    "payment_method": "cod",
+                    "source": "app",
+                    "subtotal": 20000,
+                    "shipping_cost": 1000,
+                    "discount": 0,
+                    "total": 21000,
+                    "tracking_number": None,
+                    "created_at": "2026-12-17T10:00:00+00:00",
+                    "governorate": "صنعاء",
+                    "customer_name": "عميل 1",
+                    "customer_phone": "771111111",
+                },
+                {
+                    "id": ord_multi,
+                    "order_number": "SHZ-2026-M2",
+                    "status": "processing",
+                    "payment_status": "pending",
+                    "payment_method": "cod",
+                    "source": "app",
+                    "subtotal": 35000,
+                    "shipping_cost": 1000,
+                    "discount": 0,
+                    "total": 36000,
+                    "tracking_number": None,
+                    "created_at": "2026-12-17T11:00:00+00:00",
+                    "governorate": "عدن",
+                    "customer_name": "عميل 2",
+                    "customer_phone": "772222222",
+                },
+            ]
+        if "WHERE oi.order_id = ANY(%s::uuid[])" in sql:
+            return [
+                {
+                    "order_id": ord_single,
+                    "product_id": "p1",
+                    "product_name": "قميص قطني",
+                    "sku": "SH-1",
+                    "quantity": 1,
+                    "unit_price": 10000,
+                    "line_total": 10000,
+                    "selected_attributes": {},
+                    "supplier_id": "sup-1",
+                    "supplier_name": "مورد النور",
+                    "supplier_store_name": "متجر النور",
+                    "supplier_phone": "777000111",
+                    "supplier_store_address": "صنعاء - التحرير",
+                },
+                {
+                    "order_id": ord_single,
+                    "product_id": "p2",
+                    "product_name": "بنطال جينز",
+                    "sku": "JN-1",
+                    "quantity": 1,
+                    "unit_price": 10000,
+                    "line_total": 10000,
+                    "selected_attributes": {},
+                    "supplier_id": "sup-1",
+                    "supplier_name": "مورد النور",
+                    "supplier_store_name": "متجر النور",
+                    "supplier_phone": "777000111",
+                    "supplier_store_address": "صنعاء - التحرير",
+                },
+                {
+                    "order_id": ord_multi,
+                    "product_id": "p3",
+                    "product_name": "ساعة ذكية",
+                    "sku": "WT-1",
+                    "quantity": 1,
+                    "unit_price": 20000,
+                    "line_total": 20000,
+                    "selected_attributes": {},
+                    "supplier_id": "sup-1",
+                    "supplier_name": "مورد النور",
+                    "supplier_store_name": "متجر النور",
+                    "supplier_phone": "777000111",
+                    "supplier_store_address": "صنعاء - التحرير",
+                },
+                {
+                    "order_id": ord_multi,
+                    "product_id": "p4",
+                    "product_name": "سماعة بلوتوث",
+                    "sku": "HP-2",
+                    "quantity": 1,
+                    "unit_price": 15000,
+                    "line_total": 15000,
+                    "selected_attributes": {},
+                    "supplier_id": "sup-2",
+                    "supplier_name": "مورد الأفق",
+                    "supplier_store_name": "مركز الأفق",
+                    "supplier_phone": "777999888",
+                    "supplier_store_address": "عدن - كريتر",
+                },
+            ]
+        return []
+
+    with (
+        patch("backend.security.load_staff_profile", side_effect=lambda uid, **_: _make_principal("super_admin", uid)),
+        patch("backend.routers.reports.db.query", side_effect=_fake_query),
+        patch("backend.routers.reports.db.query_one", return_value={}),
+    ):
+        resp = client.get("/api/reports/comprehensive?days=30", headers=_auth_header("super_admin"))
+
+    assert resp.status_code == 200
+    orders_list = resp.json()["sections"]["orders"]["top_orders"]
+    by_num = {o["order_number"]: o for o in orders_list}
+    assert len(by_num["SHZ-2026-S1"]["items"]) == 2
+    assert {i["supplier_name"] for i in by_num["SHZ-2026-S1"]["items"]} == {"مورد النور"}
+    assert len(by_num["SHZ-2026-M2"]["items"]) == 2
+    assert {i["supplier_name"] for i in by_num["SHZ-2026-M2"]["items"]} == {"مورد النور", "مورد الأفق"}
+    assert by_num["SHZ-2026-M2"]["items"][1]["supplier_store_address"] == "عدن - كريتر"
+
 
