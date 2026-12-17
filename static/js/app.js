@@ -28,6 +28,7 @@ function shanzaApp() {
     _revChart: null,
     _statusChart: null,
     _govChart: null,
+    _reportTrendChart: null,
 
     // Interactive Delivery & Picker Maps (Leaflet + Esri World Street / Satellite / Topo — Zero API Key)
     _orderMap: null,
@@ -47,6 +48,22 @@ function shanzaApp() {
     // Data Stores
     dashboardDays: 30,
     dashboardData: { kpis: {}, charts: {}, top_products: [], low_stock_products: [], recent_orders: [], badges: {} },
+
+    // Executive Comprehensive Reports State
+    reportFilter: { days: 30, from_date: '', to_date: '' },
+    reportLoading: false,
+    comprehensiveReport: null,
+    reportVisible: {
+      executive: true,
+      orders: true,
+      payments: true,
+      shipping: true,
+      catalog: true,
+      inventory: true,
+      marketing: true,
+      customers: true,
+      governance: true,
+    },
 
     orders: [],
     ordersPagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
@@ -346,6 +363,8 @@ function shanzaApp() {
       this.applyThemeAndDir();
       if (this.activeTab === 'overview') {
         this.$nextTick(() => this.renderCharts());
+      } else if (this.activeTab === 'reports') {
+        this.$nextTick(() => this.renderReportCharts());
       }
     },
 
@@ -355,6 +374,8 @@ function shanzaApp() {
       this.applyThemeAndDir();
       if (this.activeTab === 'overview') {
         this.$nextTick(() => this.renderCharts());
+      } else if (this.activeTab === 'reports') {
+        this.$nextTick(() => this.renderReportCharts());
       }
     },
 
@@ -564,6 +585,7 @@ function shanzaApp() {
 
       try {
         if (tab === 'overview') await this.loadDashboard();
+        else if (tab === 'reports') await this.loadComprehensiveReport();
         else if (tab === 'orders') await this.loadOrders();
         else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts()]);
         else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands(), this.loadSuppliers()]);
@@ -672,6 +694,209 @@ function shanzaApp() {
         });
         this._govChart.render();
       }
+    },
+
+    // ==================== 1B. UNIFIED EXECUTIVE REPORTS ====================
+    async setReportPreset(days) {
+      this.reportFilter.days = days;
+      this.reportFilter.from_date = '';
+      this.reportFilter.to_date = '';
+      await this.loadComprehensiveReport();
+    },
+
+    async loadComprehensiveReport() {
+      this.reportLoading = true;
+      try {
+        const qs = new URLSearchParams({ days: String(this.reportFilter.days || 30) });
+        if (this.reportFilter.from_date) qs.set('from_date', this.reportFilter.from_date);
+        if (this.reportFilter.to_date) qs.set('to_date', this.reportFilter.to_date);
+        const res = await this.api(`/api/reports/comprehensive?${qs.toString()}`);
+        this.comprehensiveReport = res;
+        this.$nextTick(() => {
+          this.renderReportCharts();
+          lucide.createIcons();
+        });
+      } finally {
+        this.reportLoading = false;
+      }
+    },
+
+    renderReportCharts() {
+      const el = document.getElementById('reportTrendChart');
+      const daily = this.comprehensiveReport?.sections?.executive?.daily_trend || [];
+      if (!el) return;
+      if (this._reportTrendChart) {
+        this._reportTrendChart.destroy();
+        this._reportTrendChart = null;
+      }
+      if (!daily.length) {
+        el.innerHTML = `<div class="h-44 flex items-center justify-center text-xs text-[var(--ts-text-tertiary)]">${this.escapeHtml(this.t('emptyData'))}</div>`;
+        return;
+      }
+      const textColor = this.darkMode ? '#AFA79D' : '#655E57';
+      const gridColor = this.darkMode ? '#3B332A' : '#EAE5DC';
+      const primaryColor = this.darkMode ? '#C39A45' : '#654321';
+      const successColor = this.darkMode ? '#34A873' : '#27865B';
+      const fontStack = 'GoogleSans, GretaArabic, Cairo, sans-serif';
+
+      this._reportTrendChart = new ApexCharts(el, {
+        series: [
+          { name: this.lang === 'ar' ? 'المبيعات' : 'Revenue', data: daily.map((d) => Number(d.revenue || 0)) },
+          { name: this.lang === 'ar' ? 'عدد الطلبات' : 'Orders', data: daily.map((d) => Number(d.orders_count || 0)) },
+        ],
+        chart: { type: 'area', height: 240, toolbar: { show: false }, background: 'transparent', fontFamily: fontStack },
+        colors: [primaryColor, successColor],
+        stroke: { curve: 'smooth', width: 2.5 },
+        fill: { type: 'gradient', gradient: { opacityFrom: 0.3, opacityTo: 0.03 } },
+        xaxis: { categories: daily.map((d) => d.day), labels: { style: { colors: textColor, fontSize: '10px' } } },
+        yaxis: [
+          { labels: { style: { colors: textColor, fontSize: '10px' } } },
+          { opposite: true, labels: { style: { colors: textColor, fontSize: '10px' } } },
+        ],
+        grid: { borderColor: gridColor, strokeDashArray: 4 },
+        dataLabels: { enabled: false },
+        legend: { labels: { colors: textColor } },
+        theme: { mode: this.darkMode ? 'dark' : 'light' },
+      });
+      this._reportTrendChart.render();
+    },
+
+    scrollToReportBlock(blockId) {
+      const target = document.getElementById(blockId);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+
+    formatDeltaPct(val) {
+      if (val === null || val === undefined) return '—';
+      const num = Number(val);
+      return `${num > 0 ? '+' : ''}${num}%`;
+    },
+
+    orderSourceLabel(src) {
+      const map = {
+        app: { ar: 'تطبيق العملاء', en: 'Mobile App' },
+        whatsapp: { ar: 'واتساب', en: 'WhatsApp' },
+        admin_manual: { ar: 'إدخال يدوي / كاشير', en: 'Manual / POS' },
+      };
+      return (map[src] && map[src][this.lang]) || src || '—';
+    },
+
+    printExecutiveReport() {
+      if (!this.comprehensiveReport) {
+        this.showToast(this.lang === 'ar' ? 'انتظر اكتمال تحميل التقرير' : 'Wait for report to load', 'warning');
+        return;
+      }
+      const thermalStyle = document.getElementById('thermalPagePrintStyle');
+      if (thermalStyle) thermalStyle.remove();
+
+      let reportStyle = document.getElementById('reportPagePrintStyle');
+      if (!reportStyle) {
+        reportStyle = document.createElement('style');
+        reportStyle.id = 'reportPagePrintStyle';
+        document.head.appendChild(reportStyle);
+      }
+      reportStyle.innerHTML = `
+        @page {
+          size: A4 portrait !important;
+          margin: 11mm !important;
+        }
+      `;
+      document.body.classList.add('printing-a4-report');
+
+      const cleanup = () => {
+        document.body.classList.remove('printing-a4-report');
+      };
+      window.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 1200);
+      }, 220);
+    },
+
+    exportReportCsv() {
+      const rep = this.comprehensiveReport;
+      if (!rep || !rep.sections) {
+        this.showToast(this.lang === 'ar' ? 'لا توجد بيانات للتصدير بعد' : 'No report data to export', 'warning');
+        return;
+      }
+      const esc = (v) => {
+        const s = String(v ?? '').replace(/"/g, '""');
+        return `"${s}"`;
+      };
+      const rows = [];
+      const lh = rep.letterhead || {};
+      const meta = rep.report_meta || {};
+      rows.push([lh.name_ar || 'SHANZA', lh.tagline || '']);
+      rows.push(['رقم التقرير', meta.report_id || '', 'أعدّه', meta.prepared_by?.full_name || '']);
+      rows.push(['من تاريخ', meta.period?.from || '', 'إلى تاريخ', meta.period?.to || '']);
+      rows.push([]);
+
+      const sec = rep.sections;
+      if (sec.executive) {
+        const e = sec.executive;
+        rows.push(['=== 1. الملخص التنفيذي والمبيعات ===']);
+        rows.push(['إجمالي المبيعات المعتمدة', e.gross_revenue, 'عدد الطلبات', e.total_orders, 'متوسط قيمة الطلب', e.avg_order_value, 'نسبة التسليم %', e.delivery_rate_pct]);
+        if (e.profit_visible) {
+          rows.push(['تكلفة البضاعة المباعة', e.total_cogs, 'صافي الربح التقديري', e.estimated_profit, 'هامش الربح %', e.profit_margin_pct]);
+        }
+        rows.push([]);
+      }
+      if (sec.orders) {
+        rows.push(['=== 2. تفاصيل الطلبات حسب الحالة ===']);
+        rows.push(['الحالة', 'العدد', 'الإجمالي']);
+        (sec.orders.by_status || []).forEach((r) => rows.push([this.statusMeta(r.status).ar, r.orders_count, r.total_amount]));
+        rows.push([]);
+      }
+      if (sec.payments) {
+        rows.push(['=== 3. المدفوعات والحوالات ===']);
+        rows.push(['الوسيلة', 'الطلبات', 'الإيراد', 'مدفوع', 'بانتظار التأكيد']);
+        (sec.payments.by_method || []).forEach((r) => rows.push([this.payMethodLabel(r.payment_method), r.orders_count, r.revenue, r.paid_count, r.awaiting_count]));
+        rows.push([]);
+      }
+      if (sec.shipping) {
+        rows.push(['=== 4. الطلبات والشحن حسب المحافظات ===']);
+        rows.push(['المحافظة', 'الطلبات', 'تم التسليم', 'الإيراد', 'إيراد الشحن']);
+        (sec.shipping.by_governorate || []).forEach((r) => rows.push([r.governorate, r.orders_count, r.delivered_count, r.revenue, r.shipping_collected]));
+        rows.push([]);
+      }
+      if (sec.catalog) {
+        rows.push(['=== 5. الأكثر مبيعاً (المنتجات) ===']);
+        rows.push(['المنتج', 'SKU', 'التصنيف', 'المخزون', 'الكمية المباعة', 'إجمالي المبيعات']);
+        (sec.catalog.top_products || []).forEach((p) => rows.push([p.name_ar || p.name, p.sku || '', p.category_name_ar || p.category_name || '', p.stock, p.units_sold, p.gross_sales]));
+        rows.push(['=== 6. أداء الموردين ===']);
+        rows.push(['المورد', 'المتجر', 'الأصناف', 'المخزون', 'الوحدات المباعة', 'الإيراد']);
+        (sec.catalog.suppliers || []).forEach((s) => rows.push([s.name, s.store_name, s.products_count, s.total_stock, s.units_sold, s.revenue]));
+        rows.push([]);
+      }
+      if (sec.inventory) {
+        rows.push(['=== 7. حركات المخزون حسب السبب ===']);
+        rows.push(['السبب', 'عدد الحركات', 'وارد (+)', 'صادر (-)']);
+        (sec.inventory.movements_by_reason || []).forEach((m) => rows.push([this.reasonLabel(m.reason), m.movements_count, m.units_in, m.units_out]));
+        rows.push([]);
+      }
+      if (sec.marketing) {
+        rows.push(['=== 8. التسويق والكوبونات ===']);
+        rows.push(['الكود', 'النوع', 'القيمة', 'استخدامات الفترة', 'الخصم الممنوح']);
+        (sec.marketing.top_coupons || []).forEach((c) => rows.push([c.code, c.discount_type, c.discount_value, c.period_uses, c.period_discount]));
+        rows.push([]);
+      }
+      if (sec.customers && sec.customers.top_customers) {
+        rows.push(['=== 9. أفضل العملاء ===']);
+        rows.push(['العميل', 'الهاتف', 'الطلبات', 'إجمالي الإنفاق']);
+        sec.customers.top_customers.forEach((c) => rows.push([c.full_name, c.phone || '', c.orders_count, c.total_spent]));
+      }
+
+      const csvContent = '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${meta.report_id || 'SHANZA-Report'}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.showToast(this.lang === 'ar' ? 'تم تصدير ملف التقرير بنجاح' : 'Report CSV exported');
     },
 
     // ==================== 2. ORDERS ====================

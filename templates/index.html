@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_2">
-  <script src="/static/js/i18n.js?v=20261217_2"></script>
-  <script src="/static/js/app.js?v=20261217_2"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_3">
+  <script src="/static/js/i18n.js?v=20261217_3"></script>
+  <script src="/static/js/app.js?v=20261217_3"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -317,7 +317,7 @@
   </div>
 
   <!-- ==================== MAIN WORKSPACE (TStore Navigation Shell) ==================== -->
-  <div x-show="!loadingAuth && user" x-cloak class="flex h-screen overflow-hidden bg-[var(--ts-bg)]">
+  <div id="appMainShell" x-show="!loadingAuth && user" x-cloak class="flex h-screen overflow-hidden bg-[var(--ts-bg)]">
 
     <!-- Mobile Sidebar Overlay -->
     <div x-show="sidebarOpen" @click="sidebarOpen = false"
@@ -366,6 +366,15 @@
           class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
           <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('overview')"></span>
+        </button>
+
+        <button @click="setActiveTab('reports')"
+          :class="activeTab === 'reports' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          <i data-lucide="file-bar-chart-2" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('reports')"></span>
+          <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#C39A45]/20 text-[#9A7122] dark:text-[#D8B263]"
+            x-text="lang === 'ar' ? 'شامل' : 'ALL'"></span>
         </button>
 
         <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
@@ -533,7 +542,7 @@
     </aside>
 
     <!-- Main Content Column -->
-    <div class="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+    <div id="appMainColumn" class="flex-1 flex flex-col min-w-0 overflow-hidden relative">
       <!-- Top AppBar (Translucent Liquid Glass matching AppAppBar) -->
       <header
         class="h-16 ts-glass-appbar px-4 md:px-6 flex items-center justify-between shrink-0 no-print sticky top-0 z-20">
@@ -569,7 +578,7 @@
       </header>
 
       <!-- Scrollable Viewport (extra bottom padding on mobile for Floating Liquid Glass TabBar) -->
-      <main class="flex-1 overflow-y-auto p-4 md:p-6 pb-28 md:pb-8 space-y-6">
+      <main id="appMainScroll" class="flex-1 overflow-y-auto p-4 md:p-6 pb-28 md:pb-8 space-y-6">
 
         <!-- ==================== 1. OVERVIEW & KPIs ==================== -->
         <section x-show="activeTab === 'overview'" class="space-y-6">
@@ -626,6 +635,11 @@
                   class="min-h-[42px] px-4 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 transition">
                   <i data-lucide="landmark" class="w-4 h-4"></i>
                   <span x-text="lang === 'ar' ? 'مراجعة الحوالات' : 'Review Transfers'"></span>
+                </button>
+                <button @click="setActiveTab('reports')"
+                  class="min-h-[42px] px-4 rounded-full bg-[#C39A45]/25 hover:bg-[#C39A45]/35 border border-[#C39A45]/50 text-[#FAF6F0] text-xs font-bold inline-flex items-center gap-1.5 transition">
+                  <i data-lucide="file-bar-chart-2" class="w-4 h-4"></i>
+                  <span x-text="lang === 'ar' ? 'التقارير الشاملة' : 'All Reports'"></span>
                 </button>
               </div>
             </div>
@@ -818,6 +832,800 @@
                   class="text-xs text-[var(--ts-text-tertiary)] text-center py-8" x-text="t('emptyData')"></p>
               </div>
             </div>
+          </div>
+        </section>
+
+        <!-- ==================== 1B. UNIFIED COMPREHENSIVE REPORTS (ALL PAGES IN ONE) ==================== -->
+        <section id="reportsSection" x-show="activeTab === 'reports'" class="space-y-5">
+
+          <!-- Report Controls & Actions Bar (hidden in A4 Print) -->
+          <div class="ts-card p-4 md:p-5 space-y-4 no-print text-xs">
+            <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div>
+                <h3 class="text-base font-black text-[var(--ts-text-primary)] flex items-center gap-2">
+                  <i data-lucide="file-bar-chart-2" class="w-5 h-5 text-[var(--ts-primary)]"></i>
+                  <span x-text="lang === 'ar' ? 'مركز التقارير التنفيذية الشاملة (كافة أقسام المتجر في تقرير واحد)' : 'Unified Executive Reports Suite (All Modules in One Dossier)'"></span>
+                </h3>
+                <p class="text-[var(--ts-text-secondary)] mt-0.5"
+                  x-text="lang === 'ar' ? 'تقرير متكامل يجمع المبيعات والأرباح، الطلبات، الحوالات، الشحن، المنتجات، المخزون، الموردين، التسويق، العملاء، الدعم، والحوكمة بترويسة رسمية جاهزة للطباعة والاعتماد.' : 'Comprehensive cross-module report with branded store letterhead ready for A4 PDF print and Excel export.'"></p>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" @click="loadComprehensiveReport()" :disabled="reportLoading"
+                  class="ts-btn-secondary py-2 px-3.5 disabled:opacity-50 inline-flex items-center gap-1.5">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="reportLoading ? 'animate-spin' : ''"></i>
+                  <span x-text="lang === 'ar' ? 'تحديث' : 'Refresh'"></span>
+                </button>
+                <button type="button" @click="exportReportCsv()" :disabled="!comprehensiveReport"
+                  class="ts-btn-secondary py-2 px-3.5 disabled:opacity-50 inline-flex items-center gap-1.5">
+                  <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5 text-emerald-600"></i>
+                  <span x-text="lang === 'ar' ? 'تصدير Excel (CSV)' : 'Export Excel CSV'"></span>
+                </button>
+                <button type="button" @click="printExecutiveReport()" :disabled="!comprehensiveReport"
+                  class="ts-btn-primary py-2 px-4 disabled:opacity-50 inline-flex items-center gap-1.5">
+                  <i data-lucide="printer" class="w-4 h-4"></i>
+                  <span x-text="lang === 'ar' ? 'طباعة التقرير / حفظ PDF (A4)' : 'Print A4 / Save PDF'"></span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Date Presets + Custom Date Window -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--ts-border)]">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[var(--ts-text-secondary)] font-bold me-1" x-text="lang === 'ar' ? 'الفترة:' : 'Period:'"></span>
+                <template x-for="dPreset in [1, 7, 30, 90, 365]" :key="dPreset">
+                  <button type="button" @click="setReportPreset(dPreset)"
+                    :class="(Number(reportFilter.days) === dPreset && !reportFilter.from_date && !reportFilter.to_date) ? 'bg-[var(--ts-primary)] text-[var(--ts-on-primary)]' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] hover:text-[var(--ts-text-primary)]'"
+                    class="px-3 py-1.5 rounded-full font-bold transition text-[11px]"
+                    x-text="dPreset === 1 ? (lang === 'ar' ? 'اليوم' : 'Today') : (dPreset === 365 ? (lang === 'ar' ? 'سنة كاملة' : '1 Year') : (lang === 'ar' ? `آخر ${dPreset} يوماً` : `Last ${dPreset}d`))"></button>
+                </template>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <input type="date" x-model="reportFilter.from_date"
+                  class="px-3 py-1.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[11px] font-latin text-[var(--ts-text-primary)]">
+                <span class="text-[var(--ts-text-secondary)] font-bold">←</span>
+                <input type="date" x-model="reportFilter.to_date"
+                  class="px-3 py-1.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[11px] font-latin text-[var(--ts-text-primary)]">
+                <button type="button" @click="loadComprehensiveReport()"
+                  class="px-3 py-1.5 rounded-xl bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-bold hover:opacity-85 transition text-[11px]"
+                  x-text="lang === 'ar' ? 'تطبيق التاريخ' : 'Apply Range'"></button>
+              </div>
+            </div>
+
+            <!-- Quick Section Anchor Pills + Include/Exclude Print Toggles -->
+            <div class="space-y-2 pt-2 border-t border-[var(--ts-border)]">
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span class="font-bold text-[var(--ts-text-secondary)] me-1" x-text="lang === 'ar' ? 'انتقال سريع:' : 'Jump:'"></span>
+                <button x-show="can('dashboard.read')" type="button" @click="scrollToReportBlock('rep-exec')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">المبيعات والأرباح</button>
+                <button x-show="can('orders.read')" type="button" @click="scrollToReportBlock('rep-orders')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الطلبات</button>
+                <button x-show="can('payments.read')" type="button" @click="scrollToReportBlock('rep-payments')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الحوالات والمدفوعات</button>
+                <button x-show="can('shipping.read')" type="button" @click="scrollToReportBlock('rep-shipping')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الشحن والمحافظات</button>
+                <button x-show="can('catalog.read')" type="button" @click="scrollToReportBlock('rep-catalog')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الكتالوج والموردين</button>
+                <button x-show="can('inventory.read')" type="button" @click="scrollToReportBlock('rep-inventory')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">المخزون</button>
+                <button x-show="can('marketing.read')" type="button" @click="scrollToReportBlock('rep-marketing')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">التسويق والعروض</button>
+                <button x-show="can('customers.read')" type="button" @click="scrollToReportBlock('rep-customers')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">العملاء والدعم</button>
+                <button x-show="can('settings.read')" type="button" @click="scrollToReportBlock('rep-governance')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الحوكمة والنظام</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ts-text-secondary)]">
+                <span class="font-bold" x-text="lang === 'ar' ? 'أقسام الطباعة والتصدير:' : 'Included Sections:'"></span>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.executive" class="rounded accent-[#654321]"><span>المبيعات والأرباح</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.orders" class="rounded accent-[#654321]"><span>الطلبات</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.payments" class="rounded accent-[#654321]"><span>الحوالات</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.shipping" class="rounded accent-[#654321]"><span>الشحن</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.catalog" class="rounded accent-[#654321]"><span>الكتالوج والموردين</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.inventory" class="rounded accent-[#654321]"><span>المخزون</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.marketing" class="rounded accent-[#654321]"><span>التسويق</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.customers" class="rounded accent-[#654321]"><span>العملاء والدعم</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.governance" class="rounded accent-[#654321]"><span>الحوكمة والنظام</span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Loading Placeholder -->
+          <div x-show="reportLoading && !comprehensiveReport" class="ts-card p-12 text-center space-y-2 text-xs text-[var(--ts-text-secondary)]">
+            <div class="w-8 h-8 border-2 border-[var(--ts-primary)] border-t-transparent rounded-full animate-spin mx-auto"></div>
+            <p x-text="lang === 'ar' ? 'جاري تجميع وتحليل تقارير كافة صفحات النظام...' : 'Compiling comprehensive store analytics...'"></p>
+          </div>
+
+          <!-- ==================== OFFICIAL PRINTABLE EXECUTIVE REPORT SHEET ==================== -->
+          <div id="printableReportArea" x-show="comprehensiveReport" class="space-y-5">
+
+            <!-- 0. WORLD-CLASS OFFICIAL LETTERHEAD & DOCUMENT METADATA -->
+            <div class="ts-card overflow-hidden report-block border-2 border-[#C39A45]/45">
+              <div class="h-2 bg-gradient-to-r from-[#3E2713] via-[#C39A45] to-[#654321]"></div>
+              <div class="p-5 md:p-7 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+                <!-- Store Logo & Official Identity -->
+                <div class="flex items-center gap-4">
+                  <div class="w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-[#FAF8F3] border-2 border-[#C39A45]/45 p-2 flex items-center justify-center shrink-0 shadow-xs">
+                    <img :src="comprehensiveReport?.letterhead?.logo_url || '/static/logos/shanza-splash-logo.png'"
+                      alt="SHANZA Logo" class="w-full h-full object-contain">
+                  </div>
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <h1 class="text-lg md:text-xl font-black text-[var(--ts-text-primary)] tracking-tight"
+                        x-text="comprehensiveReport?.letterhead?.name_ar || 'متجر شانزا | SHANZA'"></h1>
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black font-latin bg-[#654321] text-white"
+                        x-text="comprehensiveReport?.letterhead?.name_en || 'SHANZA STORE'"></span>
+                    </div>
+                    <p class="text-xs font-semibold text-[var(--ts-primary)]"
+                      x-text="comprehensiveReport?.letterhead?.tagline"></p>
+                    <p class="text-[11px] text-[var(--ts-text-secondary)] flex flex-wrap items-center gap-2">
+                      <span x-text="comprehensiveReport?.letterhead?.address"></span>
+                      <span>•</span>
+                      <span class="font-latin" dir="ltr" x-text="`+${comprehensiveReport?.letterhead?.whatsapp_phone || '967733271647'}`"></span>
+                      <span>•</span>
+                      <span class="font-latin" dir="ltr" x-text="comprehensiveReport?.letterhead?.website_host || 'shanza.ye'"></span>
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Document Metadata Box -->
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[11px] space-y-1 min-w-[260px]">
+                  <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-1.5 mb-1.5">
+                    <span class="font-black text-[var(--ts-primary)] text-xs"
+                      x-text="lang === 'ar' ? 'التقرير الإداري الشامل' : 'EXECUTIVE DOSSIER'"></span>
+                    <span class="font-latin font-bold px-2 py-0.5 rounded-md bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]"
+                      x-text="comprehensiveReport?.report_meta?.report_id"></span>
+                  </div>
+                  <div class="flex justify-between gap-4">
+                    <span class="text-[var(--ts-text-secondary)]" x-text="lang === 'ar' ? 'نطاق الفترة:' : 'Period:'"></span>
+                    <span class="font-latin font-bold text-[var(--ts-text-primary)]" dir="ltr"
+                      x-text="`${(comprehensiveReport?.report_meta?.period?.from || '').slice(0,10)} → ${(comprehensiveReport?.report_meta?.period?.to || '').slice(0,10)}`"></span>
+                  </div>
+                  <div class="flex justify-between gap-4">
+                    <span class="text-[var(--ts-text-secondary)]" x-text="lang === 'ar' ? 'أُعدّ بواسطة:' : 'Prepared By:'"></span>
+                    <span class="font-bold text-[var(--ts-text-primary)]"
+                      x-text="`${comprehensiveReport?.report_meta?.prepared_by?.full_name || ''} (${roleLabel(comprehensiveReport?.report_meta?.prepared_by?.role)})`"></span>
+                  </div>
+                  <div class="flex justify-between gap-4">
+                    <span class="text-[var(--ts-text-secondary)]" x-text="lang === 'ar' ? 'تاريخ الإصدار:' : 'Issued At:'"></span>
+                    <span class="font-latin font-semibold text-[var(--ts-text-primary)]"
+                      x-text="formatDate(comprehensiveReport?.report_meta?.generated_at)"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 1. EXECUTIVE FINANCIALS & GROWTH TREND -->
+            <div id="rep-exec" x-show="comprehensiveReport?.sections?.executive && reportVisible.executive" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
+                <div>
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">١. الملخص التنفيذي والمالي ونمو المبيعات</h3>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">مقارنة تلقائية مع الفترة السابقة المساوية لتقييم الأداء الفعلي</p>
+                </div>
+                <label class="inline-flex items-center gap-1.5 text-[11px] text-[var(--ts-text-secondary)] no-print cursor-pointer">
+                  <input type="checkbox" x-model="reportVisible.executive" class="rounded accent-[#654321]">
+                  <span>تضمين بالطباعة</span>
+                </label>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">إجمالي المبيعات المعتمدة</p>
+                  <p class="text-base font-black font-latin text-[var(--ts-primary)]"
+                    x-text="formatMoney(comprehensiveReport?.sections?.executive?.gross_revenue)"></p>
+                  <p class="text-[10px] font-bold font-latin"
+                    :class="(comprehensiveReport?.sections?.executive?.revenue_growth_pct || 0) >= 0 ? 'text-[var(--ts-success)]' : 'text-[var(--ts-error)]'"
+                    x-text="`مقارنة بالسابق: ${formatDeltaPct(comprehensiveReport?.sections?.executive?.revenue_growth_pct)}`"></p>
+                </div>
+
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">إجمالي الطلبات (الفعالة / الكل)</p>
+                  <p class="text-base font-black font-latin text-[var(--ts-text-primary)]"
+                    x-text="`${comprehensiveReport?.sections?.executive?.valid_orders ?? 0} / ${comprehensiveReport?.sections?.executive?.total_orders ?? 0}`"></p>
+                  <p class="text-[10px] font-bold font-latin"
+                    :class="(comprehensiveReport?.sections?.executive?.orders_growth_pct || 0) >= 0 ? 'text-[var(--ts-success)]' : 'text-[var(--ts-error)]'"
+                    x-text="`النمو: ${formatDeltaPct(comprehensiveReport?.sections?.executive?.orders_growth_pct)}`"></p>
+                </div>
+
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">متوسط قيمة الطلب (AOV)</p>
+                  <p class="text-base font-black font-latin text-[var(--ts-text-primary)]"
+                    x-text="formatMoney(comprehensiveReport?.sections?.executive?.avg_order_value)"></p>
+                  <p class="text-[10px] font-bold font-latin text-[var(--ts-text-secondary)]"
+                    x-text="`تغير AOV: ${formatDeltaPct(comprehensiveReport?.sections?.executive?.aov_growth_pct)}`"></p>
+                </div>
+
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">معدل إتمام التسليم</p>
+                  <p class="text-base font-black font-latin text-[var(--ts-success)]"
+                    x-text="`${comprehensiveReport?.sections?.executive?.delivery_rate_pct ?? 0}%`"></p>
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                    x-text="`مُسلّم: ${comprehensiveReport?.sections?.executive?.delivered_orders ?? 0} • ملغي/مسترجع: ${(comprehensiveReport?.sections?.executive?.cancelled_orders ?? 0) + (comprehensiveReport?.sections?.executive?.refunded_orders ?? 0)}`"></p>
+                </div>
+
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">إيراد الشحن المحصّل</p>
+                  <p class="text-sm font-black font-latin text-[var(--ts-text-primary)]"
+                    x-text="formatMoney(comprehensiveReport?.sections?.executive?.shipping_collected)"></p>
+                </div>
+
+                <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">إجمالي الخصومات والكوبونات</p>
+                  <p class="text-sm font-black font-latin text-amber-700 dark:text-amber-300"
+                    x-text="formatMoney(comprehensiveReport?.sections?.executive?.discounts_granted)"></p>
+                </div>
+
+                <template x-if="comprehensiveReport?.sections?.executive?.profit_visible">
+                  <div class="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-1">
+                    <p class="text-[11px] text-emerald-800 dark:text-emerald-300 font-bold">صافي الربح التقديري</p>
+                    <p class="text-base font-black font-latin text-emerald-700 dark:text-emerald-300"
+                      x-text="formatMoney(comprehensiveReport?.sections?.executive?.estimated_profit)"></p>
+                    <p class="text-[10px] font-bold font-latin text-emerald-700/80 dark:text-emerald-300/80"
+                      x-text="`هامش الربح: ${comprehensiveReport?.sections?.executive?.profit_margin_pct ?? 0}%`"></p>
+                  </div>
+                </template>
+
+                <template x-if="comprehensiveReport?.sections?.executive?.profit_visible">
+                  <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                    <p class="text-[11px] text-[var(--ts-text-secondary)]">تكلفة البضاعة المباعة (COGS)</p>
+                    <p class="text-sm font-black font-latin text-[var(--ts-text-primary)]"
+                      x-text="formatMoney(comprehensiveReport?.sections?.executive?.total_cogs)"></p>
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                      x-text="`مبيعات ملغاة: ${formatMoney(comprehensiveReport?.sections?.executive?.lost_revenue)}`"></p>
+                  </div>
+                </template>
+              </div>
+
+              <div class="pt-2">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)] mb-1">منحنى المبيعات وعدد الطلبات اليومي خلال الفترة</p>
+                <div id="reportTrendChart" class="w-full min-h-[240px]"></div>
+              </div>
+            </div>
+
+            <!-- 2. ORDERS WORKFLOW & CHANNELS + 3. PAYMENTS RECONCILIATION -->
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+              <!-- Orders Block -->
+              <div id="rep-orders" x-show="comprehensiveReport?.sections?.orders && reportVisible.orders" class="ts-card p-5 space-y-4 report-block text-xs">
+                <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٢. تقرير الطلبات وقنوات البيع</h3>
+                  <span class="text-[11px] text-[var(--ts-text-secondary)]" x-text="`قيد المراجعة: ${comprehensiveReport?.sections?.executive?.pending_orders ?? 0}`"></span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                    <table class="w-full text-start">
+                      <thead class="ts-table-head font-bold text-[11px]">
+                        <tr>
+                          <th class="px-3 py-2 text-start">حالة الطلب</th>
+                          <th class="px-3 py-2 text-center">العدد</th>
+                          <th class="px-3 py-2 text-end">القيمة</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <template x-for="st in (comprehensiveReport?.sections?.orders?.by_status || [])" :key="st.status">
+                          <tr class="ts-table-row">
+                            <td class="px-3 py-2 font-semibold" x-text="statusMeta(st.status)[lang]"></td>
+                            <td class="px-3 py-2 text-center font-latin font-bold" x-text="st.orders_count"></td>
+                            <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(st.total_amount)"></td>
+                          </tr>
+                        </template>
+                        <tr x-show="!(comprehensiveReport?.sections?.orders?.by_status || []).length">
+                          <td colspan="3" class="px-3 py-4 text-center text-[var(--ts-text-tertiary)]" x-text="t('emptyData')"></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                    <table class="w-full text-start">
+                      <thead class="ts-table-head font-bold text-[11px]">
+                        <tr>
+                          <th class="px-3 py-2 text-start">قناة البيع</th>
+                          <th class="px-3 py-2 text-center">الطلبات</th>
+                          <th class="px-3 py-2 text-end">الإيراد</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <template x-for="ch in (comprehensiveReport?.sections?.orders?.by_channel || [])" :key="ch.source">
+                          <tr class="ts-table-row">
+                            <td class="px-3 py-2 font-semibold" x-text="orderSourceLabel(ch.source)"></td>
+                            <td class="px-3 py-2 text-center font-latin font-bold" x-text="ch.orders_count"></td>
+                            <td class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(ch.revenue)"></td>
+                          </tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <!-- Highest-Value Orders in Period -->
+                <div>
+                  <p class="font-bold text-[var(--ts-text-secondary)] mb-2">أكبر الطلبات في الفترة</p>
+                  <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                    <table class="w-full text-start text-[11px]">
+                      <thead class="ts-table-head font-bold">
+                        <tr>
+                          <th class="px-3 py-2 text-start">رقم الطلب</th>
+                          <th class="px-3 py-2 text-start">العميل والمحافظة</th>
+                          <th class="px-3 py-2 text-start">الحالة</th>
+                          <th class="px-3 py-2 text-end">الإجمالي</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <template x-for="ord in (comprehensiveReport?.sections?.orders?.top_orders || []).slice(0, 6)" :key="ord.order_number">
+                          <tr class="ts-table-row">
+                            <td class="px-3 py-1.5 font-latin font-bold" x-text="ord.order_number"></td>
+                            <td class="px-3 py-1.5" x-text="`${ord.customer_name} • ${ord.governorate}`"></td>
+                            <td class="px-3 py-1.5" x-text="statusMeta(ord.status)[lang]"></td>
+                            <td class="px-3 py-1.5 text-end font-latin font-bold" x-text="formatMoney(ord.total)"></td>
+                          </tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Payments & Transfers Block -->
+              <div id="rep-payments" x-show="comprehensiveReport?.sections?.payments && reportVisible.payments" class="ts-card p-5 space-y-4 report-block text-xs">
+                <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٣. تقرير الحوالات ووسائل الدفع المعتمدة</h3>
+                  <span class="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold text-[11px]"
+                    x-text="`بانتظار المطابقة: ${comprehensiveReport?.sections?.executive?.awaiting_verification ?? 0}`"></span>
+                </div>
+
+                <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                  <table class="w-full text-start">
+                    <thead class="ts-table-head font-bold text-[11px]">
+                      <tr>
+                        <th class="px-3 py-2 text-start">وسيلة الدفع / البنك</th>
+                        <th class="px-3 py-2 text-center">الطلبات</th>
+                        <th class="px-3 py-2 text-center">مدفوعة</th>
+                        <th class="px-3 py-2 text-center">معلقة</th>
+                        <th class="px-3 py-2 text-end">إجمالي الإيراد</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="pm in (comprehensiveReport?.sections?.payments?.by_method || [])" :key="pm.payment_method">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-2 font-bold" x-text="payMethodLabel(pm.payment_method)"></td>
+                          <td class="px-3 py-2 text-center font-latin font-bold" x-text="pm.orders_count"></td>
+                          <td class="px-3 py-2 text-center font-latin text-[var(--ts-success)] font-bold" x-text="pm.paid_count"></td>
+                          <td class="px-3 py-2 text-center font-latin text-amber-600 font-bold" x-text="pm.awaiting_count"></td>
+                          <td class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(pm.revenue)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <template x-for="ps in (comprehensiveReport?.sections?.payments?.by_status || [])" :key="ps.payment_status">
+                    <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                      <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="payStatusMeta(ps.payment_status)[lang]"></p>
+                      <p class="font-latin font-black text-xs mt-0.5" x-text="`${ps.count} • ${formatMoney(ps.amount)}`"></p>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <!-- 4. YEMENI GOVERNORATES & SHIPPING COVERAGE -->
+            <div id="rep-shipping" x-show="comprehensiveReport?.sections?.shipping && reportVisible.shipping" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٤. تقرير الشحن والتوزيع الجغرافي للمحافظات اليمنية</h3>
+                <div class="flex flex-wrap gap-3 text-[11px] text-[var(--ts-text-secondary)]">
+                  <span x-text="`المناطق المفعّلة: ${comprehensiveReport?.sections?.shipping?.zones_summary?.active_zones ?? 0} / ${comprehensiveReport?.sections?.shipping?.zones_summary?.total_zones ?? 0}`"></span>
+                  <span x-text="`المحافظات المغطاة: ${comprehensiveReport?.sections?.shipping?.zones_summary?.covered_governorates ?? 0}`"></span>
+                  <span x-text="`متوسط رسوم الشحن: ${formatMoney(comprehensiveReport?.sections?.shipping?.zones_summary?.avg_shipping_fee)}`"></span>
+                </div>
+              </div>
+
+              <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                <table class="w-full text-start">
+                  <thead class="ts-table-head font-bold text-[11px]">
+                    <tr>
+                      <th class="px-3 py-2 text-start">المحافظة</th>
+                      <th class="px-3 py-2 text-center">إجمالي الطلبات</th>
+                      <th class="px-3 py-2 text-center">تم التسليم</th>
+                      <th class="px-3 py-2 text-end">رسوم التوصيل المحصّلة</th>
+                      <th class="px-3 py-2 text-end">إجمالي المبيعات</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="g in (comprehensiveReport?.sections?.shipping?.by_governorate || [])" :key="g.governorate">
+                      <tr class="ts-table-row">
+                        <td class="px-3 py-2 font-bold" x-text="g.governorate"></td>
+                        <td class="px-3 py-2 text-center font-latin font-bold" x-text="g.orders_count"></td>
+                        <td class="px-3 py-2 text-center font-latin text-[var(--ts-success)] font-bold" x-text="g.delivered_count"></td>
+                        <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(g.shipping_collected)"></td>
+                        <td class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(g.revenue)"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- 5. CATALOG, TOP PRODUCTS, CATEGORIES, BRANDS & SUPPLIERS -->
+            <div id="rep-catalog" x-show="comprehensiveReport?.sections?.catalog && reportVisible.catalog" class="ts-card p-5 space-y-5 report-block text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٥. تقرير المنتجات والتصنيفات والماركات والموردين</h3>
+                <div class="flex flex-wrap gap-2 text-[11px] font-bold">
+                  <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-surface-secondary)]" x-text="`المنتجات النشطة: ${comprehensiveReport?.sections?.catalog?.summary?.active_products ?? 0}`"></span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-surface-secondary)]" x-text="`المتغيرات: ${comprehensiveReport?.sections?.catalog?.summary?.active_variations ?? 0}`"></span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" x-text="`المنتج اليمني: ${comprehensiveReport?.sections?.catalog?.summary?.yemeni_products ?? 0}`"></span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-surface-secondary)]" x-text="`التصنيفات: ${comprehensiveReport?.sections?.catalog?.summary?.active_categories ?? 0} • الماركات: ${comprehensiveReport?.sections?.catalog?.summary?.active_brands ?? 0}`"></span>
+                </div>
+              </div>
+
+              <!-- Top 15 Selling Products -->
+              <div>
+                <p class="font-bold text-[var(--ts-text-secondary)] mb-2">أعلى المنتجات أداءً في الفترة</p>
+                <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                  <table class="w-full text-start">
+                    <thead class="ts-table-head font-bold text-[11px]">
+                      <tr>
+                        <th class="px-3 py-2 text-start">المنتج</th>
+                        <th class="px-3 py-2 text-start">SKU</th>
+                        <th class="px-3 py-2 text-start">التصنيف / الماركة</th>
+                        <th class="px-3 py-2 text-center">المخزون</th>
+                        <th class="px-3 py-2 text-center">المباع</th>
+                        <th class="px-3 py-2 text-end">المبيعات</th>
+                        <th x-show="can('dashboard.profit')" class="px-3 py-2 text-end">الربح التقديري</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="prod in (comprehensiveReport?.sections?.catalog?.top_products || [])" :key="prod.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-2 font-bold" x-text="prod.name_ar || prod.name"></td>
+                          <td class="px-3 py-2 font-latin text-[var(--ts-text-secondary)]" x-text="prod.sku || '—'"></td>
+                          <td class="px-3 py-2 text-[var(--ts-text-secondary)]" x-text="`${prod.category_name_ar || prod.category_name || '—'}${prod.brand_name_ar || prod.brand_name ? ' • ' + (prod.brand_name_ar || prod.brand_name) : ''}`"></td>
+                          <td class="px-3 py-2 text-center font-latin font-bold" x-text="prod.stock"></td>
+                          <td class="px-3 py-2 text-center font-latin font-black text-[var(--ts-primary)]" x-text="prod.units_sold"></td>
+                          <td class="px-3 py-2 text-end font-latin font-bold" x-text="formatMoney(prod.gross_sales)"></td>
+                          <td x-show="can('dashboard.profit')" class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-success)]" x-text="formatMoney(prod.est_profit)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Categories, Brands & Suppliers Grid -->
+              <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">مبيعات التصنيفات</div>
+                  <table class="w-full text-start text-[11px]">
+                    <tbody>
+                      <template x-for="c in (comprehensiveReport?.sections?.catalog?.by_category || []).slice(0, 8)" :key="c.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-bold" x-text="`${c.category_name} (${c.products_count})`"></td>
+                          <td class="px-3 py-1.5 text-center font-latin" x-text="`${c.units_sold} ق`"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-bold" x-text="formatMoney(c.revenue)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">مبيعات العلامات التجارية</div>
+                  <table class="w-full text-start text-[11px]">
+                    <tbody>
+                      <template x-for="b in (comprehensiveReport?.sections?.catalog?.by_brand || []).slice(0, 8)" :key="b.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-bold" x-text="`${b.brand_name} (${b.products_count})`"></td>
+                          <td class="px-3 py-1.5 text-center font-latin" x-text="`${b.units_sold} ق`"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-bold" x-text="formatMoney(b.revenue)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">أداء الموردين والأصناف</div>
+                  <table class="w-full text-start text-[11px]">
+                    <tbody>
+                      <template x-for="s in (comprehensiveReport?.sections?.catalog?.suppliers || []).slice(0, 8)" :key="s.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5">
+                            <p class="font-bold" x-text="s.name"></p>
+                            <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`${s.store_name} • ${s.products_count} صنف • مخزون ${s.total_stock}`"></p>
+                          </td>
+                          <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(s.revenue)"></td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(comprehensiveReport?.sections?.catalog?.suppliers || []).length">
+                        <td colspan="2" class="px-3 py-4 text-center text-[var(--ts-text-tertiary)]" x-text="t('emptyData')"></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- 6. INVENTORY VALUATION & MOVEMENTS -->
+            <div id="rep-inventory" x-show="comprehensiveReport?.sections?.inventory && reportVisible.inventory" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٦. تقرير تقييم المخزون وحركات المستودع والتنبيهات</h3>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">إجمالي القطع بالمستودع</p>
+                  <p class="text-base font-black font-latin mt-0.5" x-text="comprehensiveReport?.sections?.inventory?.summary?.total_units ?? 0"></p>
+                </div>
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">القيمة البيعية للمخزون</p>
+                  <p class="text-sm font-black font-latin text-[var(--ts-primary)] mt-0.5" x-text="formatMoney(comprehensiveReport?.sections?.inventory?.summary?.total_retail_value)"></p>
+                </div>
+                <template x-if="can('dashboard.profit')">
+                  <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">تكلفة المخزون الحالي</p>
+                    <p class="text-sm font-black font-latin text-emerald-700 dark:text-emerald-300 mt-0.5" x-text="formatMoney(comprehensiveReport?.sections?.inventory?.summary?.total_cost_value)"></p>
+                  </div>
+                </template>
+                <div class="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25">
+                  <p class="text-[10px] text-amber-800 dark:text-amber-300 font-bold">مخزون منخفض</p>
+                  <p class="text-base font-black font-latin text-amber-700 dark:text-amber-300 mt-0.5" x-text="comprehensiveReport?.sections?.inventory?.summary?.low_stock_count ?? 0"></p>
+                </div>
+                <div class="p-3 rounded-2xl bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/25">
+                  <p class="text-[10px] text-[var(--ts-error)] font-bold">نفد تماماً (0)</p>
+                  <p class="text-base font-black font-latin text-[var(--ts-error)] mt-0.5" x-text="comprehensiveReport?.sections?.inventory?.summary?.out_of_stock_count ?? 0"></p>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">ملخص دفتر حركات المخزون</div>
+                  <table class="w-full text-start text-[11px]">
+                    <thead class="ts-table-head font-bold">
+                      <tr>
+                        <th class="px-3 py-1.5 text-start">السبب</th>
+                        <th class="px-3 py-1.5 text-center">الحركات</th>
+                        <th class="px-3 py-1.5 text-center">وارد (+)</th>
+                        <th class="px-3 py-1.5 text-center">صادر (-)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="mv in (comprehensiveReport?.sections?.inventory?.movements_by_reason || [])" :key="mv.reason">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-bold" x-text="reasonLabel(mv.reason)"></td>
+                          <td class="px-3 py-1.5 text-center font-latin" x-text="mv.movements_count"></td>
+                          <td class="px-3 py-1.5 text-center font-latin text-[var(--ts-success)] font-bold" x-text="`+${mv.units_in}`"></td>
+                          <td class="px-3 py-1.5 text-center font-latin text-[var(--ts-error)] font-bold" x-text="`-${mv.units_out}`"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">تنبيهات إعادة الطلب (الأكثر حرجاً)</div>
+                  <table class="w-full text-start text-[11px]">
+                    <tbody>
+                      <template x-for="ls in (comprehensiveReport?.sections?.inventory?.low_stock_alerts || [])" :key="ls.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-bold" x-text="`${ls.name_ar || ls.name} (${ls.sku || '—'})`"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-black" :class="ls.stock <= 0 ? 'text-[var(--ts-error)]' : 'text-amber-600'"
+                            x-text="`متبقي ${ls.stock} / حد ${ls.low_stock_threshold}`"></td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(comprehensiveReport?.sections?.inventory?.low_stock_alerts || []).length">
+                        <td colspan="2" class="px-3 py-4 text-center text-[var(--ts-success)] font-bold">جميع الأصناف ضمن المخزون الآمن</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- 7. MARKETING SUITE (BANNERS, COUPONS, FLASH SALES & IN-APP MESSAGES) -->
+            <div id="rep-marketing" x-show="comprehensiveReport?.sections?.marketing && reportVisible.marketing" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div class="border-b border-[var(--ts-border)] pb-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٧. تقرير التسويق: البانرات، الكوبونات، العروض الخاطفة والرسائل التفاعلية</h3>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">البانرات الإعلانية</p>
+                  <p class="text-sm font-black font-latin mt-0.5"
+                    x-text="`${comprehensiveReport?.sections?.marketing?.banners?.active_banners ?? 0} نشط / ${comprehensiveReport?.sections?.marketing?.banners?.total_banners ?? 0}`"></p>
+                </div>
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">استخدام الكوبونات والخصم</p>
+                  <p class="text-sm font-black font-latin mt-0.5"
+                    x-text="`${comprehensiveReport?.sections?.marketing?.coupons_summary?.period_redemptions ?? 0} مرة • ${formatMoney(comprehensiveReport?.sections?.marketing?.coupons_summary?.period_discount_total)}`"></p>
+                </div>
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">العروض الخاطفة (Flash Sales)</p>
+                  <p class="text-sm font-black font-latin mt-0.5"
+                    x-text="`${(comprehensiveReport?.sections?.marketing?.flash_sales || []).length} حملات`"></p>
+                </div>
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">تفاعل الرسائل داخل التطبيق (CTR)</p>
+                  <p class="text-sm font-black font-latin text-[var(--ts-primary)] mt-0.5"
+                    x-text="`${comprehensiveReport?.sections?.marketing?.in_app_messages?.ctr_pct ?? 0}% (${comprehensiveReport?.sections?.marketing?.in_app_messages?.total_clicks ?? 0} نقرة / ${comprehensiveReport?.sections?.marketing?.in_app_messages?.total_impressions ?? 0})`"></p>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">أداء الكوبونات وأكواد الخصم</div>
+                  <table class="w-full text-start text-[11px]">
+                    <thead class="ts-table-head font-bold">
+                      <tr>
+                        <th class="px-3 py-1.5 text-start">الكود</th>
+                        <th class="px-3 py-1.5 text-center">الخصم</th>
+                        <th class="px-3 py-1.5 text-center">استخدام الفترة</th>
+                        <th class="px-3 py-1.5 text-end">الخصم الممنوح</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="cp in (comprehensiveReport?.sections?.marketing?.top_coupons || [])" :key="cp.code">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-latin font-black" x-text="cp.code"></td>
+                          <td class="px-3 py-1.5 text-center font-latin" x-text="cp.discount_type === 'percentage' ? `${cp.discount_value}%` : formatMoney(cp.discount_value)"></td>
+                          <td class="px-3 py-1.5 text-center font-latin font-bold" x-text="cp.period_uses"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(cp.period_discount)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="overflow-hidden rounded-2xl border border-[var(--ts-border)]">
+                  <div class="px-3 py-2 ts-table-head font-bold text-[11px]">ملخص العروض الخاطفة (Flash Sales)</div>
+                  <table class="w-full text-start text-[11px]">
+                    <tbody>
+                      <template x-for="fs in (comprehensiveReport?.sections?.marketing?.flash_sales || [])" :key="fs.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-bold" x-text="`${fs.title} (${fs.items_count} أصناف)`"></td>
+                          <td class="px-3 py-1.5 text-center font-latin" x-text="`مباع ${fs.units_sold}`"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(fs.estimated_flash_revenue)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- 8. CUSTOMERS CRM, REVIEWS & SUPPORT INBOX -->
+            <div id="rep-customers" x-show="(comprehensiveReport?.sections?.customers || comprehensiveReport?.sections?.reviews || comprehensiveReport?.sections?.support) && reportVisible.customers"
+              class="grid grid-cols-1 lg:grid-cols-3 gap-5 report-block text-xs">
+
+              <!-- Customers -->
+              <div x-show="comprehensiveReport?.sections?.customers" class="ts-card p-5 space-y-3 lg:col-span-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-2.5">
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٨. تقرير العملاء (CRM)</h3>
+                  <div class="flex flex-wrap gap-2 text-[11px] font-bold">
+                    <span x-text="`الإجمالي: ${comprehensiveReport?.sections?.customers?.summary?.total_customers ?? 0}`"></span>
+                    <span>•</span>
+                    <span class="text-[var(--ts-success)]" x-text="`جدد بالفتـرة: ${comprehensiveReport?.sections?.customers?.summary?.new_customers ?? 0}`"></span>
+                    <span>•</span>
+                    <span class="text-[var(--ts-primary)]" x-text="`عملاء متكررون: ${comprehensiveReport?.sections?.customers?.summary?.repeat_buyers_count ?? 0}`"></span>
+                  </div>
+                </div>
+                <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                  <table class="w-full text-start text-[11px]">
+                    <thead class="ts-table-head font-bold">
+                      <tr>
+                        <th class="px-3 py-1.5 text-start">العميل</th>
+                        <th class="px-3 py-1.5 text-start">الهاتف</th>
+                        <th class="px-3 py-1.5 text-center">الطلبات</th>
+                        <th class="px-3 py-1.5 text-end">إجمالي الإنفاق</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="cu in (comprehensiveReport?.sections?.customers?.top_customers || [])" :key="cu.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-bold" x-text="cu.full_name"></td>
+                          <td class="px-3 py-1.5 font-latin" dir="ltr" x-text="cu.phone || '—'"></td>
+                          <td class="px-3 py-1.5 text-center font-latin font-bold" x-text="cu.orders_count"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(cu.total_spent)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Reviews & Support Stack -->
+              <div class="space-y-4">
+                <div x-show="comprehensiveReport?.sections?.reviews" class="ts-card p-4 space-y-2.5">
+                  <h4 class="text-sm font-black text-[var(--ts-text-primary)]">التقييمات وجودة المنتجات</h4>
+                  <div class="flex items-center justify-between p-2.5 rounded-xl bg-[var(--ts-surface-secondary)]">
+                    <span>المتوسط العام</span>
+                    <span class="font-latin font-black text-amber-600"
+                      x-text="`★ ${comprehensiveReport?.sections?.reviews?.summary?.avg_rating ?? 0} (${comprehensiveReport?.sections?.reviews?.summary?.total_reviews ?? 0})`"></span>
+                  </div>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`تقييمات الفترة: ${comprehensiveReport?.sections?.reviews?.summary?.period_reviews ?? 0} • تم الرد: ${comprehensiveReport?.sections?.reviews?.summary?.replied_reviews ?? 0} • مخفية: ${comprehensiveReport?.sections?.reviews?.summary?.hidden_reviews ?? 0}`"></p>
+                </div>
+
+                <div x-show="comprehensiveReport?.sections?.support" class="ts-card p-4 space-y-2.5">
+                  <h4 class="text-sm font-black text-[var(--ts-text-primary)]">صندوق الدعم المباشر</h4>
+                  <div class="grid grid-cols-2 gap-2 text-[11px]">
+                    <div class="p-2 rounded-xl bg-[var(--ts-surface-secondary)]">
+                      <span class="text-[var(--ts-text-secondary)]">محادثات مفتوحة</span>
+                      <p class="font-latin font-black text-sm" x-text="comprehensiveReport?.sections?.support?.summary?.open_conversations ?? 0"></p>
+                    </div>
+                    <div class="p-2 rounded-xl bg-[var(--ts-surface-secondary)]">
+                      <span class="text-[var(--ts-text-secondary)]">رسائل غير مقروءة</span>
+                      <p class="font-latin font-black text-sm text-[var(--ts-error)]" x-text="comprehensiveReport?.sections?.support?.summary?.unread_admin_messages ?? 0"></p>
+                    </div>
+                    <div class="p-2 rounded-xl bg-[var(--ts-surface-secondary)]">
+                      <span class="text-[var(--ts-text-secondary)]">تم حلها / إغلاقها</span>
+                      <p class="font-latin font-black text-sm text-[var(--ts-success)]" x-text="comprehensiveReport?.sections?.support?.summary?.resolved_conversations ?? 0"></p>
+                    </div>
+                    <div class="p-2 rounded-xl bg-[var(--ts-surface-secondary)]">
+                      <span class="text-[var(--ts-text-secondary)]">رسائل الفترة</span>
+                      <p class="font-latin font-black text-sm" x-text="comprehensiveReport?.sections?.support?.summary?.period_messages_count ?? 0"></p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 9. NOTIFICATIONS, GOVERNANCE (STAFF/AUDIT) & INFRASTRUCTURE CAPACITY -->
+            <div id="rep-governance" x-show="(comprehensiveReport?.sections?.notifications || comprehensiveReport?.sections?.governance) && reportVisible.governance"
+              class="ts-card p-5 space-y-4 report-block text-xs">
+              <div class="border-b border-[var(--ts-border)] pb-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٩. تقرير الإشعارات، الطاقم، سجل التدقيق وصحة البنية السحابية</h3>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <!-- Notifications -->
+                <div x-show="comprehensiveReport?.sections?.notifications" class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
+                  <p class="font-bold text-[var(--ts-text-primary)]">حملات الإشعارات (FCM)</p>
+                  <p class="font-latin text-sm font-black text-[var(--ts-primary)]"
+                    x-text="`${comprehensiveReport?.sections?.notifications?.summary?.period_campaigns ?? 0} حملات • ${comprehensiveReport?.sections?.notifications?.summary?.period_sent ?? 0} إرسال`"></p>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`أجهزة مسجّلة: ${comprehensiveReport?.sections?.notifications?.summary?.active_device_tokens ?? 0} • مقروءة: ${comprehensiveReport?.sections?.notifications?.summary?.period_read_notifications ?? 0}/${comprehensiveReport?.sections?.notifications?.summary?.period_notifications ?? 0}`"></p>
+                </div>
+
+                <!-- Staff RBAC & Audit -->
+                <div x-show="comprehensiveReport?.sections?.governance?.staff_by_role || comprehensiveReport?.sections?.governance?.audit_summary"
+                  class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
+                  <p class="font-bold text-[var(--ts-text-primary)]">الطاقم وسجل التدقيق الإداري</p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <template x-for="sr in (comprehensiveReport?.sections?.governance?.staff_by_role || [])" :key="sr.role">
+                      <span class="px-2 py-0.5 rounded-full bg-[var(--ts-surface)] border border-[var(--ts-border)] text-[10px] font-semibold"
+                        x-text="`${roleLabel(sr.role)}: ${sr.active_count}`"></span>
+                    </template>
+                  </div>
+                  <p class="text-[10px] text-[var(--ts-text-secondary)] pt-1"
+                    x-text="(comprehensiveReport?.sections?.governance?.audit_summary || []).slice(0, 3).map((a) => `${a.entity_type}:${a.action}(${a.count})`).join(' • ') || 'لا توجد عمليات مسجلة'"></p>
+                </div>
+
+                <!-- Cloud Infrastructure -->
+                <div x-show="comprehensiveReport?.sections?.governance?.infrastructure"
+                  class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
+                  <p class="font-bold text-[var(--ts-text-primary)]">كفاءة Neon 512MB و R2 و Edge CDN</p>
+                  <p class="font-latin text-xs font-black text-[var(--ts-primary)]"
+                    x-text="`Neon: ${comprehensiveReport?.sections?.governance?.infrastructure?.storage?.db_size_mb ?? 0} / ${comprehensiveReport?.sections?.governance?.infrastructure?.storage?.neon_free_quota_mb ?? 512} MB (${comprehensiveReport?.sections?.governance?.infrastructure?.storage?.neon_usage_percent ?? 0}%)`"></p>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`تخزين الصور: ${comprehensiveReport?.sections?.governance?.infrastructure?.storage?.r2_configured ? 'Cloudflare R2' : (comprehensiveReport?.sections?.governance?.infrastructure?.storage?.backend || 'local')} • كاش CDN v${comprehensiveReport?.sections?.governance?.infrastructure?.cache?.catalog_version ?? 1} (${comprehensiveReport?.sections?.governance?.infrastructure?.cache?.hit_rate_percent ?? 0}% HIT)`"></p>
+                </div>
+              </div>
+            </div>
+
+            <!-- 10. OFFICIAL EXECUTIVE SIGN-OFF & STORE STAMP -->
+            <div class="ts-card p-5 report-block border-t-2 border-[#C39A45]/45 text-xs">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center text-center">
+                <div class="space-y-2">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">إعداد ومراجعة</p>
+                  <p class="font-bold text-[var(--ts-text-primary)]" x-text="comprehensiveReport?.report_meta?.prepared_by?.full_name || '—'"></p>
+                  <div class="h-px w-36 mx-auto bg-[var(--ts-border-strong)]"></div>
+                </div>
+                <div class="flex flex-col items-center justify-center gap-1">
+                  <img :src="comprehensiveReport?.letterhead?.logo_url || '/static/logos/shanza-splash-logo.png'" alt="SHANZA Stamp" class="w-10 h-10 object-contain opacity-85">
+                  <span class="text-[10px] font-bold text-[#9A7122] dark:text-[#D8B263]"
+                    x-text="`${comprehensiveReport?.letterhead?.name_ar || 'SHANZA'} — وثيقة رسمية معتمدة`"></span>
+                </div>
+                <div class="space-y-2">
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">اعتماد الإدارة العامة</p>
+                  <p class="font-bold text-[var(--ts-text-primary)]" x-text="lang === 'ar' ? 'المدير العام / الختم الرسمي' : 'General Manager / Official Seal'"></p>
+                  <div class="h-px w-36 mx-auto bg-[var(--ts-border-strong)]"></div>
+                </div>
+              </div>
+            </div>
+
           </div>
         </section>
 

@@ -722,7 +722,8 @@ textarea.md-input ~ .md-label {
     size: 80mm 200mm;
     margin: 0;
   }
-  html, body {
+  body:not(.printing-a4-report),
+  html:has(body:not(.printing-a4-report)) {
     width: 80mm !important;
     max-width: 80mm !important;
     margin: 0 !important;
@@ -732,13 +733,14 @@ textarea.md-input ~ .md-label {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  body * {
+  body:not(.printing-a4-report) * {
     visibility: hidden !important;
   }
-  #printableInvoiceArea, #printableInvoiceArea * {
+  body:not(.printing-a4-report) #printableInvoiceArea,
+  body:not(.printing-a4-report) #printableInvoiceArea * {
     visibility: visible !important;
   }
-  #printableInvoiceArea {
+  body:not(.printing-a4-report) #printableInvoiceArea {
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
@@ -757,6 +759,65 @@ textarea.md-input ~ .md-label {
     page-break-inside: avoid !important;
     page-break-after: avoid !important;
     box-sizing: border-box !important;
+  }
+
+  /* A4 Multi-Page Executive Comprehensive Report Printing */
+  html:has(body.printing-a4-report),
+  body.printing-a4-report {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #1E1915 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-a4-report aside,
+  body.printing-a4-report header,
+  body.printing-a4-report nav,
+  body.printing-a4-report main > section:not(#reportsSection),
+  body.printing-a4-report .no-print,
+  body.printing-a4-report .no-print * {
+    display: none !important;
+  }
+  body.printing-a4-report #appMainShell,
+  body.printing-a4-report #appMainColumn,
+  body.printing-a4-report #appMainScroll,
+  body.printing-a4-report #reportsSection,
+  body.printing-a4-report #printableReportArea {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border-color: #D6CEBF !important;
+  }
+  body.printing-a4-report .report-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #1E1915 !important;
+    border-color: #DCD4C6 !important;
+  }
+  body.printing-a4-report table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  body.printing-a4-report thead {
+    display: table-header-group;
+  }
+  body.printing-a4-report tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   .no-print, .no-print * {
     display: none !important;
