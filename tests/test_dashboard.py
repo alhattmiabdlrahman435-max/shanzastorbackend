@@ -1456,22 +1456,39 @@ def test_suppliers_page_ui_rbac_and_live_product_linking() -> None:
     assert "idx_products_supplier_id" in inc_sql
     assert "ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY" in rls_sql
 
-    # 2. UI markers: Suppliers page, 4 required fields, product form dropdown, and product filter
+    # 2. UI markers: Suppliers page (without linked products col), Suppliers & Items page, product selector & filter
     for marker in (
         "setActiveTab('suppliers')",
         "activeTab === 'suppliers'",
+        "setActiveTab('supplier_products')",
+        "activeTab === 'supplier_products'",
         "اسم المورد",
         "اسم المحل (المتجر)",
         "عنوان المحل (المتجر)",
         "productForm.supplier_id",
         "productsFilter.supplier_id",
         "showSupplierModal",
+        "supplierItemsSearch",
+        "supplierItemsProducts",
     ):
         assert marker in html, f"Missing Suppliers UI marker in index.html: {marker}"
 
-    for fn in ("loadSuppliers(", "openSupplierModal(", "saveSupplier(", "deleteSupplier(", "filterProductsBySupplier("):
+    # Verify "المنتجات المرتبطة" column was removed from the Suppliers page
+    suppliers_section = html.split("activeTab === 'suppliers'", 1)[1].split("</section>", 1)[0]
+    assert "المنتجات المرتبطة" not in suppliers_section
+
+    for fn in (
+        "loadSuppliers(",
+        "openSupplierModal(",
+        "saveSupplier(",
+        "deleteSupplier(",
+        "loadSupplierProductsTab(",
+        "searchSupplierForItems(",
+        "selectSupplierForItems(",
+    ):
         assert fn in js, f"Missing Suppliers JS method: {fn}"
     assert "suppliers: 'المورد'" in i18n
+    assert "supplier_products: 'الموردين والأصناف'" in i18n
 
     # 3. RBAC & validation enforcement
     def _mock_role_loader(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
@@ -1561,10 +1578,20 @@ def test_suppliers_page_ui_rbac_and_live_product_linking() -> None:
             assert len(matched) == 1
             assert matched[0]["products_count"] == 1
 
-            # Verify supplier detail returns linked products
+            # Verify supplier detail returns linked products & supports item search
             s_detail = client.get(f"/api/suppliers/{supplier_id}", headers=admin_headers)
             assert s_detail.status_code == 200
-            assert product_id in {p["id"] for p in s_detail.json()["products"]}
+            detail_prods = s_detail.json()["products"]
+            assert product_id in {p["id"] for p in detail_prods}
+            assert detail_prods[0]["supplier_name"] == "عبدالله الهمداني"
+
+            s_detail_search = client.get(f"/api/suppliers/{supplier_id}?search=ساعة", headers=admin_headers)
+            assert s_detail_search.status_code == 200
+            assert product_id in {p["id"] for p in s_detail_search.json()["products"]}
+
+            s_detail_miss = client.get(f"/api/suppliers/{supplier_id}?search=غير_موجود_اطلاقا", headers=admin_headers)
+            assert s_detail_miss.status_code == 200
+            assert s_detail_miss.json()["products"] == []
 
             # Verify product list & detail hydrate supplier fields and filter by supplier_id
             p_filtered = client.get(f"/api/products?supplier_id={supplier_id}", headers=admin_headers)

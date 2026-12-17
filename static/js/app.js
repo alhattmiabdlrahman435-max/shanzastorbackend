@@ -134,6 +134,13 @@ function shanzaApp() {
     supplierFormError: '',
     savingSupplier: false,
 
+    supplierItemsSearch: '',
+    supplierItemFilter: '',
+    selectedSupplierForItemsId: '',
+    selectedSupplierForItems: null,
+    supplierItemsProducts: [],
+    loadingSupplierItems: false,
+
     shippingZones: [],
     zonesSearch: '',
     showZoneModal: false,
@@ -562,6 +569,7 @@ function shanzaApp() {
         else if (tab === 'inventory') await Promise.all([this.loadMovements(), this.loadProducts()]);
         else if (tab === 'categories') await this.loadCategoriesAndBrands();
         else if (tab === 'suppliers') await this.loadSuppliers();
+        else if (tab === 'supplier_products') await this.loadSupplierProductsTab();
         else if (tab === 'shipping') await this.loadShippingZones();
         else if (tab === 'banners') await this.loadBanners();
         else if (tab === 'coupons') await this.loadCoupons();
@@ -1915,7 +1923,13 @@ function shanzaApp() {
         this.productForm.id = res.data.id;
         this.showProductModal = false;
         this.showToast(this.lang === 'ar' ? 'تم حفظ المنتج بنجاح' : 'Product saved');
-        await Promise.all([this.loadProducts(), this.loadSuppliers().catch(() => {})]);
+        await Promise.all([
+          this.loadProducts(),
+          this.loadSuppliers().catch(() => {}),
+          this.activeTab === 'supplier_products' && this.selectedSupplierForItemsId
+            ? this.selectSupplierForItems(this.selectedSupplierForItemsId).catch(() => {})
+            : Promise.resolve(),
+        ]);
       } catch (e) {
         this.productFormError = e?.message || (this.lang === 'ar' ? 'تعذر حفظ المنتج' : 'Failed to save product');
         this.showToast(this.productFormError, 'error');
@@ -2187,6 +2201,11 @@ function shanzaApp() {
           : `Delete supplier "${label}"? Linked products will remain saved without a supplier.`,
         onConfirm: async () => {
           await this.api(`/api/suppliers/${sup.id}`, { method: 'DELETE' });
+          if (this.selectedSupplierForItemsId === sup.id) {
+            this.selectedSupplierForItemsId = '';
+            this.selectedSupplierForItems = null;
+            this.supplierItemsProducts = [];
+          }
           this.showToast(this.lang === 'ar' ? 'تم حذف المورد' : 'Supplier deleted');
           await Promise.all([this.loadSuppliers(), this.products.length ? this.loadProducts() : Promise.resolve()]);
         },
@@ -2204,6 +2223,89 @@ function shanzaApp() {
       };
       this.productsPagination.page = 1;
       await this.setActiveTab('products');
+    },
+
+    // ==================== 5C. SUPPLIERS & ITEMS (الموردين والأصناف) ====================
+    filteredSuppliersForItems() {
+      const q = String(this.supplierItemsSearch || '').trim().toLowerCase();
+      if (!q) return this.suppliers || [];
+      return (this.suppliers || []).filter((s) => {
+        const hay = `${s.name || ''} ${s.phone || ''} ${s.store_name || ''} ${s.store_address || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    },
+
+    async loadSupplierProductsTab() {
+      const res = await this.api('/api/suppliers');
+      this.suppliers = res.data || [];
+      const matches = this.filteredSuppliersForItems();
+      if (this.selectedSupplierForItemsId && matches.some((s) => s.id === this.selectedSupplierForItemsId)) {
+        await this.selectSupplierForItems(this.selectedSupplierForItemsId);
+      } else if (matches.length > 0) {
+        await this.selectSupplierForItems(matches[0].id);
+      } else {
+        this.selectedSupplierForItemsId = '';
+        this.selectedSupplierForItems = null;
+        this.supplierItemsProducts = [];
+      }
+    },
+
+    async searchSupplierForItems() {
+      if (!this.suppliers.length) {
+        try {
+          const res = await this.api('/api/suppliers');
+          this.suppliers = res.data || [];
+        } catch (_) {}
+      }
+      const matches = this.filteredSuppliersForItems();
+      if (!matches.length) {
+        this.selectedSupplierForItemsId = '';
+        this.selectedSupplierForItems = null;
+        this.supplierItemsProducts = [];
+        return;
+      }
+      if (!matches.some((s) => s.id === this.selectedSupplierForItemsId)) {
+        await this.selectSupplierForItems(matches[0].id);
+      }
+    },
+
+    async selectSupplierForItems(supplierId) {
+      if (!supplierId) {
+        this.selectedSupplierForItemsId = '';
+        this.selectedSupplierForItems = null;
+        this.supplierItemsProducts = [];
+        return;
+      }
+      this.selectedSupplierForItemsId = supplierId;
+      this.loadingSupplierItems = true;
+      try {
+        const qs = this.supplierItemFilter && this.supplierItemFilter.trim()
+          ? `?search=${encodeURIComponent(this.supplierItemFilter.trim())}`
+          : '';
+        const res = await this.api(`/api/suppliers/${supplierId}${qs}`);
+        this.selectedSupplierForItems = res.data || null;
+        this.supplierItemsProducts = res.products || [];
+      } finally {
+        this.loadingSupplierItems = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    async openProductModalForSupplier(supplier) {
+      await this.openProductModal(null);
+      if (supplier && supplier.id) {
+        this.productForm.supplier_id = supplier.id;
+      }
+    },
+
+    openSupplierItemDetail(prod) {
+      if (!prod) return;
+      this.openProductDetailView({
+        ...prod,
+        product_id: prod.id,
+        product_name: prod.name_ar || prod.name,
+        product_thumbnail: prod.thumbnail,
+      });
     },
 
     // ==================== 6. SHIPPING ZONES ====================

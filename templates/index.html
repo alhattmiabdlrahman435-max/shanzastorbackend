@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_1">
-  <script src="/static/js/i18n.js?v=20261217_1"></script>
-  <script src="/static/js/app.js?v=20261217_1"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_2">
+  <script src="/static/js/i18n.js?v=20261217_2"></script>
+  <script src="/static/js/app.js?v=20261217_2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -427,6 +427,13 @@
           class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
           <i data-lucide="building-2" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('suppliers')"></span>
+        </button>
+
+        <button x-show="can('catalog.read')" @click="setActiveTab('supplier_products')"
+          :class="activeTab === 'supplier_products' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          <i data-lucide="layers" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('supplier_products')"></span>
         </button>
 
         <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
@@ -1390,7 +1397,6 @@
                     <th class="px-4 py-3.5 text-start">الرقم</th>
                     <th class="px-4 py-3.5 text-start">اسم المحل (المتجر)</th>
                     <th class="px-4 py-3.5 text-start">عنوان المحل (المتجر)</th>
-                    <th class="px-4 py-3.5 text-center">المنتجات المرتبطة</th>
                     <th class="px-4 py-3.5 text-start">الحالة</th>
                     <th class="px-4 py-3.5 text-center">إجراءات</th>
                   </tr>
@@ -1428,20 +1434,12 @@
                       <td class="px-4 py-3">
                         <p class="text-[var(--ts-text-secondary)] max-w-xs leading-relaxed" x-text="s.store_address"></p>
                       </td>
-                      <td class="px-4 py-3 text-center">
-                        <button type="button" @click="filterProductsBySupplier(s.id)"
-                          class="ts-badge ts-badge-primary hover:opacity-85 cursor-pointer"
-                          title="اضغط لعرض منتجات هذا المورد"
-                          x-text="`${s.products_count || 0} منتج`"></button>
-                      </td>
                       <td class="px-4 py-3">
                         <span :class="s.is_active ? 'ts-badge ts-badge-success' : 'ts-badge ts-badge-neutral'"
                           x-text="s.is_active ? 'نشط' : 'متوقف'"></span>
                       </td>
                       <td class="px-4 py-3 text-center">
                         <div class="flex items-center justify-center gap-2">
-                          <button type="button" @click="filterProductsBySupplier(s.id)"
-                            class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] text-[var(--ts-text-primary)]">المنتجات</button>
                           <button x-show="can('catalog.write')" @click="openSupplierModal(s)"
                             class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">تعديل</button>
                           <button x-show="can('catalog.write')" @click="deleteSupplier(s)"
@@ -1459,6 +1457,200 @@
               class="p-4 border-t border-[var(--ts-border)] flex items-center justify-between text-xs bg-[var(--ts-surface-secondary)]/50">
               <span class="font-semibold text-[var(--ts-text-secondary)]"
                 x-text="`إجمالي الموردين: ${suppliers.length} مورد`"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 6C. SUPPLIERS & ITEMS (الموردين والأصناف) ==================== -->
+        <section x-show="activeTab === 'supplier_products'" class="space-y-5">
+          <!-- Search & Quick Supplier Selector -->
+          <div class="ts-card p-4 flex flex-wrap items-center gap-3 text-xs">
+            <input type="text" x-model="supplierItemsSearch"
+              @input.debounce.250ms="searchSupplierForItems()"
+              @keyup.enter="searchSupplierForItems()"
+              placeholder="ابحث باسم المورد أو الرقم أو اسم المحل (المتجر) لعرض أصنافه..."
+              class="ts-filter-input flex-1 min-w-[240px]">
+            <select x-model="selectedSupplierForItemsId"
+              @change="supplierItemFilter = ''; selectSupplierForItems($event.target.value)"
+              class="ts-filter-input min-w-[210px]">
+              <option value="">اختر مورداً لعرض أصنافه...</option>
+              <template x-for="s in filteredSuppliersForItems()" :key="s.id">
+                <option :value="s.id" x-text="s.store_name ? `${s.name} — ${s.store_name} (${s.products_count || 0})` : `${s.name} (${s.products_count || 0})`"></option>
+              </template>
+            </select>
+            <button type="button" @click="searchSupplierForItems()" class="ts-btn-secondary">بحث</button>
+            <button type="button" x-show="supplierItemsSearch"
+              @click="supplierItemsSearch = ''; searchSupplierForItems()"
+              class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">مسح</button>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- Matching Suppliers Sidebar List -->
+            <div class="lg:col-span-4 ts-card overflow-hidden">
+              <div class="px-4 py-3.5 border-b border-[var(--ts-border)] flex items-center justify-between text-xs bg-[var(--ts-surface-secondary)]/50">
+                <span class="font-extrabold text-[var(--ts-text-primary)]">الموردون</span>
+                <span class="ts-badge ts-badge-neutral" x-text="`${filteredSuppliersForItems().length} مورد`"></span>
+              </div>
+              <div class="divide-y divide-[var(--ts-border)] max-h-[68vh] overflow-y-auto">
+                <template x-for="s in filteredSuppliersForItems()" :key="s.id">
+                  <button type="button"
+                    @click="supplierItemFilter = ''; selectSupplierForItems(s.id)"
+                    :class="selectedSupplierForItemsId === s.id ? 'bg-[var(--ts-primary-soft)] border-s-4 border-s-[var(--ts-primary)]' : 'hover:bg-[var(--ts-surface-secondary)]'"
+                    class="w-full p-3.5 text-start transition flex items-start justify-between gap-2.5 text-xs">
+                    <div class="flex items-start gap-2.5 min-w-0">
+                      <div
+                        class="w-9 h-9 rounded-full bg-[var(--ts-primary)] text-[var(--ts-on-primary)] flex items-center justify-center font-extrabold text-xs shrink-0 mt-0.5"
+                        x-text="(s.name || 'م').charAt(0)"></div>
+                      <div class="min-w-0 space-y-0.5">
+                        <p class="font-extrabold text-[var(--ts-text-primary)] truncate" x-text="s.name"></p>
+                        <p class="text-[11px] font-semibold text-[var(--ts-primary)] truncate" x-text="s.store_name"></p>
+                        <p dir="ltr" class="text-[11px] font-latin text-[var(--ts-text-secondary)] text-end" x-text="s.phone"></p>
+                      </div>
+                    </div>
+                    <span class="ts-badge ts-badge-primary shrink-0" x-text="`${s.products_count || 0} صنف`"></span>
+                  </button>
+                </template>
+                <div x-show="!filteredSuppliersForItems().length" class="py-10 px-4 text-center text-xs text-[var(--ts-text-secondary)]">
+                  لا يوجد مورد مطابق للبحث
+                </div>
+              </div>
+            </div>
+
+            <!-- Selected Supplier Items Panel -->
+            <div class="lg:col-span-8 space-y-4">
+              <template x-if="!selectedSupplierForItems && !loadingSupplierItems">
+                <div class="ts-card p-12 text-center space-y-2 text-xs">
+                  <div class="w-12 h-12 mx-auto rounded-2xl bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] flex items-center justify-center">
+                    <i data-lucide="layers" class="w-6 h-6"></i>
+                  </div>
+                  <p class="font-extrabold text-sm text-[var(--ts-text-primary)]">اختر مورداً أو ابحث عنه بالأعلى</p>
+                  <p class="text-[var(--ts-text-secondary)]">ستظهر هنا جميع الأصناف والمنتجات التابعة للمورد مع أسعارها ومخزونها</p>
+                </div>
+              </template>
+
+              <template x-if="selectedSupplierForItems">
+                <div class="space-y-4">
+                  <!-- Selected Supplier Info Card -->
+                  <div class="ts-card p-5 space-y-3 text-xs">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                      <div class="space-y-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <h3 class="text-base font-black text-[var(--ts-text-primary)]" x-text="selectedSupplierForItems.name"></h3>
+                          <span class="ts-badge ts-badge-primary" x-text="selectedSupplierForItems.store_name"></span>
+                          <span :class="selectedSupplierForItems.is_active ? 'ts-badge ts-badge-success' : 'ts-badge ts-badge-neutral'"
+                            x-text="selectedSupplierForItems.is_active ? 'نشط' : 'متوقف'"></span>
+                        </div>
+                        <p class="text-[var(--ts-text-secondary)]" x-text="`عنوان المحل (المتجر): ${selectedSupplierForItems.store_address}`"></p>
+                        <div class="flex items-center gap-2 flex-wrap pt-1">
+                          <span dir="ltr" class="font-latin font-bold text-[var(--ts-text-primary)]" x-text="selectedSupplierForItems.phone"></span>
+                          <a :href="`tel:${selectedSupplierForItems.phone}`"
+                            class="ts-pill-action bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[10px]">اتصال</a>
+                          <a :href="supplierWhatsAppUrl(selectedSupplierForItems.phone)" target="_blank" rel="noopener noreferrer"
+                            class="ts-pill-action bg-[#27865B]/15 text-[#27865B] text-[10px]">واتساب</a>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <div class="px-3.5 py-2 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-center">
+                          <p class="text-[10px] text-[var(--ts-text-secondary)]">عدد الأصناف</p>
+                          <p class="text-sm font-black font-latin text-[var(--ts-primary)]" x-text="selectedSupplierForItems.products_count || supplierItemsProducts.length"></p>
+                        </div>
+                        <button type="button" x-show="can('catalog.write')"
+                          @click="openProductModalForSupplier(selectedSupplierForItems)"
+                          class="ts-btn-primary text-xs">+ إضافة صنف لهذا المورد</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Supplier's Items Table -->
+                  <div class="ts-card overflow-hidden">
+                    <div class="p-4 border-b border-[var(--ts-border)] flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--ts-surface-secondary)]/40">
+                      <h4 class="font-extrabold text-[var(--ts-text-primary)]"
+                        x-text="`أصناف المورد: ${selectedSupplierForItems.name} (${supplierItemsProducts.length})`"></h4>
+                      <div class="flex items-center gap-2">
+                        <input type="text" x-model="supplierItemFilter"
+                          @input.debounce.250ms="selectSupplierForItems(selectedSupplierForItemsId)"
+                          placeholder="تصفية الأصناف بالاسم أو SKU..."
+                          class="ts-filter-input min-w-[200px]">
+                        <button type="button" x-show="supplierItemFilter"
+                          @click="supplierItemFilter = ''; selectSupplierForItems(selectedSupplierForItemsId)"
+                          class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">مسح</button>
+                      </div>
+                    </div>
+
+                    <div x-show="loadingSupplierItems" class="py-10 text-center text-xs text-[var(--ts-text-secondary)]">
+                      جاري تحميل أصناف المورد...
+                    </div>
+
+                    <div x-show="!loadingSupplierItems" class="overflow-x-auto">
+                      <table class="w-full text-start text-xs">
+                        <thead class="ts-table-head font-bold">
+                          <tr>
+                            <th class="px-4 py-3 text-start">الصنف</th>
+                            <th class="px-4 py-3 text-start">SKU</th>
+                            <th class="px-4 py-3 text-start">التصنيف / الماركة</th>
+                            <th class="px-4 py-3 text-start">السعر / التكلفة</th>
+                            <th class="px-4 py-3 text-start">المخزون</th>
+                            <th class="px-4 py-3 text-start">الحالة</th>
+                            <th class="px-4 py-3 text-center">إجراءات</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <template x-for="p in supplierItemsProducts" :key="p.id">
+                            <tr class="ts-table-row">
+                              <td class="px-4 py-3">
+                                <div class="flex items-center gap-3">
+                                  <img :src="p.thumbnail || '/static/placeholders/product-default.svg'"
+                                    onerror="this.src='/static/placeholders/product-default.svg'"
+                                    class="w-10 h-10 rounded-[12px] object-cover border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]">
+                                  <div>
+                                    <p class="font-bold text-[var(--ts-text-primary)]" x-text="p.name_ar || p.name"></p>
+                                    <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin" x-text="p.name_en || ''"></p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td class="px-4 py-3 font-latin text-[var(--ts-text-secondary)]" x-text="p.sku || '—'"></td>
+                              <td class="px-4 py-3">
+                                <p class="font-semibold" x-text="p.category_name_ar || p.category_name || '—'"></p>
+                                <p class="text-[11px] text-[var(--ts-text-secondary)]" x-text="p.brand_name_ar || p.brand_name || '—'"></p>
+                              </td>
+                              <td class="px-4 py-3 font-latin">
+                                <p class="font-extrabold text-[var(--ts-primary)]" x-text="formatMoney(p.sale_price ?? p.price)"></p>
+                                <p x-show="p.cost_price > 0" class="text-[10px] text-[var(--ts-text-secondary)]"
+                                  x-text="`التكلفة: ${formatMoney(p.cost_price)}`"></p>
+                              </td>
+                              <td class="px-4 py-3 font-latin font-bold">
+                                <span
+                                  :class="p.stock <= 0 ? 'text-[var(--ts-error)]' : (p.stock <= (p.low_stock_threshold ?? 10) ? 'text-[var(--ts-warning)]' : 'text-[var(--ts-success)]')"
+                                  x-text="p.stock"></span>
+                                <span x-show="p.variations_count > 0" class="ts-badge ts-badge-primary ms-1"
+                                  x-text="`${p.variations_count} متغير`"></span>
+                              </td>
+                              <td class="px-4 py-3">
+                                <span :class="p.is_active ? 'ts-badge ts-badge-success' : 'ts-badge ts-badge-neutral'"
+                                  x-text="p.is_active ? 'نشط' : 'مخفي'"></span>
+                              </td>
+                              <td class="px-4 py-3 text-center">
+                                <div class="flex items-center justify-center gap-1.5">
+                                  <button type="button" @click="openSupplierItemDetail(p)"
+                                    class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] text-[var(--ts-text-primary)]">تفاصيل</button>
+                                  <button type="button" x-show="can('catalog.write')" @click="openProductModal(p)"
+                                    class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">تعديل</button>
+                                </div>
+                              </td>
+                            </tr>
+                          </template>
+                        </tbody>
+                      </table>
+                      <div x-show="!supplierItemsProducts.length" class="py-10 text-center space-y-2 text-xs text-[var(--ts-text-secondary)]">
+                        <p>لا توجد أصناف مرتبطة بهذا المورد حالياً</p>
+                        <button type="button" x-show="can('catalog.write')"
+                          @click="openProductModalForSupplier(selectedSupplierForItems)"
+                          class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)]">+ إضافة أول صنف لهذا المورد</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
         </section>

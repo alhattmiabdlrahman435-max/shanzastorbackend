@@ -351,6 +351,7 @@ def list_suppliers(
 @router.get("/suppliers/{supplier_id}")
 def get_supplier_detail(
     supplier_id: str,
+    search: Optional[str] = None,
     staff: StaffPrincipal = Depends(require_permission("catalog.read")),
 ) -> dict:
     db.ensure_suppliers_schema()
@@ -368,14 +369,34 @@ def get_supplier_detail(
     if not supplier:
         raise HTTPException(status_code=404, detail="المورد غير موجود")
 
+    prod_conditions = ["p.supplier_id = %s"]
+    prod_params: list[Any] = [supplier_id]
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        prod_conditions.append(
+            "(p.name ILIKE %s OR p.name_ar ILIKE %s OR p.name_en ILIKE %s OR p.sku ILIKE %s)"
+        )
+        prod_params.extend([like, like, like, like])
+
     products = db.query(
-        """
-        SELECT id, sku, name, name_ar, name_en, price, sale_price, cost_price, stock, thumbnail, is_active
-        FROM public.products
-        WHERE supplier_id = %s
-        ORDER BY created_at DESC
+        f"""
+        SELECT
+          p.id, p.sku, p.name, p.name_ar, p.name_en,
+          p.price, p.sale_price, p.cost_price, p.stock, p.low_stock_threshold,
+          p.thumbnail, p.is_active, p.is_yemeni, p.supplier_id,
+          c.name AS category_name, c.name_ar AS category_name_ar,
+          b.name AS brand_name, b.name_ar AS brand_name_ar,
+          s.name AS supplier_name, s.phone AS supplier_phone,
+          s.store_name AS supplier_store_name, s.store_address AS supplier_store_address,
+          (SELECT COUNT(*)::int FROM public.product_variations pv WHERE pv.product_id = p.id) AS variations_count
+        FROM public.products p
+        LEFT JOIN public.categories c ON c.id = p.category_id
+        LEFT JOIN public.brands b ON b.id = p.brand_id
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
+        WHERE {' AND '.join(prod_conditions)}
+        ORDER BY p.created_at DESC
         """,
-        (supplier_id,),
+        tuple(prod_params),
         actor_id=staff.id,
     )
     return {
