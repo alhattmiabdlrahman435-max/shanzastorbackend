@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_7">
-  <script src="/static/js/i18n.js?v=20261217_7"></script>
-  <script src="/static/js/app.js?v=20261217_7"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_8">
+  <script src="/static/js/i18n.js?v=20261217_8"></script>
+  <script src="/static/js/app.js?v=20261217_8"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -1341,18 +1341,18 @@
                               </td>
                               <td x-show="reportShowSuppliers" class="px-3 py-2">
                                 <template x-if="hasItemSupplier(oi)">
-                                  <div class="space-y-0.5 leading-snug">
+                                  <div class="space-y-0.5 leading-snug text-start">
                                     <p class="font-bold text-[var(--ts-primary)]">
                                       <span x-text="oi.supplier_name"></span>
                                       <span x-show="oi.supplier_store_name && oi.supplier_store_name !== oi.supplier_name"
                                         class="font-semibold text-[var(--ts-text-secondary)]"
                                         x-text="` — ${oi.supplier_store_name}`"></span>
                                     </p>
-                                    <p x-show="oi.supplier_phone || oi.supplier_store_address" class="text-[10px] text-[var(--ts-text-secondary)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                      <span x-show="oi.supplier_phone" class="font-latin font-semibold" dir="ltr" x-text="oi.supplier_phone"></span>
-                                      <span x-show="oi.supplier_phone && oi.supplier_store_address">•</span>
-                                      <span x-show="oi.supplier_store_address" x-text="oi.supplier_store_address"></span>
+                                    <p x-show="oi.supplier_phone" class="text-[10px] text-[var(--ts-text-secondary)]">
+                                      <span class="font-latin font-semibold inline-block" dir="ltr" x-text="oi.supplier_phone"></span>
                                     </p>
+                                    <p x-show="oi.supplier_store_address" class="text-[10px] text-[var(--ts-text-secondary)]"
+                                      x-text="oi.supplier_store_address"></p>
                                   </div>
                                 </template>
                                 <template x-if="!hasItemSupplier(oi)">
@@ -1403,18 +1403,18 @@
                         </td>
                         <td x-show="reportShowSuppliers" class="px-3 py-2">
                           <template x-if="hasItemSupplier(it)">
-                            <div class="space-y-0.5 leading-snug">
+                            <div class="space-y-0.5 leading-snug text-start">
                               <p class="font-bold text-[var(--ts-primary)]">
                                 <span x-text="it.supplier_name"></span>
                                 <span x-show="it.supplier_store_name && it.supplier_store_name !== it.supplier_name"
                                   class="font-semibold text-[var(--ts-text-secondary)]"
                                   x-text="` — ${it.supplier_store_name}`"></span>
                               </p>
-                              <p x-show="it.supplier_phone || it.supplier_store_address" class="text-[10px] text-[var(--ts-text-secondary)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span x-show="it.supplier_phone" class="font-latin font-semibold" dir="ltr" x-text="it.supplier_phone"></span>
-                                <span x-show="it.supplier_phone && it.supplier_store_address">•</span>
-                                <span x-show="it.supplier_store_address" x-text="it.supplier_store_address"></span>
+                              <p x-show="it.supplier_phone" class="text-[10px] text-[var(--ts-text-secondary)]">
+                                <span class="font-latin font-semibold inline-block" dir="ltr" x-text="it.supplier_phone"></span>
                               </p>
+                              <p x-show="it.supplier_store_address" class="text-[10px] text-[var(--ts-text-secondary)]"
+                                x-text="it.supplier_store_address"></p>
                             </div>
                           </template>
                           <template x-if="!hasItemSupplier(it)">
@@ -1625,9 +1625,10 @@
                               <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="ord.governorate"></p>
                             </td>
                             <td class="px-3 py-2.5">
-                              <div class="divide-y divide-dashed divide-[var(--ts-border)]">
+                              <div>
                                 <template x-for="(oi, oIdx) in (ord.items || [])" :key="oIdx">
-                                  <div class="py-1 first:pt-0 last:pb-0 flex items-center gap-1.5 leading-snug">
+                                  <div :class="oIdx > 0 ? 'pt-1.5 mt-1.5 border-t border-dashed border-[var(--ts-border)]' : ''"
+                                    class="flex items-center gap-1.5 leading-snug">
                                     <span x-show="reportShowSuppliers && (ord.items || []).length > 1 && !summarizeOrderSuppliers(ord.items).allSameSupplier"
                                       class="w-4 h-4 rounded-full bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[9px] font-latin font-bold inline-flex items-center justify-center shrink-0 text-[var(--ts-text-secondary)]"
                                       x-text="oIdx + 1"></span>
@@ -1640,9 +1641,9 @@
                               </div>
                             </td>
                             <td x-show="reportShowSuppliers" class="px-3 py-2.5 min-w-[200px]">
-                              <!-- Case 1: All products from the same supplier (single clean card, no repetition) -->
+                              <!-- Case 1: All products from the same supplier (name, phone, address cleanly stacked) -->
                               <template x-if="summarizeOrderSuppliers(ord.items).allSameSupplier">
-                                <div class="space-y-0.5 leading-snug">
+                                <div class="space-y-0.5 leading-snug text-start">
                                   <p class="font-bold text-[var(--ts-primary)]">
                                     <span x-text="summarizeOrderSuppliers(ord.items).singleSupplier.name"></span>
                                     <span x-show="summarizeOrderSuppliers(ord.items).singleSupplier.store_name && summarizeOrderSuppliers(ord.items).singleSupplier.store_name !== summarizeOrderSuppliers(ord.items).singleSupplier.name"
@@ -1650,35 +1651,37 @@
                                       x-text="` — ${summarizeOrderSuppliers(ord.items).singleSupplier.store_name}`"></span>
                                   </p>
                                   <p x-show="summarizeOrderSuppliers(ord.items).singleSupplier.phone"
-                                    class="text-[10px] font-latin font-semibold text-[var(--ts-text-secondary)]" dir="ltr"
-                                    x-text="summarizeOrderSuppliers(ord.items).singleSupplier.phone"></p>
+                                    class="text-[10px] text-[var(--ts-text-secondary)]">
+                                    <span class="font-latin font-semibold inline-block" dir="ltr"
+                                      x-text="summarizeOrderSuppliers(ord.items).singleSupplier.phone"></span>
+                                  </p>
                                   <p x-show="summarizeOrderSuppliers(ord.items).singleSupplier.address"
                                     class="text-[10px] text-[var(--ts-text-secondary)]"
                                     x-text="summarizeOrderSuppliers(ord.items).singleSupplier.address"></p>
                                 </div>
                               </template>
-                              <!-- Case 2: Multiple suppliers or mixed with store inventory (numbered per-product rows) -->
+                              <!-- Case 2: Multiple suppliers or mixed with store inventory (numbered per-product stacked blocks) -->
                               <template x-if="!summarizeOrderSuppliers(ord.items).allSameSupplier && summarizeOrderSuppliers(ord.items).uniqueCount > 0">
-                                <div class="divide-y divide-dashed divide-[var(--ts-border)]">
+                                <div>
                                   <template x-for="(oi, oIdx) in (ord.items || [])" :key="oIdx">
-                                    <div class="py-1 first:pt-0 last:pb-0 flex items-start gap-1.5 leading-snug">
+                                    <div :class="oIdx > 0 ? 'pt-1.5 mt-1.5 border-t border-dashed border-[var(--ts-border)]' : ''"
+                                      class="flex items-start gap-1.5 leading-snug text-start">
                                       <span class="w-4 h-4 mt-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] text-[9px] font-latin font-bold inline-flex items-center justify-center shrink-0"
                                         x-text="oIdx + 1"></span>
                                       <div class="min-w-0 space-y-0.5">
                                         <template x-if="hasItemSupplier(oi)">
-                                          <div>
+                                          <div class="space-y-0.5">
                                             <p class="font-bold text-[var(--ts-primary)]">
                                               <span x-text="oi.supplier_name"></span>
                                               <span x-show="oi.supplier_store_name && oi.supplier_store_name !== oi.supplier_name"
                                                 class="font-semibold text-[var(--ts-text-secondary)]"
                                                 x-text="` — ${oi.supplier_store_name}`"></span>
                                             </p>
-                                            <p x-show="oi.supplier_phone || oi.supplier_store_address"
-                                              class="text-[10px] text-[var(--ts-text-secondary)] flex flex-wrap items-center gap-x-1.5">
-                                              <span x-show="oi.supplier_phone" class="font-latin font-semibold" dir="ltr" x-text="oi.supplier_phone"></span>
-                                              <span x-show="oi.supplier_phone && oi.supplier_store_address">•</span>
-                                              <span x-show="oi.supplier_store_address" x-text="oi.supplier_store_address"></span>
+                                            <p x-show="oi.supplier_phone" class="text-[10px] text-[var(--ts-text-secondary)]">
+                                              <span class="font-latin font-semibold inline-block" dir="ltr" x-text="oi.supplier_phone"></span>
                                             </p>
+                                            <p x-show="oi.supplier_store_address" class="text-[10px] text-[var(--ts-text-secondary)]"
+                                              x-text="oi.supplier_store_address"></p>
                                           </div>
                                         </template>
                                         <template x-if="!hasItemSupplier(oi)">
