@@ -1,19 +1,164 @@
-"""Unified All-in-One Executive & Operational Reports router for SHANZA Admin Dashboard."""
+"""Unified All-in-One Executive & Multi-Dimension Filtered Reports router for SHANZA Admin Dashboard."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from backend.config import settings
+from backend.config import ORDER_STATUSES
 from backend.db import db
-from backend.helpers import serialize_rows, serialize_value
+from backend.helpers import serialize_row, serialize_rows, serialize_value
 from backend.routers.settings import _collect_storage_and_cache_telemetry
 from backend.security import StaffPrincipal, get_current_staff
 
 router = APIRouter(prefix="/api/reports", tags=["Executive Reports"])
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+@dataclass(frozen=True)
+class ReportFilters:
+    category_id: str | None = None
+    product_id: str | None = None
+    supplier_id: str | None = None
+    customer_id: str | None = None
+    order_status: str | None = None
+    order_query: str | None = None
+
+    @property
+    def has_any(self) -> bool:
+        return bool(
+            self.category_id
+            or self.product_id
+            or self.supplier_id
+            or self.customer_id
+            or self.order_status
+            or self.order_query
+        )
+
+    @property
+    def has_item_scope(self) -> bool:
+        return bool(self.category_id or self.product_id or self.supplier_id)
+
+
+def _validate_optional_uuid(raw: Optional[str], field_label: str) -> str | None:
+    if raw is None:
+        return None
+    clean = raw.strip()
+    if not clean:
+        return None
+    if not _UUID_RE.match(clean):
+        raise HTTPException(status_code=400, detail=f"صيغة معرّف «{field_label}» غير صالحة")
+    return clean
+
+
+def _parse_report_filters(
+    *,
+    category_id: Optional[str],
+    product_id: Optional[str],
+    supplier_id: Optional[str],
+    customer_id: Optional[str],
+    order_status: Optional[str],
+    order_query: Optional[str],
+    staff: StaffPrincipal,
+) -> ReportFilters:
+    clean_cat = _validate_optional_uuid(category_id, "التصنيف")
+    clean_prod = _validate_optional_uuid(product_id, "الصنف / المنتج")
+    clean_sup = _validate_optional_uuid(supplier_id, "المورد")
+    clean_cust = _validate_optional_uuid(customer_id, "العميل")
+    if clean_cust and not staff.can("customers.read"):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية تصفية التقارير حسب العميل")
+
+    clean_status = order_status.strip().lower() if order_status and order_status.strip() else None
+    if clean_status and clean_status not in ORDER_STATUSES:
+        raise HTTPException(status_code=400, detail=f"حالة الطلب غير صالحة: {clean_status}")
+
+    clean_order_q = order_query.strip()[:80] if order_query and order_query.strip() else None
+    return ReportFilters(
+        category_id=clean_cat,
+        product_id=clean_prod,
+        supplier_id=clean_sup,
+        customer_id=clean_cust,
+        order_status=clean_status,
+        order_query=clean_order_q,
+    )
+
+
+def _build_order_conditions(
+    filters: ReportFilters,
+    *,
+    alias: str = "o",
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if filters.order_status:
+        clauses.append(f"{alias}.status = %s")
+        params.append(filters.order_status)
+
+    if filters.customer_id:
+        clauses.append(f"{alias}.user_id = %s")
+        params.append(filters.customer_id)
+
+    if filters.order_query:
+        q = filters.order_query
+        like = f"%{q}%"
+        if _UUID_RE.match(q):
+            clauses.append(
+                f"({alias}.id = %s::uuid OR {alias}.order_number ILIKE %s OR COALESCE({alias}.tracking_number, '') ILIKE %s)"
+            )
+            params.extend([q, like, like])
+        else:
+            clauses.append(
+                f"({alias}.order_number ILIKE %s OR COALESCE({alias}.tracking_number, '') ILIKE %s OR COALESCE({alias}.payment_reference, '') ILIKE %s)"
+            )
+            params.extend([like, like, like])
+
+    if filters.has_item_scope:
+        item_sub: list[str] = [f"f_oi.order_id = {alias}.id"]
+        if filters.product_id:
+            item_sub.append("f_oi.product_id = %s")
+            params.append(filters.product_id)
+        if filters.category_id:
+            item_sub.append("f_p.category_id = %s")
+            params.append(filters.category_id)
+        if filters.supplier_id:
+            item_sub.append("f_p.supplier_id = %s")
+            params.append(filters.supplier_id)
+        clauses.append(
+            f"""EXISTS (
+              SELECT 1
+              FROM public.order_items f_oi
+              LEFT JOIN public.products f_p ON f_p.id = f_oi.product_id
+              WHERE {' AND '.join(item_sub)}
+            )"""
+        )
+
+    return clauses, params
+
+
+def _build_item_conditions(
+    filters: ReportFilters,
+    *,
+    oi_alias: str = "oi",
+    p_alias: str = "p",
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if filters.product_id:
+        clauses.append(f"{oi_alias}.product_id = %s")
+        params.append(filters.product_id)
+    if filters.category_id:
+        clauses.append(f"{p_alias}.category_id = %s")
+        params.append(filters.category_id)
+    if filters.supplier_id:
+        clauses.append(f"{p_alias}.supplier_id = %s")
+        params.append(filters.supplier_id)
+    return clauses, params
 
 
 def _parse_report_window(
@@ -41,7 +186,6 @@ def _parse_report_window(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="صيغة التاريخ غير صالحة (المطلوب YYYY-MM-DD أو ISO-8601)") from exc
 
-    # Include full end day if date-only string was provided
     if to_date and len(to_date.strip()) == 10:
         dt_to = dt_to.replace(hour=23, minute=59, second=59, microsecond=999999)
 
@@ -90,51 +234,123 @@ def _fetch_store_letterhead(actor_id: str) -> dict[str, Any]:
     }
 
 
+def _resolve_active_filter_labels(staff: StaffPrincipal, filters: ReportFilters) -> dict[str, Any]:
+    labels: dict[str, Any] = {
+        "has_filters": filters.has_any,
+        "category_id": filters.category_id,
+        "category_name": None,
+        "product_id": filters.product_id,
+        "product_name": None,
+        "supplier_id": filters.supplier_id,
+        "supplier_name": None,
+        "customer_id": filters.customer_id,
+        "customer_name": None,
+        "order_status": filters.order_status,
+        "order_query": filters.order_query,
+    }
+    if filters.category_id:
+        row = db.query_one("SELECT name, name_ar FROM public.categories WHERE id = %s", (filters.category_id,), actor_id=staff.id)
+        if row:
+            labels["category_name"] = row.get("name_ar") or row.get("name")
+    if filters.product_id:
+        row = db.query_one("SELECT name, name_ar, sku FROM public.products WHERE id = %s", (filters.product_id,), actor_id=staff.id)
+        if row:
+            sku = f" ({row['sku']})" if row.get("sku") else ""
+            labels["product_name"] = f"{row.get('name_ar') or row.get('name')}{sku}"
+    if filters.supplier_id:
+        row = db.query_one("SELECT name, store_name FROM public.suppliers WHERE id = %s", (filters.supplier_id,), actor_id=staff.id)
+        if row:
+            labels["supplier_name"] = f"{row.get('name')} — {row.get('store_name')}" if row.get("store_name") else row.get("name")
+    if filters.customer_id and staff.can("customers.read"):
+        row = db.query_one("SELECT full_name, phone, email FROM public.profiles WHERE id = %s", (filters.customer_id,), actor_id=staff.id)
+        if row:
+            labels["customer_name"] = row.get("full_name") or row.get("phone") or row.get("email")
+    return labels
+
+
 def _build_executive_section(
     staff: StaffPrincipal,
     dt_from: datetime,
     dt_to: datetime,
     prev_from: datetime,
     prev_to: datetime,
+    filters: ReportFilters,
 ) -> dict[str, Any]:
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    where_cur = " AND ".join(["o.created_at >= %s", "o.created_at <= %s", *ord_clauses])
+    where_prev = " AND ".join(["o.created_at >= %s", "o.created_at < %s", *ord_clauses])
+
     cur = db.query_one(
-        """
+        f"""
         SELECT
           COUNT(*)::int AS total_orders,
-          COUNT(*) FILTER (WHERE status NOT IN ('cancelled', 'refunded'))::int AS valid_orders,
-          COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered_orders,
-          COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_orders,
-          COUNT(*) FILTER (WHERE status = 'refunded')::int AS refunded_orders,
-          COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_orders,
-          COUNT(*) FILTER (WHERE payment_status = 'awaiting_verification')::int AS awaiting_verification,
-          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS gross_revenue,
-          COALESCE(SUM(subtotal) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS subtotal_revenue,
-          COALESCE(SUM(shipping_cost) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS shipping_collected,
-          COALESCE(SUM(discount) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS discounts_granted,
-          COALESCE(SUM(total) FILTER (WHERE status IN ('cancelled', 'refunded')), 0) AS lost_revenue,
-          COALESCE(AVG(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS avg_order_value
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
+          COUNT(*) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded'))::int AS valid_orders,
+          COUNT(*) FILTER (WHERE o.status = 'delivered')::int AS delivered_orders,
+          COUNT(*) FILTER (WHERE o.status = 'cancelled')::int AS cancelled_orders,
+          COUNT(*) FILTER (WHERE o.status = 'refunded')::int AS refunded_orders,
+          COUNT(*) FILTER (WHERE o.status = 'pending')::int AS pending_orders,
+          COUNT(*) FILTER (WHERE o.payment_status = 'awaiting_verification')::int AS awaiting_verification,
+          COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS gross_revenue,
+          COALESCE(SUM(o.subtotal) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS subtotal_revenue,
+          COALESCE(SUM(o.shipping_cost) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS shipping_collected,
+          COALESCE(SUM(o.discount) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS discounts_granted,
+          COALESCE(SUM(o.total) FILTER (WHERE o.status IN ('cancelled', 'refunded')), 0) AS lost_revenue,
+          COALESCE(AVG(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS avg_order_value
+        FROM public.orders o
+        WHERE {where_cur}
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     ) or {}
 
     prev = db.query_one(
-        """
+        f"""
         SELECT
           COUNT(*)::int AS total_orders,
-          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS gross_revenue,
-          COALESCE(AVG(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS avg_order_value
-        FROM public.orders
-        WHERE created_at >= %s AND created_at < %s
+          COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS gross_revenue,
+          COALESCE(AVG(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS avg_order_value
+        FROM public.orders o
+        WHERE {where_prev}
         """,
-        (prev_from, prev_to),
+        (prev_from, prev_to, *ord_params),
         actor_id=staff.id,
     ) or {}
 
     cur_rev = float(cur.get("gross_revenue") or 0)
     prev_rev = float(prev.get("gross_revenue") or 0)
+
+    # When filtered by Category/Product/Supplier, compute exact item-level revenue for accuracy!
+    if filters.has_item_scope:
+        item_clauses, item_params = _build_item_conditions(filters, oi_alias="oi", p_alias="p")
+        item_where = " AND ".join(["o.created_at >= %s", "o.created_at <= %s", *ord_clauses, *item_clauses])
+        item_prev_where = " AND ".join(["o.created_at >= %s", "o.created_at < %s", *ord_clauses, *item_clauses])
+        item_cur = db.query_one(
+            f"""
+            SELECT
+              COALESCE(SUM(oi.price * oi.quantity) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS scoped_rev
+            FROM public.order_items oi
+            JOIN public.orders o ON o.id = oi.order_id
+            LEFT JOIN public.products p ON p.id = oi.product_id
+            WHERE {item_where}
+            """,
+            (dt_from, dt_to, *ord_params, *item_params),
+            actor_id=staff.id,
+        ) or {}
+        item_prev = db.query_one(
+            f"""
+            SELECT
+              COALESCE(SUM(oi.price * oi.quantity) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS scoped_rev
+            FROM public.order_items oi
+            JOIN public.orders o ON o.id = oi.order_id
+            LEFT JOIN public.products p ON p.id = oi.product_id
+            WHERE {item_prev_where}
+            """,
+            (prev_from, prev_to, *ord_params, *item_params),
+            actor_id=staff.id,
+        ) or {}
+        cur_rev = float(item_cur.get("scoped_rev") or 0)
+        prev_rev = float(item_prev.get("scoped_rev") or 0)
+
     cur_orders = int(cur.get("total_orders") or 0)
     prev_orders = int(prev.get("total_orders") or 0)
     cur_aov = float(cur.get("avg_order_value") or 0)
@@ -160,21 +376,25 @@ def _build_executive_section(
         "orders_growth_pct": _pct_delta(float(cur_orders), float(prev_orders)),
         "aov_growth_pct": _pct_delta(cur_aov, prev_aov),
         "profit_visible": False,
+        "scoped_to_items": filters.has_item_scope,
     }
 
     if staff.can("dashboard.profit"):
+        item_clauses, item_params = _build_item_conditions(filters, oi_alias="oi", p_alias="p")
+        profit_where = " AND ".join(
+            ["o.created_at >= %s", "o.created_at <= %s", "o.status NOT IN ('cancelled', 'refunded')", *ord_clauses, *item_clauses]
+        )
         profit_row = db.query_one(
-            """
+            f"""
             SELECT
               COALESCE(SUM(COALESCE(p.cost_price, 0) * oi.quantity), 0) AS total_cogs,
               COALESCE(SUM((oi.price - COALESCE(p.cost_price, 0)) * oi.quantity), 0) AS estimated_profit
             FROM public.order_items oi
             JOIN public.orders o ON o.id = oi.order_id
             LEFT JOIN public.products p ON p.id = oi.product_id
-            WHERE o.created_at >= %s AND o.created_at <= %s
-              AND o.status NOT IN ('cancelled', 'refunded')
+            WHERE {profit_where}
             """,
-            (dt_from, dt_to),
+            (dt_from, dt_to, *ord_params, *item_params),
             actor_id=staff.id,
         ) or {}
         est_profit = float(profit_row.get("estimated_profit") or 0)
@@ -185,66 +405,75 @@ def _build_executive_section(
         out["profit_margin_pct"] = round((est_profit / cur_rev) * 100.0, 1) if cur_rev > 0 else 0.0
 
     daily_rows = db.query(
-        """
+        f"""
         SELECT
-          to_char(date_trunc('day', created_at AT TIME ZONE 'Asia/Aden'), 'YYYY-MM-DD') AS day,
+          to_char(date_trunc('day', o.created_at AT TIME ZONE 'Asia/Aden'), 'YYYY-MM-DD') AS day,
           COUNT(*)::int AS orders_count,
-          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS revenue
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
+          COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS revenue
+        FROM public.orders o
+        WHERE {where_cur}
         GROUP BY 1
         ORDER BY 1 ASC
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     out["daily_trend"] = serialize_rows(daily_rows)
     return out
 
 
-def _build_orders_section(staff: StaffPrincipal, dt_from: datetime, dt_to: datetime) -> dict[str, Any]:
+def _build_orders_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+    filters: ReportFilters,
+) -> dict[str, Any]:
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    where_sql = " AND ".join(["o.created_at >= %s", "o.created_at <= %s", *ord_clauses])
+
     by_status = db.query(
-        """
+        f"""
         SELECT
-          status,
+          o.status,
           COUNT(*)::int AS orders_count,
-          COALESCE(SUM(total), 0) AS total_amount
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
-        GROUP BY status
+          COALESCE(SUM(o.total), 0) AS total_amount
+        FROM public.orders o
+        WHERE {where_sql}
+        GROUP BY o.status
         ORDER BY orders_count DESC
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     by_channel = db.query(
-        """
+        f"""
         SELECT
-          COALESCE(source, 'app') AS source,
+          COALESCE(o.source, 'app') AS source,
           COUNT(*)::int AS orders_count,
-          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS revenue
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
+          COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS revenue
+        FROM public.orders o
+        WHERE {where_sql}
         GROUP BY 1
         ORDER BY orders_count DESC
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     top_orders = db.query(
-        """
+        f"""
         SELECT
-          o.order_number, o.status, o.payment_status, o.payment_method,
-          o.source, o.total, o.created_at,
+          o.id::text AS id, o.order_number, o.status, o.payment_status, o.payment_method,
+          o.source, o.subtotal, o.shipping_cost, o.discount, o.total, o.tracking_number, o.created_at,
           COALESCE(NULLIF(o.shipping_address->>'city', ''), 'غير محدد') AS governorate,
-          COALESCE(o.shipping_address->>'full_name', p.full_name, 'عميل نقدي') AS customer_name
+          COALESCE(o.shipping_address->>'full_name', p.full_name, 'عميل نقدي') AS customer_name,
+          COALESCE(o.shipping_address->>'phone', p.phone, '') AS customer_phone
         FROM public.orders o
         LEFT JOIN public.profiles p ON p.id = o.user_id
-        WHERE o.created_at >= %s AND o.created_at <= %s
+        WHERE {where_sql}
         ORDER BY o.total DESC, o.created_at DESC
-        LIMIT 12
+        LIMIT 25
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     return {
@@ -254,35 +483,43 @@ def _build_orders_section(staff: StaffPrincipal, dt_from: datetime, dt_to: datet
     }
 
 
-def _build_payments_section(staff: StaffPrincipal, dt_from: datetime, dt_to: datetime) -> dict[str, Any]:
+def _build_payments_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+    filters: ReportFilters,
+) -> dict[str, Any]:
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    where_sql = " AND ".join(["o.created_at >= %s", "o.created_at <= %s", *ord_clauses])
+
     by_method = db.query(
-        """
+        f"""
         SELECT
-          payment_method,
+          o.payment_method,
           COUNT(*)::int AS orders_count,
-          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS revenue,
-          COUNT(*) FILTER (WHERE payment_status = 'paid')::int AS paid_count,
-          COUNT(*) FILTER (WHERE payment_status = 'awaiting_verification')::int AS awaiting_count
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
-        GROUP BY payment_method
+          COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS revenue,
+          COUNT(*) FILTER (WHERE o.payment_status = 'paid')::int AS paid_count,
+          COUNT(*) FILTER (WHERE o.payment_status = 'awaiting_verification')::int AS awaiting_count
+        FROM public.orders o
+        WHERE {where_sql}
+        GROUP BY o.payment_method
         ORDER BY revenue DESC, orders_count DESC
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     by_status = db.query(
-        """
+        f"""
         SELECT
-          payment_status,
+          o.payment_status,
           COUNT(*)::int AS count,
-          COALESCE(SUM(total), 0) AS amount
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
-        GROUP BY payment_status
+          COALESCE(SUM(o.total), 0) AS amount
+        FROM public.orders o
+        WHERE {where_sql}
+        GROUP BY o.payment_status
         ORDER BY count DESC
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     accounts = db.query(
@@ -301,22 +538,30 @@ def _build_payments_section(staff: StaffPrincipal, dt_from: datetime, dt_to: dat
     }
 
 
-def _build_shipping_section(staff: StaffPrincipal, dt_from: datetime, dt_to: datetime) -> dict[str, Any]:
+def _build_shipping_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+    filters: ReportFilters,
+) -> dict[str, Any]:
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    where_sql = " AND ".join(["o.created_at >= %s", "o.created_at <= %s", *ord_clauses])
+
     by_governorate = db.query(
-        """
+        f"""
         SELECT
-          COALESCE(NULLIF(shipping_address->>'city', ''), 'غير محدد') AS governorate,
+          COALESCE(NULLIF(o.shipping_address->>'city', ''), 'غير محدد') AS governorate,
           COUNT(*)::int AS orders_count,
-          COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered_count,
-          COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS revenue,
-          COALESCE(SUM(shipping_cost) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS shipping_collected
-        FROM public.orders
-        WHERE created_at >= %s AND created_at <= %s
+          COUNT(*) FILTER (WHERE o.status = 'delivered')::int AS delivered_count,
+          COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS revenue,
+          COALESCE(SUM(o.shipping_cost) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS shipping_collected
+        FROM public.orders o
+        WHERE {where_sql}
         GROUP BY 1
         ORDER BY revenue DESC, orders_count DESC
         LIMIT 25
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     zones_summary = db.query_one(
@@ -338,22 +583,50 @@ def _build_shipping_section(staff: StaffPrincipal, dt_from: datetime, dt_to: dat
     }
 
 
-def _build_catalog_section(staff: StaffPrincipal, dt_from: datetime, dt_to: datetime) -> dict[str, Any]:
+def _build_catalog_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+    filters: ReportFilters,
+) -> dict[str, Any]:
     include_profit = staff.can("dashboard.profit")
+    prod_clauses: list[str] = []
+    prod_params: list[Any] = []
+    if filters.category_id:
+        prod_clauses.append("p.category_id = %s")
+        prod_params.append(filters.category_id)
+    if filters.product_id:
+        prod_clauses.append("p.id = %s")
+        prod_params.append(filters.product_id)
+    if filters.supplier_id:
+        prod_clauses.append("p.supplier_id = %s")
+        prod_params.append(filters.supplier_id)
+    prod_where_sql = f"WHERE {' AND '.join(prod_clauses)}" if prod_clauses else ""
+
     summary = db.query_one(
-        """
+        f"""
         SELECT
           COUNT(*)::int AS total_products,
-          COUNT(*) FILTER (WHERE is_active = true)::int AS active_products,
-          COUNT(*) FILTER (WHERE is_featured = true AND is_active = true)::int AS featured_products,
-          COUNT(*) FILTER (WHERE is_yemeni = true AND is_active = true)::int AS yemeni_products,
+          COUNT(*) FILTER (WHERE p.is_active = true)::int AS active_products,
+          COUNT(*) FILTER (WHERE p.is_featured = true AND p.is_active = true)::int AS featured_products,
+          COUNT(*) FILTER (WHERE p.is_yemeni = true AND p.is_active = true)::int AS yemeni_products,
           (SELECT COUNT(*)::int FROM public.product_variations WHERE is_active = true) AS active_variations,
           (SELECT COUNT(*)::int FROM public.categories WHERE is_active = true) AS active_categories,
           (SELECT COUNT(*)::int FROM public.brands WHERE is_active = true) AS active_brands
-        FROM public.products
+        FROM public.products p
+        {prod_where_sql}
         """,
+        tuple(prod_params) if prod_params else None,
         actor_id=staff.id,
     ) or {}
+
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    extra_ord_sql = f"AND {' AND '.join(ord_clauses)}" if ord_clauses else ""
+    valid_status_clause = (
+        ""
+        if filters.order_status in ("cancelled", "refunded")
+        else "AND o.status NOT IN ('cancelled', 'refunded')"
+    )
 
     cost_select = (
         ", p.cost_price, COALESCE(SUM(CASE WHEN o.id IS NOT NULL THEN (oi.price - COALESCE(p.cost_price, 0)) * oi.quantity ELSE 0 END), 0) AS est_profit"
@@ -366,28 +639,34 @@ def _build_catalog_section(staff: StaffPrincipal, dt_from: datetime, dt_to: date
           p.id, p.name, p.name_ar, p.sku, p.price, p.sale_price, p.stock, p.rating,
           c.name_ar AS category_name_ar, c.name AS category_name,
           b.name_ar AS brand_name_ar, b.name AS brand_name,
+          s.name AS supplier_name,
           COALESCE(SUM(CASE WHEN o.id IS NOT NULL THEN oi.quantity ELSE 0 END), 0)::int AS units_sold,
           COALESCE(SUM(CASE WHEN o.id IS NOT NULL THEN oi.price * oi.quantity ELSE 0 END), 0) AS gross_sales
           {cost_select}
         FROM public.products p
         LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN public.brands b ON b.id = p.brand_id
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
         LEFT JOIN public.order_items oi ON oi.product_id = p.id
         LEFT JOIN public.orders o
           ON o.id = oi.order_id
-         AND o.status NOT IN ('cancelled', 'refunded')
+         {valid_status_clause}
          AND o.created_at >= %s
          AND o.created_at <= %s
-        GROUP BY p.id, c.name_ar, c.name, b.name_ar, b.name
+         {extra_ord_sql}
+        {prod_where_sql}
+        GROUP BY p.id, c.name_ar, c.name, b.name_ar, b.name, s.name
         ORDER BY units_sold DESC, gross_sales DESC, p.created_at DESC
-        LIMIT 15
+        LIMIT 20
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params, *prod_params),
         actor_id=staff.id,
     )
 
+    cat_where = "WHERE c.id = %s" if filters.category_id else ""
+    cat_filter_param = [filters.category_id] if filters.category_id else []
     by_category = db.query(
-        """
+        f"""
         SELECT
           c.id, COALESCE(c.name_ar, c.name) AS category_name,
           COUNT(DISTINCT p.id)::int AS products_count,
@@ -398,19 +677,21 @@ def _build_catalog_section(staff: StaffPrincipal, dt_from: datetime, dt_to: date
         LEFT JOIN public.order_items oi ON oi.product_id = p.id
         LEFT JOIN public.orders o
           ON o.id = oi.order_id
-         AND o.status NOT IN ('cancelled', 'refunded')
+         {valid_status_clause}
          AND o.created_at >= %s
          AND o.created_at <= %s
+         {extra_ord_sql}
+        {cat_where}
         GROUP BY c.id, c.name_ar, c.name
         ORDER BY revenue DESC, products_count DESC
         LIMIT 15
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params, *cat_filter_param),
         actor_id=staff.id,
     )
 
     by_brand = db.query(
-        """
+        f"""
         SELECT
           b.id, COALESCE(b.name_ar, b.name) AS brand_name,
           COUNT(DISTINCT p.id)::int AS products_count,
@@ -421,21 +702,24 @@ def _build_catalog_section(staff: StaffPrincipal, dt_from: datetime, dt_to: date
         LEFT JOIN public.order_items oi ON oi.product_id = p.id
         LEFT JOIN public.orders o
           ON o.id = oi.order_id
-         AND o.status NOT IN ('cancelled', 'refunded')
+         {valid_status_clause}
          AND o.created_at >= %s
          AND o.created_at <= %s
+         {extra_ord_sql}
         GROUP BY b.id, b.name_ar, b.name
         ORDER BY revenue DESC, products_count DESC
         LIMIT 12
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
 
+    sup_where = "WHERE s.id = %s" if filters.supplier_id else ""
+    sup_filter_param = [filters.supplier_id] if filters.supplier_id else []
     suppliers = db.query(
-        """
+        f"""
         SELECT
-          s.id, s.name, s.store_name, s.phone, s.is_active,
+          s.id, s.name, s.store_name, s.phone, s.store_address, s.is_active,
           COUNT(DISTINCT p.id)::int AS products_count,
           COALESCE((SELECT SUM(p2.stock) FROM public.products p2 WHERE p2.supplier_id = s.id), 0)::int AS total_stock,
           COALESCE(SUM(CASE WHEN o.id IS NOT NULL THEN oi.quantity ELSE 0 END), 0)::int AS units_sold,
@@ -445,14 +729,16 @@ def _build_catalog_section(staff: StaffPrincipal, dt_from: datetime, dt_to: date
         LEFT JOIN public.order_items oi ON oi.product_id = p.id
         LEFT JOIN public.orders o
           ON o.id = oi.order_id
-         AND o.status NOT IN ('cancelled', 'refunded')
+         {valid_status_clause}
          AND o.created_at >= %s
          AND o.created_at <= %s
+         {extra_ord_sql}
+        {sup_where}
         GROUP BY s.id
         ORDER BY revenue DESC, products_count DESC
-        LIMIT 15
+        LIMIT 20
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params, *sup_filter_param),
         actor_id=staff.id,
     )
 
@@ -465,47 +751,72 @@ def _build_catalog_section(staff: StaffPrincipal, dt_from: datetime, dt_to: date
     }
 
 
-def _build_inventory_section(staff: StaffPrincipal, dt_from: datetime, dt_to: datetime) -> dict[str, Any]:
+def _build_inventory_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+    filters: ReportFilters,
+) -> dict[str, Any]:
     include_profit = staff.can("dashboard.profit")
-    cost_expr = ", COALESCE(SUM(stock * COALESCE(cost_price, 0)), 0) AS total_cost_value" if include_profit else ""
+    cost_expr = ", COALESCE(SUM(p.stock * COALESCE(p.cost_price, 0)), 0) AS total_cost_value" if include_profit else ""
+    prod_clauses: list[str] = []
+    prod_params: list[Any] = []
+    if filters.category_id:
+        prod_clauses.append("p.category_id = %s")
+        prod_params.append(filters.category_id)
+    if filters.product_id:
+        prod_clauses.append("p.id = %s")
+        prod_params.append(filters.product_id)
+    if filters.supplier_id:
+        prod_clauses.append("p.supplier_id = %s")
+        prod_params.append(filters.supplier_id)
+    prod_where = f"WHERE {' AND '.join(prod_clauses)}" if prod_clauses else ""
+
     summary = db.query_one(
         f"""
         SELECT
           COUNT(*)::int AS total_skus,
-          COALESCE(SUM(stock), 0)::int AS total_units,
-          COUNT(*) FILTER (WHERE is_active = true AND stock <= 0)::int AS out_of_stock_count,
-          COUNT(*) FILTER (WHERE is_active = true AND stock > 0 AND stock <= low_stock_threshold)::int AS low_stock_count,
-          COALESCE(SUM(stock * COALESCE(sale_price, price)) FILTER (WHERE is_active = true), 0) AS total_retail_value
+          COALESCE(SUM(p.stock), 0)::int AS total_units,
+          COUNT(*) FILTER (WHERE p.is_active = true AND p.stock <= 0)::int AS out_of_stock_count,
+          COUNT(*) FILTER (WHERE p.is_active = true AND p.stock > 0 AND p.stock <= p.low_stock_threshold)::int AS low_stock_count,
+          COALESCE(SUM(p.stock * COALESCE(p.sale_price, p.price)) FILTER (WHERE p.is_active = true), 0) AS total_retail_value
           {cost_expr}
-        FROM public.products
+        FROM public.products p
+        {prod_where}
         """,
+        tuple(prod_params) if prod_params else None,
         actor_id=staff.id,
     ) or {}
 
+    mv_clauses = ["im.created_at >= %s", "im.created_at <= %s", *prod_clauses]
+    mv_params: list[Any] = [dt_from, dt_to, *prod_params]
     movements_by_reason = db.query(
-        """
+        f"""
         SELECT
-          reason,
+          im.reason,
           COUNT(*)::int AS movements_count,
-          COALESCE(SUM(change_qty) FILTER (WHERE change_qty > 0), 0)::int AS units_in,
-          COALESCE(ABS(SUM(change_qty) FILTER (WHERE change_qty < 0)), 0)::int AS units_out
-        FROM public.inventory_movements
-        WHERE created_at >= %s AND created_at <= %s
-        GROUP BY reason
+          COALESCE(SUM(im.change_qty) FILTER (WHERE im.change_qty > 0), 0)::int AS units_in,
+          COALESCE(ABS(SUM(im.change_qty) FILTER (WHERE im.change_qty < 0)), 0)::int AS units_out
+        FROM public.inventory_movements im
+        LEFT JOIN public.products p ON p.id = im.product_id
+        WHERE {' AND '.join(mv_clauses)}
+        GROUP BY im.reason
         ORDER BY movements_count DESC
         """,
-        (dt_from, dt_to),
+        tuple(mv_params),
         actor_id=staff.id,
     )
 
+    alert_clauses = ["p.is_active = true", "p.stock <= p.low_stock_threshold", *prod_clauses]
     low_stock_alerts = db.query(
-        """
-        SELECT id, name, name_ar, sku, stock, low_stock_threshold, price
-        FROM public.products
-        WHERE is_active = true AND stock <= low_stock_threshold
-        ORDER BY stock ASC, updated_at DESC
+        f"""
+        SELECT p.id, p.name, p.name_ar, p.sku, p.stock, p.low_stock_threshold, p.price
+        FROM public.products p
+        WHERE {' AND '.join(alert_clauses)}
+        ORDER BY p.stock ASC, p.updated_at DESC
         LIMIT 12
         """,
+        tuple(prod_params) if prod_params else None,
         actor_id=staff.id,
     )
     return {
@@ -612,6 +923,7 @@ def _build_customers_section(
     dt_to: datetime,
     prev_from: datetime,
     prev_to: datetime,
+    filters: ReportFilters,
 ) -> dict[str, Any]:
     summary = db.query_one(
         """
@@ -640,8 +952,10 @@ def _build_customers_section(
     prev_c = int(summary.get("prev_new_customers") or 0)
     summary["growth_pct"] = _pct_delta(float(new_c), float(prev_c))
 
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    cust_extra = f"AND {' AND '.join(ord_clauses)}" if ord_clauses else ""
     top_customers = db.query(
-        """
+        f"""
         SELECT
           p.id, COALESCE(NULLIF(p.full_name, ''), p.email, p.phone, 'عميل') AS full_name,
           p.phone, p.is_blocked,
@@ -652,11 +966,12 @@ def _build_customers_section(
         JOIN public.orders o ON o.user_id = p.id
         WHERE p.role = 'customer'
           AND o.created_at >= %s AND o.created_at <= %s
+          {cust_extra}
         GROUP BY p.id
         ORDER BY total_spent DESC, orders_count DESC
-        LIMIT 10
+        LIMIT 15
         """,
-        (dt_from, dt_to),
+        (dt_from, dt_to, *ord_params),
         actor_id=staff.id,
     )
     return {
@@ -767,37 +1082,351 @@ def _build_governance_section(staff: StaffPrincipal, dt_from: datetime, dt_to: d
     return data
 
 
+def _build_filtered_detail_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+    filters: ReportFilters,
+) -> dict[str, Any]:
+    """Entity spotlights + full itemized order-line statement across product, category, supplier, customer, status & order."""
+    include_profit = staff.can("dashboard.profit")
+    include_customers = staff.can("customers.read")
+
+    ord_clauses, ord_params = _build_order_conditions(filters, alias="o")
+    item_clauses, item_params = _build_item_conditions(filters, oi_alias="oi", p_alias="p")
+    where_items = " AND ".join(["o.created_at >= %s", "o.created_at <= %s", *ord_clauses, *item_clauses])
+    all_params = (dt_from, dt_to, *ord_params, *item_params)
+
+    profit_cols = (
+        ", COALESCE(p.cost_price, 0) AS unit_cost, ((oi.price - COALESCE(p.cost_price, 0)) * oi.quantity) AS line_profit"
+        if include_profit
+        else ""
+    )
+    sum_profit_cols = (
+        ", COALESCE(SUM(COALESCE(p.cost_price, 0) * oi.quantity), 0) AS total_cogs, COALESCE(SUM((oi.price - COALESCE(p.cost_price, 0)) * oi.quantity), 0) AS total_profit"
+        if include_profit
+        else ""
+    )
+
+    items_ledger = db.query(
+        f"""
+        SELECT
+          o.id::text AS order_id,
+          o.order_number,
+          o.status AS order_status,
+          o.payment_status,
+          o.payment_method,
+          o.created_at,
+          COALESCE(NULLIF(o.shipping_address->>'city', ''), 'غير محدد') AS governorate,
+          COALESCE(o.shipping_address->>'full_name', cust.full_name, 'عميل نقدي') AS customer_name,
+          oi.product_id::text AS product_id,
+          COALESCE(p.name_ar, p.name, oi.product_name) AS product_name,
+          p.sku,
+          COALESCE(c.name_ar, c.name, '—') AS category_name,
+          COALESCE(s.name, '—') AS supplier_name,
+          oi.quantity,
+          oi.price AS unit_price,
+          (oi.price * oi.quantity) AS line_total
+          {profit_cols}
+        FROM public.order_items oi
+        JOIN public.orders o ON o.id = oi.order_id
+        LEFT JOIN public.products p ON p.id = oi.product_id
+        LEFT JOIN public.categories c ON c.id = p.category_id
+        LEFT JOIN public.suppliers s ON s.id = p.supplier_id
+        LEFT JOIN public.profiles cust ON cust.id = o.user_id
+        WHERE {where_items}
+        ORDER BY o.created_at DESC, line_total DESC
+        LIMIT 80
+        """,
+        all_params,
+        actor_id=staff.id,
+    )
+
+    totals = db.query_one(
+        f"""
+        SELECT
+          COUNT(DISTINCT o.id)::int AS matched_orders_count,
+          COALESCE(SUM(oi.quantity), 0)::int AS matched_units_sold,
+          COALESCE(SUM(oi.price * oi.quantity), 0) AS matched_items_revenue
+          {sum_profit_cols}
+        FROM public.order_items oi
+        JOIN public.orders o ON o.id = oi.order_id
+        LEFT JOIN public.products p ON p.id = oi.product_id
+        WHERE {where_items}
+        """,
+        all_params,
+        actor_id=staff.id,
+    ) or {}
+
+    spotlights: dict[str, Any] = {}
+    if filters.category_id:
+        cat_spot = db.query_one(
+            """
+            SELECT
+              c.id::text AS id, COALESCE(c.name_ar, c.name) AS name,
+              COUNT(DISTINCT p.id)::int AS products_count,
+              COALESCE(SUM(p.stock), 0)::int AS total_stock
+            FROM public.categories c
+            LEFT JOIN public.products p ON p.category_id = c.id
+            WHERE c.id = %s
+            GROUP BY c.id
+            """,
+            (filters.category_id,),
+            actor_id=staff.id,
+        )
+        if cat_spot:
+            spotlights["category"] = serialize_row(cat_spot)
+
+    if filters.product_id:
+        p_cost = ", p.cost_price" if include_profit else ""
+        p_spot = db.query_one(
+            f"""
+            SELECT
+              p.id::text AS id, COALESCE(p.name_ar, p.name) AS name, p.sku, p.price, p.sale_price, p.stock, p.rating,
+              COALESCE(c.name_ar, c.name, '—') AS category_name,
+              COALESCE(s.name, '—') AS supplier_name
+              {p_cost}
+            FROM public.products p
+            LEFT JOIN public.categories c ON c.id = p.category_id
+            LEFT JOIN public.suppliers s ON s.id = p.supplier_id
+            WHERE p.id = %s
+            """,
+            (filters.product_id,),
+            actor_id=staff.id,
+        )
+        if p_spot:
+            spotlights["product"] = serialize_row(p_spot)
+
+    if filters.supplier_id:
+        sup_spot = db.query_one(
+            """
+            SELECT
+              s.id::text AS id, s.name, s.store_name, s.phone, s.store_address, s.is_active,
+              COUNT(DISTINCT p.id)::int AS products_count,
+              COALESCE(SUM(p.stock), 0)::int AS total_stock
+            FROM public.suppliers s
+            LEFT JOIN public.products p ON p.supplier_id = s.id
+            WHERE s.id = %s
+            GROUP BY s.id
+            """,
+            (filters.supplier_id,),
+            actor_id=staff.id,
+        )
+        if sup_spot:
+            spotlights["supplier"] = serialize_row(sup_spot)
+
+    if filters.customer_id and include_customers:
+        cust_spot = db.query_one(
+            """
+            SELECT
+              p.id::text AS id, COALESCE(NULLIF(p.full_name, ''), p.phone, p.email, 'عميل') AS full_name,
+              p.phone, p.email, p.is_blocked, p.created_at,
+              COUNT(o.id)::int AS lifetime_orders,
+              COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS lifetime_spent
+            FROM public.profiles p
+            LEFT JOIN public.orders o ON o.user_id = p.id
+            WHERE p.id = %s
+            GROUP BY p.id
+            """,
+            (filters.customer_id,),
+            actor_id=staff.id,
+        )
+        if cust_spot:
+            spotlights["customer"] = serialize_row(cust_spot)
+
+    if filters.order_query:
+        ord_where = " AND ".join(["1=1", *ord_clauses])
+        ord_spot = db.query_one(
+            f"""
+            SELECT
+              o.id::text AS id, o.order_number, o.status, o.payment_status, o.payment_method, o.source,
+              o.subtotal, o.shipping_cost, o.discount, o.total, o.coupon_code, o.tracking_number,
+              o.assigned_driver_name, o.created_at,
+              COALESCE(NULLIF(o.shipping_address->>'city', ''), 'غير محدد') AS governorate,
+              COALESCE(o.shipping_address->>'full_name', cust.full_name, 'عميل نقدي') AS customer_name,
+              COALESCE(o.shipping_address->>'phone', cust.phone, '') AS customer_phone
+            FROM public.orders o
+            LEFT JOIN public.profiles cust ON cust.id = o.user_id
+            WHERE {ord_where}
+            ORDER BY o.created_at DESC
+            LIMIT 1
+            """,
+            tuple(ord_params) if ord_params else None,
+            actor_id=staff.id,
+        )
+        if ord_spot:
+            spot_dict = serialize_row(ord_spot) or {}
+            ord_items_rows = db.query(
+                """
+                SELECT
+                  COALESCE(p.name_ar, p.name, oi.product_name) AS product_name,
+                  p.sku,
+                  COALESCE(s.name, '—') AS supplier_name,
+                  oi.quantity,
+                  oi.price AS unit_price,
+                  (oi.price * oi.quantity) AS line_total,
+                  oi.selected_attributes
+                FROM public.order_items oi
+                LEFT JOIN public.products p ON p.id = oi.product_id
+                LEFT JOIN public.suppliers s ON s.id = p.supplier_id
+                WHERE oi.order_id = %s
+                ORDER BY oi.created_at ASC
+                """,
+                (ord_spot["id"],),
+                actor_id=staff.id,
+            )
+            spot_dict["items"] = serialize_rows(ord_items_rows)
+            spotlights["order"] = spot_dict
+
+    return {
+        "totals": serialize_value(totals),
+        "spotlights": spotlights,
+        "items_ledger": serialize_rows(items_ledger),
+    }
+
+
+@router.get("/filters")
+def get_report_filter_options(
+    response: Response,
+    q: Optional[str] = Query(default=None),
+    staff: StaffPrincipal = Depends(get_current_staff),
+) -> dict[str, Any]:
+    """Provide lightweight filter lists (categories, products, suppliers, customers, orders) for the Reports bar."""
+    response.headers["Cache-Control"] = "private, no-store"
+    search = q.strip() if q and q.strip() else ""
+    like = f"%{search}%"
+    data: dict[str, Any] = {
+        "order_statuses": list(ORDER_STATUSES),
+    }
+
+    if staff.can("catalog.read"):
+        data["categories"] = serialize_rows(
+            db.query(
+                "SELECT id::text AS id, COALESCE(name_ar, name) AS name FROM public.categories ORDER BY sort_order ASC, name ASC LIMIT 120",
+                actor_id=staff.id,
+            )
+        )
+        data["suppliers"] = serialize_rows(
+            db.query(
+                "SELECT id::text AS id, name, store_name, phone FROM public.suppliers ORDER BY name ASC LIMIT 200",
+                actor_id=staff.id,
+            )
+        )
+        if search:
+            data["products"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, COALESCE(name_ar, name) AS name, sku, category_id::text AS category_id, supplier_id::text AS supplier_id
+                    FROM public.products
+                    WHERE COALESCE(name_ar, '') ILIKE %s OR name ILIKE %s OR COALESCE(sku, '') ILIKE %s
+                    ORDER BY created_at DESC LIMIT 80
+                    """,
+                    (like, like, like),
+                    actor_id=staff.id,
+                )
+            )
+        else:
+            data["products"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, COALESCE(name_ar, name) AS name, sku, category_id::text AS category_id, supplier_id::text AS supplier_id
+                    FROM public.products
+                    ORDER BY is_active DESC, created_at DESC LIMIT 250
+                    """,
+                    actor_id=staff.id,
+                )
+            )
+
+    if staff.can("customers.read"):
+        if search:
+            data["customers"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, COALESCE(NULLIF(full_name, ''), phone, email, 'عميل') AS full_name, phone
+                    FROM public.profiles
+                    WHERE role = 'customer' AND (COALESCE(full_name, '') ILIKE %s OR COALESCE(phone, '') ILIKE %s OR COALESCE(email, '') ILIKE %s)
+                    ORDER BY created_at DESC LIMIT 60
+                    """,
+                    (like, like, like),
+                    actor_id=staff.id,
+                )
+            )
+        else:
+            data["customers"] = serialize_rows(
+                db.query(
+                    """
+                    SELECT id::text AS id, COALESCE(NULLIF(full_name, ''), phone, email, 'عميل') AS full_name, phone
+                    FROM public.profiles
+                    WHERE role = 'customer'
+                    ORDER BY created_at DESC LIMIT 150
+                    """,
+                    actor_id=staff.id,
+                )
+            )
+
+    if staff.can("orders.read"):
+        data["recent_orders"] = serialize_rows(
+            db.query(
+                """
+                SELECT id::text AS id, order_number, status, total
+                FROM public.orders
+                ORDER BY created_at DESC LIMIT 80
+                """,
+                actor_id=staff.id,
+            )
+        )
+
+    return {"success": True, "data": data}
+
+
 @router.get("/comprehensive")
 def get_comprehensive_report(
     response: Response,
     days: int = Query(default=30, ge=1, le=730),
     from_date: Optional[str] = Query(default=None),
     to_date: Optional[str] = Query(default=None),
+    category_id: Optional[str] = Query(default=None),
+    product_id: Optional[str] = Query(default=None),
+    supplier_id: Optional[str] = Query(default=None),
+    customer_id: Optional[str] = Query(default=None),
+    order_status: Optional[str] = Query(default=None),
+    order_query: Optional[str] = Query(default=None),
     staff: StaffPrincipal = Depends(get_current_staff),
 ) -> dict[str, Any]:
-    """Single-endpoint comprehensive executive report spanning all dashboard modules with strict RBAC."""
+    """Single-endpoint comprehensive executive report spanning all dashboard modules & multi-dimension filters."""
     response.headers["Cache-Control"] = "private, no-store"
     dt_from, dt_to, prev_from, prev_to = _parse_report_window(days, from_date, to_date)
+    filters = _parse_report_filters(
+        category_id=category_id,
+        product_id=product_id,
+        supplier_id=supplier_id,
+        customer_id=customer_id,
+        order_status=order_status,
+        order_query=order_query,
+        staff=staff,
+    )
+    active_filters = _resolve_active_filter_labels(staff, filters)
     now_iso = datetime.now(timezone.utc).isoformat()
     report_ref = f"REP-SHZ-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M')}"
 
     sections: dict[str, Any] = {}
     if staff.can("dashboard.read"):
-        sections["executive"] = _build_executive_section(staff, dt_from, dt_to, prev_from, prev_to)
+        sections["executive"] = _build_executive_section(staff, dt_from, dt_to, prev_from, prev_to, filters)
     if staff.can("orders.read"):
-        sections["orders"] = _build_orders_section(staff, dt_from, dt_to)
+        sections["orders"] = _build_orders_section(staff, dt_from, dt_to, filters)
+        sections["filtered_detail"] = _build_filtered_detail_section(staff, dt_from, dt_to, filters)
     if staff.can("payments.read"):
-        sections["payments"] = _build_payments_section(staff, dt_from, dt_to)
+        sections["payments"] = _build_payments_section(staff, dt_from, dt_to, filters)
     if staff.can("shipping.read"):
-        sections["shipping"] = _build_shipping_section(staff, dt_from, dt_to)
+        sections["shipping"] = _build_shipping_section(staff, dt_from, dt_to, filters)
     if staff.can("catalog.read"):
-        sections["catalog"] = _build_catalog_section(staff, dt_from, dt_to)
+        sections["catalog"] = _build_catalog_section(staff, dt_from, dt_to, filters)
     if staff.can("inventory.read"):
-        sections["inventory"] = _build_inventory_section(staff, dt_from, dt_to)
+        sections["inventory"] = _build_inventory_section(staff, dt_from, dt_to, filters)
     if staff.can("marketing.read"):
         sections["marketing"] = _build_marketing_section(staff, dt_from, dt_to)
     if staff.can("customers.read"):
-        sections["customers"] = _build_customers_section(staff, dt_from, dt_to, prev_from, prev_to)
+        sections["customers"] = _build_customers_section(staff, dt_from, dt_to, prev_from, prev_to, filters)
     if staff.can("reviews.read"):
         sections["reviews"] = _build_reviews_section(staff, dt_from, dt_to)
     if staff.can("support.read"):
@@ -819,6 +1448,7 @@ def get_comprehensive_report(
                 "prev_from": prev_from.isoformat(),
                 "prev_to": prev_to.isoformat(),
             },
+            "active_filters": active_filters,
             "prepared_by": {
                 "id": staff.id,
                 "full_name": staff.full_name,

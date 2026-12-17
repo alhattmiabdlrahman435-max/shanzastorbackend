@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_3">
-  <script src="/static/js/i18n.js?v=20261217_3"></script>
-  <script src="/static/js/app.js?v=20261217_3"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261217_4">
+  <script src="/static/js/i18n.js?v=20261217_4"></script>
+  <script src="/static/js/app.js?v=20261217_4"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -893,10 +893,83 @@
               </div>
             </div>
 
+            <!-- Multi-Dimension Entity Filters (Category, Product/Item, Supplier, Customer, Order Status, Order #) -->
+            <div class="pt-3 border-t border-[var(--ts-border)] space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-extrabold text-[var(--ts-text-primary)] flex items-center gap-1.5 text-xs">
+                  <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-[var(--ts-primary)]"></i>
+                  <span x-text="lang === 'ar' ? 'تخصيص التقرير حسب (التصنيف • الصنف/المنتج • المورد • العميل • حالة الطلب • الطلب):' : 'Filter Report By (Category, Item, Supplier, Customer, Status, Order):'"></span>
+                </span>
+                <div class="flex items-center gap-2">
+                  <button type="button" x-show="hasActiveReportFilters()" @click="resetReportFilters()"
+                    class="px-2.5 py-1 rounded-full bg-[var(--ts-error-soft)] text-[var(--ts-error)] font-bold text-[11px] hover:opacity-85 transition"
+                    x-text="lang === 'ar' ? 'مسح كافة الفلاتر' : 'Reset Filters'"></button>
+                  <button type="button" @click="loadComprehensiveReport()"
+                    class="px-3 py-1 rounded-full bg-[var(--ts-primary)] text-[var(--ts-on-primary)] font-bold text-[11px] hover:opacity-90 transition"
+                    x-text="lang === 'ar' ? 'توليد التقرير المفلتر' : 'Apply Filters'"></button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 text-[11px]">
+                <select x-show="can('catalog.read')" x-model="reportFilter.category_id" @change="reportFilter.product_id = ''; loadComprehensiveReport()"
+                  class="px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-semibold outline-none">
+                  <option value="" x-text="lang === 'ar' ? 'كل التصنيفات' : 'All Categories'"></option>
+                  <template x-for="c in (reportFilterOptions.categories || [])" :key="c.id">
+                    <option :value="c.id" x-text="c.name"></option>
+                  </template>
+                </select>
+
+                <select x-show="can('catalog.read')" x-model="reportFilter.product_id" @change="loadComprehensiveReport()"
+                  class="px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-semibold outline-none">
+                  <option value="" x-text="lang === 'ar' ? 'كل الأصناف / المنتجات' : 'All Items / Products'"></option>
+                  <template x-for="p in filteredReportProductsOptions()" :key="p.id">
+                    <option :value="p.id" x-text="p.sku ? `${p.name} (${p.sku})` : p.name"></option>
+                  </template>
+                </select>
+
+                <select x-show="can('catalog.read')" x-model="reportFilter.supplier_id" @change="loadComprehensiveReport()"
+                  class="px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-semibold outline-none">
+                  <option value="" x-text="lang === 'ar' ? 'كل الموردين' : 'All Suppliers'"></option>
+                  <template x-for="s in (reportFilterOptions.suppliers || [])" :key="s.id">
+                    <option :value="s.id" x-text="s.store_name ? `${s.name} — ${s.store_name}` : s.name"></option>
+                  </template>
+                </select>
+
+                <select x-show="can('customers.read')" x-model="reportFilter.customer_id" @change="loadComprehensiveReport()"
+                  class="px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-semibold outline-none">
+                  <option value="" x-text="lang === 'ar' ? 'كل العملاء' : 'All Customers'"></option>
+                  <template x-for="cu in (reportFilterOptions.customers || [])" :key="cu.id">
+                    <option :value="cu.id" x-text="cu.phone ? `${cu.full_name} (${cu.phone})` : cu.full_name"></option>
+                  </template>
+                </select>
+
+                <select x-model="reportFilter.order_status" @change="loadComprehensiveReport()"
+                  class="px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-semibold outline-none">
+                  <option value="" x-text="lang === 'ar' ? 'كل حالات الطلب' : 'All Order Statuses'"></option>
+                  <template x-for="st in (reportFilterOptions.order_statuses || [])" :key="st">
+                    <option :value="st" x-text="statusMeta(st)[lang]"></option>
+                  </template>
+                </select>
+
+                <div class="relative">
+                  <input type="text" list="reportOrdersDatalist" x-model="reportFilter.order_query"
+                    @keyup.enter="loadComprehensiveReport()"
+                    :placeholder="lang === 'ar' ? 'رقم الطلب / التتبع (مثال SHZ-...)' : 'Order # / Tracking'"
+                    class="w-full px-3 py-2 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] text-[var(--ts-text-primary)] font-latin outline-none">
+                  <datalist id="reportOrdersDatalist">
+                    <template x-for="ro in (reportFilterOptions.recent_orders || [])" :key="ro.id">
+                      <option :value="ro.order_number" x-text="`${statusMeta(ro.status)[lang]} • ${formatMoney(ro.total)}`"></option>
+                    </template>
+                  </datalist>
+                </div>
+              </div>
+            </div>
+
             <!-- Quick Section Anchor Pills + Include/Exclude Print Toggles -->
             <div class="space-y-2 pt-2 border-t border-[var(--ts-border)]">
               <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span class="font-bold text-[var(--ts-text-secondary)] me-1" x-text="lang === 'ar' ? 'انتقال سريع:' : 'Jump:'"></span>
+                <button x-show="can('orders.read')" type="button" @click="scrollToReportBlock('rep-custom')" class="px-2.5 py-1 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] border border-[var(--ts-primary)]/25 font-bold">كشف الأصناف والطلبات</button>
                 <button x-show="can('dashboard.read')" type="button" @click="scrollToReportBlock('rep-exec')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">المبيعات والأرباح</button>
                 <button x-show="can('orders.read')" type="button" @click="scrollToReportBlock('rep-orders')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الطلبات</button>
                 <button x-show="can('payments.read')" type="button" @click="scrollToReportBlock('rep-payments')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الحوالات والمدفوعات</button>
@@ -909,6 +982,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ts-text-secondary)]">
                 <span class="font-bold" x-text="lang === 'ar' ? 'أقسام الطباعة والتصدير:' : 'Included Sections:'"></span>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.filtered_detail" class="rounded accent-[#654321]"><span>الكشف التفصيلي المفلتر</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.executive" class="rounded accent-[#654321]"><span>المبيعات والأرباح</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.orders" class="rounded accent-[#654321]"><span>الطلبات</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.payments" class="rounded accent-[#654321]"><span>الحوالات</span></label>
@@ -918,6 +992,8 @@
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.marketing" class="rounded accent-[#654321]"><span>التسويق</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.customers" class="rounded accent-[#654321]"><span>العملاء والدعم</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.governance" class="rounded accent-[#654321]"><span>الحوكمة والنظام</span></label>
+                <button type="button" @click="toggleAllReportSections(true)" class="text-[var(--ts-primary)] font-bold hover:underline"
+                  x-text="lang === 'ar' ? 'تحديد الكل' : 'Select All'"></button>
               </div>
             </div>
           </div>
@@ -984,6 +1060,190 @@
                       x-text="formatDate(comprehensiveReport?.report_meta?.generated_at)"></span>
                   </div>
                 </div>
+              </div>
+
+              <!-- Active Filter Chips inside Official Printable Letterhead -->
+              <div x-show="comprehensiveReport?.report_meta?.active_filters?.has_filters"
+                class="px-5 md:px-7 py-2.5 bg-[#C39A45]/10 border-t border-[#C39A45]/30 flex flex-wrap items-center gap-2 text-[11px]">
+                <span class="font-black text-[#654321] dark:text-[#D8B263]" x-text="lang === 'ar' ? 'نطاق التقرير المخصّص:' : 'Custom Scope:'"></span>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.category_name">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
+                    x-text="`التصنيف: ${comprehensiveReport.report_meta.active_filters.category_name}`"></span>
+                </template>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.product_name">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
+                    x-text="`الصنف/المنتج: ${comprehensiveReport.report_meta.active_filters.product_name}`"></span>
+                </template>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.supplier_name">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
+                    x-text="`المورد: ${comprehensiveReport.report_meta.active_filters.supplier_name}`"></span>
+                </template>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.customer_name">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
+                    x-text="`العميل: ${comprehensiveReport.report_meta.active_filters.customer_name}`"></span>
+                </template>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.order_status">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold"
+                    x-text="`حالة الطلب: ${statusMeta(comprehensiveReport.report_meta.active_filters.order_status)[lang]}`"></span>
+                </template>
+                <template x-if="comprehensiveReport?.report_meta?.active_filters?.order_query">
+                  <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[#C39A45]/40 font-bold font-latin"
+                    x-text="`الطلب: ${comprehensiveReport.report_meta.active_filters.order_query}`"></span>
+                </template>
+              </div>
+            </div>
+
+            <!-- 0B. ENTITY SPOTLIGHTS & ITEMIZED DETAILED LEDGER (الصنف / المورد / العميل / حالة الطلب / الطلب) -->
+            <div id="rep-custom" x-show="comprehensiveReport?.sections?.filtered_detail && reportVisible.filtered_detail"
+              class="ts-card p-5 space-y-4 report-block text-xs border border-[var(--ts-primary)]/20">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-3">
+                <div>
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">كشف التقرير التفصيلي المخصّص (حسب الصنف، المورد، العميل، حالة الطلب، والطلب)</h3>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">يعرض تفاصيل الكيان المختار وكشف المبيعات على مستوى كل صنف داخل كل فاتورة</p>
+                </div>
+                <div class="flex flex-wrap gap-2 text-[11px] font-bold">
+                  <span class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] font-latin"
+                    x-text="`الطلبات المطابقة: ${comprehensiveReport?.sections?.filtered_detail?.totals?.matched_orders_count ?? 0}`"></span>
+                  <span class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] font-latin"
+                    x-text="`إجمالي الكمية: ${comprehensiveReport?.sections?.filtered_detail?.totals?.matched_units_sold ?? 0} قطعة`"></span>
+                  <span class="px-2.5 py-1 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-latin"
+                    x-text="`إجمالي الأصناف: ${formatMoney(comprehensiveReport?.sections?.filtered_detail?.totals?.matched_items_revenue)}`"></span>
+                  <template x-if="can('dashboard.profit')">
+                    <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-latin"
+                      x-text="`صافي ربح الأصناف: ${formatMoney(comprehensiveReport?.sections?.filtered_detail?.totals?.total_profit)}`"></span>
+                  </template>
+                </div>
+              </div>
+
+              <!-- Entity Spotlights (shown automatically when filtering by Category/Product/Supplier/Customer/Order) -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3"
+                x-show="comprehensiveReport?.sections?.filtered_detail?.spotlights && Object.keys(comprehensiveReport.sections.filtered_detail.spotlights).length">
+
+                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.supplier">
+                  <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                    <p class="text-[10px] font-bold text-[var(--ts-primary)]">بطاقة المورد المحدد</p>
+                    <p class="font-black text-sm" x-text="comprehensiveReport.sections.filtered_detail.spotlights.supplier.name"></p>
+                    <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                      x-text="`${comprehensiveReport.sections.filtered_detail.spotlights.supplier.store_name || ''} • ${comprehensiveReport.sections.filtered_detail.spotlights.supplier.phone || ''}`"></p>
+                    <p class="text-[11px] font-bold"
+                      x-text="`الأصناف المرتبطة: ${comprehensiveReport.sections.filtered_detail.spotlights.supplier.products_count} • إجمالي المخزون: ${comprehensiveReport.sections.filtered_detail.spotlights.supplier.total_stock}`"></p>
+                  </div>
+                </template>
+
+                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.customer">
+                  <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                    <p class="text-[10px] font-bold text-[var(--ts-primary)]">بطاقة العميل المحدد</p>
+                    <p class="font-black text-sm" x-text="comprehensiveReport.sections.filtered_detail.spotlights.customer.full_name"></p>
+                    <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin" dir="ltr"
+                      x-text="`${comprehensiveReport.sections.filtered_detail.spotlights.customer.phone || ''} ${comprehensiveReport.sections.filtered_detail.spotlights.customer.email ? '• ' + comprehensiveReport.sections.filtered_detail.spotlights.customer.email : ''}`"></p>
+                    <p class="text-[11px] font-bold"
+                      x-text="`إجمالي طلباته التاريخية: ${comprehensiveReport.sections.filtered_detail.spotlights.customer.lifetime_orders} • إجمالي إنفاقه: ${formatMoney(comprehensiveReport.sections.filtered_detail.spotlights.customer.lifetime_spent)}`"></p>
+                  </div>
+                </template>
+
+                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.product">
+                  <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                    <p class="text-[10px] font-bold text-[var(--ts-primary)]">بطاقة الصنف / المنتج المحدد</p>
+                    <p class="font-black text-sm" x-text="comprehensiveReport.sections.filtered_detail.spotlights.product.name"></p>
+                    <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                      x-text="`SKU: ${comprehensiveReport.sections.filtered_detail.spotlights.product.sku || '—'} • التصنيف: ${comprehensiveReport.sections.filtered_detail.spotlights.product.category_name} • المورد: ${comprehensiveReport.sections.filtered_detail.spotlights.product.supplier_name}`"></p>
+                    <p class="text-[11px] font-bold"
+                      x-text="`السعر: ${formatMoney(comprehensiveReport.sections.filtered_detail.spotlights.product.sale_price ?? comprehensiveReport.sections.filtered_detail.spotlights.product.price)} • المخزون الحالي: ${comprehensiveReport.sections.filtered_detail.spotlights.product.stock}`"></p>
+                  </div>
+                </template>
+
+                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.category">
+                  <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                    <p class="text-[10px] font-bold text-[var(--ts-primary)]">بطاقة التصنيف المحدد</p>
+                    <p class="font-black text-sm" x-text="comprehensiveReport.sections.filtered_detail.spotlights.category.name"></p>
+                    <p class="text-[11px] font-bold"
+                      x-text="`الأصناف بالتصنيف: ${comprehensiveReport.sections.filtered_detail.spotlights.category.products_count} • إجمالي الرصيد: ${comprehensiveReport.sections.filtered_detail.spotlights.category.total_stock}`"></p>
+                  </div>
+                </template>
+
+                <template x-if="comprehensiveReport?.sections?.filtered_detail?.spotlights?.order">
+                  <div class="p-4 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-primary)]/35 space-y-2.5 md:col-span-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p class="text-[10px] font-bold text-[var(--ts-primary)]">تقرير الطلب المحدد بالكامل</p>
+                        <p class="font-latin font-black text-sm"
+                          x-text="`${comprehensiveReport.sections.filtered_detail.spotlights.order.order_number} — ${comprehensiveReport.sections.filtered_detail.spotlights.order.customer_name} (${comprehensiveReport.sections.filtered_detail.spotlights.order.governorate})`"></p>
+                      </div>
+                      <div class="flex flex-wrap gap-2 text-[11px] font-bold">
+                        <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[var(--ts-border)]"
+                          x-text="statusMeta(comprehensiveReport.sections.filtered_detail.spotlights.order.status)[lang]"></span>
+                        <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#241F1A] border border-[var(--ts-border)]"
+                          x-text="payMethodLabel(comprehensiveReport.sections.filtered_detail.spotlights.order.payment_method)"></span>
+                        <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-primary)] text-white font-latin"
+                          x-text="formatMoney(comprehensiveReport.sections.filtered_detail.spotlights.order.total)"></span>
+                      </div>
+                    </div>
+                    <div class="overflow-x-auto rounded-xl border border-[var(--ts-border)] bg-[var(--ts-surface)]">
+                      <table class="w-full text-start text-[11px]">
+                        <thead class="ts-table-head font-bold">
+                          <tr>
+                            <th class="px-3 py-1.5 text-start">الصنف / المنتج</th>
+                            <th class="px-3 py-1.5 text-start">المورد</th>
+                            <th class="px-3 py-1.5 text-center">الكمية</th>
+                            <th class="px-3 py-1.5 text-end">سعر الوحدة</th>
+                            <th class="px-3 py-1.5 text-end">الإجمالي</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <template x-for="(oi, oIdx) in (comprehensiveReport.sections.filtered_detail.spotlights.order.items || [])" :key="oIdx">
+                            <tr class="ts-table-row">
+                              <td class="px-3 py-1.5 font-bold" x-text="oi.product_name"></td>
+                              <td class="px-3 py-1.5 text-[var(--ts-text-secondary)]" x-text="oi.supplier_name"></td>
+                              <td class="px-3 py-1.5 text-center font-latin font-bold" x-text="oi.quantity"></td>
+                              <td class="px-3 py-1.5 text-end font-latin" x-text="formatMoney(oi.unit_price)"></td>
+                              <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(oi.line_total)"></td>
+                            </tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Detailed Itemized Ledger Table -->
+              <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                <table class="w-full text-start text-[11px]">
+                  <thead class="ts-table-head font-bold">
+                    <tr>
+                      <th class="px-3 py-2 text-start">رقم الطلب والتاريخ</th>
+                      <th class="px-3 py-2 text-start">العميل والمحافظة</th>
+                      <th class="px-3 py-2 text-start">الصنف / المنتج</th>
+                      <th class="px-3 py-2 text-start">التصنيف والمورد</th>
+                      <th class="px-3 py-2 text-start">حالة الطلب</th>
+                      <th class="px-3 py-2 text-center">الكمية</th>
+                      <th class="px-3 py-2 text-end">سعر الوحدة</th>
+                      <th class="px-3 py-2 text-end">الإجمالي</th>
+                      <th x-show="can('dashboard.profit')" class="px-3 py-2 text-end">الربح</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="(it, idx) in (comprehensiveReport?.sections?.filtered_detail?.items_ledger || [])" :key="`${it.order_id}-${idx}`">
+                      <tr class="ts-table-row">
+                        <td class="px-3 py-1.5">
+                          <p class="font-latin font-bold" x-text="it.order_number"></p>
+                          <p class="text-[10px] font-latin text-[var(--ts-text-secondary)]" x-text="formatDate(it.created_at)"></p>
+                        </td>
+                        <td class="px-3 py-1.5" x-text="`${it.customer_name} • ${it.governorate}`"></td>
+                        <td class="px-3 py-1.5 font-bold" x-text="it.sku ? `${it.product_name} (${it.sku})` : it.product_name"></td>
+                        <td class="px-3 py-1.5 text-[var(--ts-text-secondary)]" x-text="`${it.category_name} • ${it.supplier_name}`"></td>
+                        <td class="px-3 py-1.5" x-text="statusMeta(it.order_status)[lang]"></td>
+                        <td class="px-3 py-1.5 text-center font-latin font-bold" x-text="it.quantity"></td>
+                        <td class="px-3 py-1.5 text-end font-latin" x-text="formatMoney(it.unit_price)"></td>
+                        <td class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(it.line_total)"></td>
+                        <td x-show="can('dashboard.profit')" class="px-3 py-1.5 text-end font-latin font-bold text-[var(--ts-success)]" x-text="formatMoney(it.line_profit)"></td>
+                      </tr>
+                    </template>
+                    <tr x-show="!(comprehensiveReport?.sections?.filtered_detail?.items_ledger || []).length">
+                      <td :colspan="can('dashboard.profit') ? 9 : 8" class="px-3 py-5 text-center text-[var(--ts-text-tertiary)]" x-text="t('emptyData')"></td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -1077,7 +1337,9 @@
             <!-- 2. ORDERS WORKFLOW & CHANNELS + 3. PAYMENTS RECONCILIATION -->
             <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
               <!-- Orders Block -->
-              <div id="rep-orders" x-show="comprehensiveReport?.sections?.orders && reportVisible.orders" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div id="rep-orders" x-show="comprehensiveReport?.sections?.orders && reportVisible.orders"
+                :class="!(comprehensiveReport?.sections?.payments && reportVisible.payments) ? 'xl:col-span-2' : ''"
+                class="ts-card p-5 space-y-4 report-block text-xs">
                 <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
                   <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٢. تقرير الطلبات وقنوات البيع</h3>
                   <span class="text-[11px] text-[var(--ts-text-secondary)]" x-text="`قيد المراجعة: ${comprehensiveReport?.sections?.executive?.pending_orders ?? 0}`"></span>
@@ -1159,7 +1421,9 @@
               </div>
 
               <!-- Payments & Transfers Block -->
-              <div id="rep-payments" x-show="comprehensiveReport?.sections?.payments && reportVisible.payments" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div id="rep-payments" x-show="comprehensiveReport?.sections?.payments && reportVisible.payments"
+                :class="!(comprehensiveReport?.sections?.orders && reportVisible.orders) ? 'xl:col-span-2' : ''"
+                class="ts-card p-5 space-y-4 report-block text-xs">
                 <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
                   <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٣. تقرير الحوالات ووسائل الدفع المعتمدة</h3>
                   <span class="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold text-[11px]"

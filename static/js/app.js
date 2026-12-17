@@ -50,10 +50,30 @@ function shanzaApp() {
     dashboardData: { kpis: {}, charts: {}, top_products: [], low_stock_products: [], recent_orders: [], badges: {} },
 
     // Executive Comprehensive Reports State
-    reportFilter: { days: 30, from_date: '', to_date: '' },
+    reportFilter: {
+      days: 30,
+      from_date: '',
+      to_date: '',
+      category_id: '',
+      product_id: '',
+      supplier_id: '',
+      customer_id: '',
+      order_status: '',
+      order_query: '',
+    },
+    reportFilterOptions: {
+      categories: [],
+      products: [],
+      suppliers: [],
+      customers: [],
+      recent_orders: [],
+      order_statuses: ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded'],
+    },
+    _reportFiltersLoaded: false,
     reportLoading: false,
     comprehensiveReport: null,
     reportVisible: {
+      filtered_detail: true,
       executive: true,
       orders: true,
       payments: true,
@@ -697,8 +717,52 @@ function shanzaApp() {
     },
 
     // ==================== 1B. UNIFIED EXECUTIVE REPORTS ====================
+    hasActiveReportFilters() {
+      const f = this.reportFilter;
+      return Boolean(f.category_id || f.product_id || f.supplier_id || f.customer_id || f.order_status || (f.order_query && f.order_query.trim()));
+    },
+
+    filteredReportProductsOptions() {
+      const prods = this.reportFilterOptions.products || [];
+      return prods.filter((p) => {
+        if (this.reportFilter.category_id && p.category_id !== this.reportFilter.category_id) return false;
+        if (this.reportFilter.supplier_id && p.supplier_id !== this.reportFilter.supplier_id) return false;
+        return true;
+      });
+    },
+
+    toggleAllReportSections(state = true) {
+      Object.keys(this.reportVisible).forEach((k) => {
+        this.reportVisible[k] = Boolean(state);
+      });
+      if (state) this.$nextTick(() => this.renderReportCharts());
+    },
+
+    async loadReportFilterOptions(force = false) {
+      if (this._reportFiltersLoaded && !force) return;
+      try {
+        const res = await this.api('/api/reports/filters');
+        if (res?.data) {
+          this.reportFilterOptions = { ...this.reportFilterOptions, ...res.data };
+          this._reportFiltersLoaded = true;
+        }
+      } catch (_) {}
+    },
+
     async setReportPreset(days) {
       this.reportFilter.days = days;
+      this.reportFilter.from_date = '';
+      this.reportFilter.to_date = '';
+      await this.loadComprehensiveReport();
+    },
+
+    async resetReportFilters() {
+      this.reportFilter.category_id = '';
+      this.reportFilter.product_id = '';
+      this.reportFilter.supplier_id = '';
+      this.reportFilter.customer_id = '';
+      this.reportFilter.order_status = '';
+      this.reportFilter.order_query = '';
       this.reportFilter.from_date = '';
       this.reportFilter.to_date = '';
       await this.loadComprehensiveReport();
@@ -707,9 +771,18 @@ function shanzaApp() {
     async loadComprehensiveReport() {
       this.reportLoading = true;
       try {
-        const qs = new URLSearchParams({ days: String(this.reportFilter.days || 30) });
-        if (this.reportFilter.from_date) qs.set('from_date', this.reportFilter.from_date);
-        if (this.reportFilter.to_date) qs.set('to_date', this.reportFilter.to_date);
+        await this.loadReportFilterOptions();
+        const f = this.reportFilter;
+        const qs = new URLSearchParams({ days: String(f.days || 30) });
+        if (f.from_date) qs.set('from_date', f.from_date);
+        if (f.to_date) qs.set('to_date', f.to_date);
+        if (f.category_id) qs.set('category_id', f.category_id);
+        if (f.product_id) qs.set('product_id', f.product_id);
+        if (f.supplier_id) qs.set('supplier_id', f.supplier_id);
+        if (f.customer_id) qs.set('customer_id', f.customer_id);
+        if (f.order_status) qs.set('order_status', f.order_status);
+        if (f.order_query && f.order_query.trim()) qs.set('order_query', f.order_query.trim());
+
         const res = await this.api(`/api/reports/comprehensive?${qs.toString()}`);
         this.comprehensiveReport = res;
         this.$nextTick(() => {
@@ -829,9 +902,43 @@ function shanzaApp() {
       rows.push([lh.name_ar || 'SHANZA', lh.tagline || '']);
       rows.push(['رقم التقرير', meta.report_id || '', 'أعدّه', meta.prepared_by?.full_name || '']);
       rows.push(['من تاريخ', meta.period?.from || '', 'إلى تاريخ', meta.period?.to || '']);
+      const af = meta.active_filters || {};
+      if (af.has_filters) {
+        rows.push([
+          'فلاتر التقرير',
+          af.category_name ? `التصنيف: ${af.category_name}` : '',
+          af.product_name ? `الصنف/المنتج: ${af.product_name}` : '',
+          af.supplier_name ? `المورد: ${af.supplier_name}` : '',
+          af.customer_name ? `العميل: ${af.customer_name}` : '',
+          af.order_status ? `حالة الطلب: ${this.statusMeta(af.order_status).ar}` : '',
+          af.order_query ? `الطلب: ${af.order_query}` : '',
+        ]);
+      }
       rows.push([]);
 
       const sec = rep.sections;
+      if (sec.filtered_detail && (sec.filtered_detail.items_ledger || []).length) {
+        const fd = sec.filtered_detail;
+        rows.push(['=== كشف الطلبات والأصناف التفصيلي المطابق ===']);
+        rows.push(['رقم الطلب', 'التاريخ', 'العميل', 'المحافظة', 'الصنف/المنتج', 'SKU', 'التصنيف', 'المورد', 'الكمية', 'سعر الوحدة', 'الإجمالي', 'حالة الطلب']);
+        (fd.items_ledger || []).forEach((it) =>
+          rows.push([
+            it.order_number,
+            it.created_at,
+            it.customer_name,
+            it.governorate,
+            it.product_name,
+            it.sku || '',
+            it.category_name,
+            it.supplier_name,
+            it.quantity,
+            it.unit_price,
+            it.line_total,
+            this.statusMeta(it.order_status).ar,
+          ])
+        );
+        rows.push([]);
+      }
       if (sec.executive) {
         const e = sec.executive;
         rows.push(['=== 1. الملخص التنفيذي والمبيعات ===']);
