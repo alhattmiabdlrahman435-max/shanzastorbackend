@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from backend.cache import build_cached_json_response, build_uncached_json_response, catalog_cache
 from backend.db import db
 from backend.helpers import (
+    brand_matches_category,
     hydrate_product_color_and_attributes,
     serialize_row,
     serialize_rows,
@@ -175,8 +177,20 @@ def list_categories(request: Request, parent_id: Optional[str] = None) -> Respon
 
 
 @router.get("/brands")
-def list_brands(request: Request, featured: Optional[bool] = None) -> Response:
+def list_brands(
+    request: Request,
+    featured: Optional[bool] = None,
+    category_id: Optional[str] = None,
+) -> Response:
+    clean_cat = (category_id or "").strip() or None
+    if clean_cat is not None:
+        try:
+            clean_cat = str(UUID(clean_cat))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="معرّف التصنيف غير صالح") from exc
+
     def _compute() -> dict[str, Any]:
+        db.ensure_brand_categories_schema()
         if featured is True:
             rows = db.query(
                 """
@@ -193,12 +207,49 @@ def list_brands(request: Request, featured: Optional[bool] = None) -> Response:
                 ORDER BY is_featured DESC, name ASC
                 """
             )
-        return {"success": True, "data": serialize_rows(rows)}
+
+        items = serialize_rows(rows)
+        if items:
+            brand_ids = [item["id"] for item in items]
+            links = db.query(
+                """
+                SELECT bc.brand_id, bc.category_id
+                FROM public.brand_categories bc
+                JOIN public.categories c ON c.id = bc.category_id
+                WHERE bc.brand_id = ANY(%s::uuid[]) AND c.is_active = true
+                ORDER BY c.sort_order ASC, c.name ASC
+                """,
+                (brand_ids,),
+            )
+            cat_ids_by_brand: dict[str, list[str]] = {}
+            for link in links:
+                bid = str(link["brand_id"])
+                cid = str(link["category_id"])
+                cat_ids_by_brand.setdefault(bid, []).append(cid)
+
+            for item in items:
+                item["category_ids"] = cat_ids_by_brand.get(item["id"], [])
+
+            if clean_cat is not None:
+                active_cats = db.query(
+                    "SELECT id, parent_id FROM public.categories WHERE is_active = true"
+                )
+                items = [
+                    item
+                    for item in items
+                    if brand_matches_category(
+                        item.get("category_ids") or [],
+                        clean_cat,
+                        active_cats,
+                    )
+                ]
+
+        return {"success": True, "data": items}
 
     return _cached_storefront_response(
         request,
         namespace="brands",
-        cache_key=f"featured={featured}",
+        cache_key=f"featured={featured}|cat={clean_cat or 'all'}",
         compute_fn=_compute,
         origin_ttl=15.0,
         client_seconds=15,

@@ -56,6 +56,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_receiver_unread
 CREATE INDEX IF NOT EXISTS idx_products_active_listing
   ON public.products(is_active, category_id, brand_id, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_brand_categories_category_id
+  ON public.brand_categories(category_id, brand_id);
+
 CREATE INDEX IF NOT EXISTS idx_products_supplier_id
   ON public.products(supplier_id);
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from backend.config import INVENTORY_REASONS
 from backend.db import adapt_jsonb, db
 from backend.helpers import (
+    brand_matches_category,
     build_pagination,
     hydrate_product_color_and_attributes,
     prepare_attributes_for_storage,
@@ -44,6 +46,7 @@ class BrandPayload(BaseModel):
     logo_url: Optional[str] = None
     is_featured: bool = False
     is_active: bool = True
+    category_ids: Optional[list[str]] = None
 
 
 class SupplierPayload(BaseModel):
@@ -102,9 +105,13 @@ class InventoryAdjustRequest(BaseModel):
 # ==================== CATEGORIES ====================
 @router.get("/categories")
 def list_categories(staff: StaffPrincipal = Depends(require_permission("catalog.read"))) -> dict:
+    db.ensure_brand_categories_schema()
     rows = db.query(
         """
-        SELECT c.*, COUNT(p.id)::int AS products_count
+        SELECT
+          c.*,
+          COUNT(p.id)::int AS products_count,
+          (SELECT COUNT(*)::int FROM public.brand_categories bc WHERE bc.category_id = c.id) AS brands_count
         FROM public.categories c
         LEFT JOIN public.products p ON p.category_id = c.id
         GROUP BY c.id
@@ -204,8 +211,101 @@ def delete_category(
 
 
 # ==================== BRANDS ====================
+def _normalize_brand_category_ids(raw_ids: Optional[list[str]]) -> Optional[list[str]]:
+    if raw_ids is None:
+        return None
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_ids:
+        val = str(raw or "").strip()
+        if not val:
+            continue
+        try:
+            normalized = str(UUID(val))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="معرّف التصنيف المرتبط بالعلامة التجارية غير صالح") from exc
+        if normalized not in seen:
+            seen.add(normalized)
+            cleaned.append(normalized)
+    return cleaned
+
+
+def _sync_brand_categories(conn: Any, brand_id: Any, category_ids: list[str]) -> None:
+    if category_ids:
+        existing_rows = conn.execute(
+            "SELECT id::text AS id FROM public.categories WHERE id = ANY(%s::uuid[])",
+            (category_ids,),
+        ).fetchall()
+        existing_ids = {str(r["id"]) for r in existing_rows}
+        missing = [cid for cid in category_ids if cid not in existing_ids]
+        if missing:
+            raise HTTPException(status_code=400, detail="أحد التصنيفات المحددة غير موجود")
+
+    conn.execute("DELETE FROM public.brand_categories WHERE brand_id = %s", (brand_id,))
+    for cid in category_ids:
+        conn.execute(
+            """
+            INSERT INTO public.brand_categories (brand_id, category_id)
+            VALUES (%s, %s)
+            ON CONFLICT (brand_id, category_id) DO NOTHING
+            """,
+            (brand_id, cid),
+        )
+
+
+def _hydrate_brands_with_categories(
+    rows: list[dict[str, Any]],
+    *,
+    actor_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    items = serialize_rows(rows)
+    if not items:
+        return []
+    brand_ids = [item["id"] for item in items]
+    links = db.query(
+        """
+        SELECT
+          bc.brand_id,
+          c.id AS category_id,
+          c.name,
+          c.name_ar,
+          c.name_en,
+          c.parent_id,
+          c.is_active
+        FROM public.brand_categories bc
+        JOIN public.categories c ON c.id = bc.category_id
+        WHERE bc.brand_id = ANY(%s::uuid[])
+        ORDER BY c.sort_order ASC, c.name ASC
+        """,
+        (brand_ids,),
+        actor_id=actor_id,
+    )
+    cats_by_brand: dict[str, list[dict[str, Any]]] = {}
+    for link in links:
+        bid = str(link["brand_id"])
+        cats_by_brand.setdefault(bid, []).append(
+            {
+                "id": str(link["category_id"]),
+                "name": link["name"],
+                "name_ar": link["name_ar"],
+                "name_en": link["name_en"],
+                "parent_id": str(link["parent_id"]) if link.get("parent_id") else None,
+                "is_active": bool(link.get("is_active", True)),
+            }
+        )
+    for item in items:
+        linked_cats = cats_by_brand.get(item["id"], [])
+        item["categories"] = linked_cats
+        item["category_ids"] = [c["id"] for c in linked_cats]
+    return items
+
+
 @router.get("/brands")
-def list_brands(staff: StaffPrincipal = Depends(require_permission("catalog.read"))) -> dict:
+def list_brands(
+    category_id: Optional[str] = None,
+    staff: StaffPrincipal = Depends(require_permission("catalog.read")),
+) -> dict:
+    db.ensure_brand_categories_schema()
     rows = db.query(
         """
         SELECT b.*, COUNT(p.id)::int AS products_count
@@ -216,7 +316,27 @@ def list_brands(staff: StaffPrincipal = Depends(require_permission("catalog.read
         """,
         actor_id=staff.id,
     )
-    return {"success": True, "data": serialize_rows(rows)}
+    items = _hydrate_brands_with_categories(rows, actor_id=staff.id)
+
+    clean_cat = (category_id or "").strip()
+    if clean_cat in ("unlinked", "none"):
+        items = [b for b in items if not b.get("category_ids")]
+    elif clean_cat:
+        try:
+            target_cat = str(UUID(clean_cat))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="معرّف التصنيف غير صالح") from exc
+        all_cats = db.query(
+            "SELECT id, parent_id FROM public.categories",
+            actor_id=staff.id,
+        )
+        items = [
+            b
+            for b in items
+            if brand_matches_category(b.get("category_ids") or [], target_cat, all_cats)
+        ]
+
+    return {"success": True, "data": items}
 
 
 @router.post("/brands")
@@ -224,27 +344,35 @@ def create_brand(
     payload: BrandPayload,
     staff: StaffPrincipal = Depends(require_permission("catalog.write")),
 ) -> dict:
+    db.ensure_brand_categories_schema()
     slug = payload.slug or slugify(payload.name_en or payload.name)
-    row = db.query_one(
-        """
-        INSERT INTO public.brands (name, name_ar, name_en, slug, description, logo_url, is_featured, is_active)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING *
-        """,
-        (
-            payload.name.strip(),
-            payload.name_ar or payload.name.strip(),
-            payload.name_en or payload.name.strip(),
-            slug,
-            payload.description,
-            payload.logo_url,
-            payload.is_featured,
-            payload.is_active,
-        ),
-        actor_id=staff.id,
-    )
-    db.audit(staff.id, "brand.created", "brand", row["id"], new_data=row)
-    return {"success": True, "data": serialize_row(row)}
+    category_ids = _normalize_brand_category_ids(payload.category_ids) or []
+
+    with db.transaction(actor_id=staff.id) as conn:
+        row = conn.execute(
+            """
+            INSERT INTO public.brands (name, name_ar, name_en, slug, description, logo_url, is_featured, is_active)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                payload.name.strip(),
+                payload.name_ar or payload.name.strip(),
+                payload.name_en or payload.name.strip(),
+                slug,
+                payload.description,
+                payload.logo_url,
+                payload.is_featured,
+                payload.is_active,
+            ),
+        ).fetchone()
+        if row and category_ids:
+            _sync_brand_categories(conn, row["id"], category_ids)
+
+    hydrated = _hydrate_brands_with_categories([row], actor_id=staff.id)[0]
+    hydrated.setdefault("products_count", 0)
+    db.audit(staff.id, "brand.created", "brand", row["id"], new_data=hydrated)
+    return {"success": True, "data": hydrated}
 
 
 @router.put("/brands/{brand_id}")
@@ -253,32 +381,39 @@ def update_brand(
     payload: BrandPayload,
     staff: StaffPrincipal = Depends(require_permission("catalog.write")),
 ) -> dict:
+    db.ensure_brand_categories_schema()
     slug = payload.slug or slugify(payload.name_en or payload.name)
-    row = db.query_one(
-        """
-        UPDATE public.brands
-        SET name = %s, name_ar = %s, name_en = %s, slug = %s, description = %s,
-            logo_url = %s, is_featured = %s, is_active = %s, updated_at = NOW()
-        WHERE id = %s
-        RETURNING *
-        """,
-        (
-            payload.name.strip(),
-            payload.name_ar or payload.name.strip(),
-            payload.name_en or payload.name.strip(),
-            slug,
-            payload.description,
-            payload.logo_url,
-            payload.is_featured,
-            payload.is_active,
-            brand_id,
-        ),
-        actor_id=staff.id,
-    )
-    if not row:
-        raise HTTPException(status_code=404, detail="العلامة التجارية غير موجودة")
-    db.audit(staff.id, "brand.updated", "brand", brand_id, new_data=row)
-    return {"success": True, "data": serialize_row(row)}
+    category_ids = _normalize_brand_category_ids(payload.category_ids)
+
+    with db.transaction(actor_id=staff.id) as conn:
+        row = conn.execute(
+            """
+            UPDATE public.brands
+            SET name = %s, name_ar = %s, name_en = %s, slug = %s, description = %s,
+                logo_url = %s, is_featured = %s, is_active = %s, updated_at = NOW()
+            WHERE id = %s
+            RETURNING *
+            """,
+            (
+                payload.name.strip(),
+                payload.name_ar or payload.name.strip(),
+                payload.name_en or payload.name.strip(),
+                slug,
+                payload.description,
+                payload.logo_url,
+                payload.is_featured,
+                payload.is_active,
+                brand_id,
+            ),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="العلامة التجارية غير موجودة")
+        if category_ids is not None:
+            _sync_brand_categories(conn, row["id"], category_ids)
+
+    hydrated = _hydrate_brands_with_categories([row], actor_id=staff.id)[0]
+    db.audit(staff.id, "brand.updated", "brand", brand_id, new_data=hydrated)
+    return {"success": True, "data": hydrated}
 
 
 @router.delete("/brands/{brand_id}")
@@ -286,6 +421,7 @@ def delete_brand(
     brand_id: str,
     staff: StaffPrincipal = Depends(require_permission("catalog.write")),
 ) -> dict:
+    db.ensure_brand_categories_schema()
     deleted = db.query_one("DELETE FROM public.brands WHERE id = %s RETURNING id, name", (brand_id,), actor_id=staff.id)
     if not deleted:
         raise HTTPException(status_code=404, detail="العلامة التجارية غير موجودة")

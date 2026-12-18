@@ -287,7 +287,7 @@ def test_sql_migration_files_completeness_and_integrity() -> None:
     combined_sql = "\n".join((SQL_DIR / f).read_text(encoding="utf-8") for f in expected_files[:-1])
 
     required_tables = [
-        "profiles", "addresses", "categories", "brands", "suppliers", "products",
+        "profiles", "addresses", "categories", "brands", "brand_categories", "suppliers", "products",
         "product_variations", "inventory_movements", "wishlist", "cart_items",
         "shipping_zones", "payment_accounts", "coupons", "coupon_usages",
         "orders", "order_items", "order_status_history", "reviews", "banners",

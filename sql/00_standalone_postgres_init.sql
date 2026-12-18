@@ -83,6 +83,13 @@ CREATE TABLE IF NOT EXISTS public.brands (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS public.brand_categories (
+  brand_id UUID NOT NULL REFERENCES public.brands(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES public.categories(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (brand_id, category_id)
+);
+
 CREATE TABLE IF NOT EXISTS public.suppliers (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   name TEXT NOT NULL,

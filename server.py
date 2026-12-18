@@ -48,6 +48,7 @@ from backend.routers import (
 async def lifespan(_: FastAPI):
     realtime_hub.set_loop(asyncio.get_running_loop())
     db.ensure_suppliers_schema()
+    db.ensure_brand_categories_schema()
     yield
     db.close()
 
@@ -76,7 +77,7 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=512)
 
 _INVALIDATION_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("/api/categories", ("categories", "products")),
+    ("/api/categories", ("categories", "brands", "products")),
     ("/api/brands", ("brands", "products")),
     ("/api/products", ("products", "flash_sales")),
     ("/api/variations", ("products", "flash_sales")),

@@ -71,6 +71,7 @@ class DatabaseManager:
     def __init__(self) -> None:
         self._pool: ConnectionPool | None = None
         self._suppliers_schema_ensured: bool = False
+        self._brand_categories_schema_ensured: bool = False
         self._schema_lock = threading.Lock()
 
     def ensure_suppliers_schema(self) -> None:
@@ -135,6 +136,54 @@ class DatabaseManager:
                 self._suppliers_schema_ensured = True
             except Exception:
                 logger.exception("Failed to auto-ensure suppliers schema")
+
+    def ensure_brand_categories_schema(self) -> None:
+        """Idempotently ensure public.brand_categories M:N join table exists (once per process)."""
+        if self._brand_categories_schema_ensured or self.mode != "postgres":
+            return
+        with self._schema_lock:
+            if self._brand_categories_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        "SELECT to_regclass('public.brand_categories') IS NOT NULL AS has_table"
+                    ).fetchone()
+                    if not (check and check.get("has_table")):
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS public.brand_categories (
+                              brand_id UUID NOT NULL REFERENCES public.brands(id) ON DELETE CASCADE,
+                              category_id UUID NOT NULL REFERENCES public.categories(id) ON DELETE CASCADE,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                              PRIMARY KEY (brand_id, category_id)
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_brand_categories_category_id
+                              ON public.brand_categories(category_id, brand_id);
+                            ALTER TABLE public.brand_categories ENABLE ROW LEVEL SECURITY;
+                            DO $$
+                            BEGIN
+                              DROP POLICY IF EXISTS "Public read brand_categories" ON public.brand_categories;
+                              CREATE POLICY "Public read brand_categories" ON public.brand_categories
+                                FOR SELECT USING (true);
+                              IF to_regprocedure('public.has_role(text[])') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Catalog managers write brand_categories" ON public.brand_categories;
+                                CREATE POLICY "Catalog managers write brand_categories" ON public.brand_categories
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+                              END IF;
+                            END $$;
+                            INSERT INTO public.brand_categories (brand_id, category_id)
+                            SELECT DISTINCT p.brand_id, p.category_id
+                            FROM public.products p
+                            WHERE p.brand_id IS NOT NULL
+                              AND p.category_id IS NOT NULL
+                            ON CONFLICT (brand_id, category_id) DO NOTHING;
+                            """
+                        )
+                self._brand_categories_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure brand_categories schema")
 
     @property
     def mode(self) -> str:
@@ -284,6 +333,7 @@ class DatabaseManager:
             "profiles",
             "categories",
             "brands",
+            "brand_categories",
             "suppliers",
             "products",
             "product_variations",
@@ -315,6 +365,7 @@ class DatabaseManager:
         if self.mode == "postgres":
             try:
                 self.ensure_suppliers_schema()
+                self.ensure_brand_categories_schema()
                 ver_row = self.query_one("SELECT version() AS ver")
                 info["postgres_version"] = ver_row["ver"] if ver_row else None
                 info["connected"] = True

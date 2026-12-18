@@ -186,3 +186,64 @@ def hydrate_product_color_and_attributes(
     item["attributes"] = clean_attrs or None
     item["color_media"] = color_meta
     return item
+
+
+def brand_matches_category(
+    brand_category_ids: list[str] | set[str],
+    target_category_id: str,
+    categories: list[dict[str, Any]],
+) -> bool:
+    """Hierarchy-aware check for whether a brand belongs to target_category_id.
+
+    Rules:
+    - Unlinked brands (empty brand_category_ids) never match a specific category.
+    - Direct link matches immediately.
+    - A parent category matches brands linked to any of its descendants.
+    - A subcategory matches brands linked broadly to an ancestor ONLY if the brand
+      is not explicitly narrowed to specific descendant subcategories under that ancestor.
+    """
+    linked = {str(cid) for cid in brand_category_ids if cid}
+    target = str(target_category_id or "").strip()
+    if not linked or not target:
+        return False
+    if target in linked:
+        return True
+
+    parent_of: dict[str, str | None] = {}
+    children_of: dict[str, list[str]] = {}
+    for cat in categories:
+        cid = str(cat.get("id") or "")
+        if not cid:
+            continue
+        raw_pid = cat.get("parent_id")
+        pid = str(raw_pid) if raw_pid else None
+        parent_of[cid] = pid
+        if pid:
+            children_of.setdefault(pid, []).append(cid)
+
+    def _descendants(root_id: str) -> set[str]:
+        desc: set[str] = set()
+        stack = list(children_of.get(root_id, ()))
+        while stack:
+            curr = stack.pop()
+            if curr in desc or curr == root_id:
+                continue
+            desc.add(curr)
+            stack.extend(children_of.get(curr, ()))
+        return desc
+
+    # 1. Parent department shows brands linked to any of its subcategories
+    if linked & _descendants(target):
+        return True
+
+    # 2. Subcategory inherits brands linked broadly to an ancestor (not narrowed to sibling children)
+    visited = {target}
+    ancestor = parent_of.get(target)
+    while ancestor and ancestor not in visited:
+        visited.add(ancestor)
+        if ancestor in linked:
+            if not (linked & _descendants(ancestor)):
+                return True
+        ancestor = parent_of.get(ancestor)
+
+    return False

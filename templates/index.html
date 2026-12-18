@@ -2683,7 +2683,7 @@
                   </div>
                   <div
                     class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ts-border)] text-[11px] text-[var(--ts-text-secondary)]">
-                    <span x-text="`${c.products_count || 0} منتج • ترتيب ${c.sort_order}`"></span>
+                    <span x-text="`${c.products_count || 0} منتج • ${c.brands_count || 0} ماركة • ترتيب ${c.sort_order}`"></span>
                     <div x-show="can('catalog.write')" class="flex gap-2.5 shrink-0">
                       <button @click="openCategoryModal(c)"
                         class="text-[var(--ts-primary)] font-bold hover:underline">تعديل</button>
@@ -2704,22 +2704,65 @@
           </div>
 
           <div class="ts-card p-6 space-y-4">
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">العلامات التجارية (Brands)</h3>
-              <button x-show="can('catalog.write')" @click="openBrandModal()" class="ts-btn-primary text-xs">+ ماركة
-                جديدة</button>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">العلامات التجارية (Brands)</h3>
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] border border-[var(--ts-border)]"
+                  x-text="`${filteredBrands().length} / ${brands.length}`"></span>
+                <button type="button" x-show="unlinkedBrandsCount() > 0"
+                  @click="brandsFilterCategoryId = (brandsFilterCategoryId === 'unlinked' ? '' : 'unlinked')"
+                  class="px-2.5 py-0.5 rounded-full text-[11px] font-bold transition border"
+                  :class="brandsFilterCategoryId === 'unlinked' ? 'bg-amber-600 text-white border-amber-600' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'"
+                  x-text="`${unlinkedBrandsCount()} غير مرتبطة بتصنيف`"></button>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <input type="text" x-model="brandsSearch" placeholder="بحث عن ماركة..."
+                  class="ts-filter-input w-44">
+                <select x-model="brandsFilterCategoryId" class="ts-filter-input min-w-[170px]">
+                  <option value="">جميع التصنيفات</option>
+                  <option value="unlinked">غير مرتبطة بتصنيف</option>
+                  <template x-for="c in hierarchicalCategories()" :key="c.id">
+                    <option :value="c.id" x-text="(c._depth > 0 ? '↳ ' : '') + c._label"></option>
+                  </template>
+                </select>
+                <button x-show="can('catalog.write')" @click="openBrandModal()" class="ts-btn-primary text-xs">+ ماركة
+                  جديدة</button>
+              </div>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              <template x-for="b in brands" :key="b.id">
+            <div x-show="filteredBrands().length === 0"
+              class="py-10 text-center text-xs text-[var(--ts-text-secondary)] bg-[var(--ts-surface-secondary)] rounded-[18px] border border-dashed border-[var(--ts-border-strong)]">
+              لا توجد علامات تجارية مطابقة للتصفية الحالية
+            </div>
+            <div x-show="filteredBrands().length > 0" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+              <template x-for="b in filteredBrands()" :key="b.id">
                 <div
-                  class="p-4 rounded-[22px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] text-center space-y-2.5 text-xs min-w-0">
-                  <img :src="b.logo_url || '/static/placeholders/brand-default.svg'"
-                    onerror="this.src='/static/placeholders/brand-default.svg'"
-                    class="w-14 h-14 mx-auto rounded-[16px] object-contain bg-white p-1.5 border border-[var(--ts-border)]">
-                  <p dir="auto" class="font-bold text-[var(--ts-text-primary)] truncate" x-text="b.name_ar || b.name">
-                  </p>
-                  <p class="text-[11px] text-[var(--ts-text-secondary)]" x-text="`${b.products_count || 0} منتج`"></p>
-                  <div x-show="can('catalog.write')" class="flex justify-center gap-3 pt-1">
+                  class="p-4 rounded-[22px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] text-center space-y-2.5 text-xs min-w-0 flex flex-col justify-between relative">
+                  <span x-show="b.is_featured" title="ماركة مميزة"
+                    class="absolute top-3 start-3 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">★ مميزة</span>
+                  <div class="space-y-2">
+                    <img :src="b.logo_url || '/static/placeholders/brand-default.svg'"
+                      onerror="this.src='/static/placeholders/brand-default.svg'"
+                      class="w-14 h-14 mx-auto rounded-[16px] object-contain bg-white p-1.5 border border-[var(--ts-border)]">
+                    <p dir="auto" class="font-bold text-[var(--ts-text-primary)] truncate" x-text="b.name_ar || b.name">
+                    </p>
+                    <p class="text-[11px] text-[var(--ts-text-secondary)]" x-text="`${b.products_count || 0} منتج`"></p>
+                    <div class="flex flex-wrap justify-center gap-1 pt-0.5 min-h-[22px]">
+                      <template x-for="cat in (b.categories || []).slice(0, 3)" :key="cat.id">
+                        <span
+                          class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--ts-surface)] text-[var(--ts-primary)] border border-[var(--ts-border-strong)] max-w-[120px] truncate"
+                          x-text="cat.name_ar || cat.name"></span>
+                      </template>
+                      <span x-show="(b.categories || []).length > 3"
+                        class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]"
+                        x-text="`+${(b.categories || []).length - 3}`"></span>
+                      <button type="button" x-show="!(b.categories && b.categories.length)"
+                        @click="can('catalog.write') && openBrandModal(b)"
+                        class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition">
+                        غير مرتبطة بتصنيف
+                      </button>
+                    </div>
+                  </div>
+                  <div x-show="can('catalog.write')" class="flex justify-center gap-3 pt-2 border-t border-[var(--ts-border)]">
                     <button @click="openBrandModal(b)"
                       class="text-[var(--ts-primary)] font-bold hover:underline">تعديل</button>
                     <button @click="deleteBrand(b)"
@@ -6185,15 +6228,22 @@
   <!-- Brand Modal -->
   <div x-show="showBrandModal" x-cloak
     class="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
-      <h3 class="text-base font-extrabold">بيانات العلامة التجارية</h3>
-      <div class="md-field">
-        <input type="text" x-model="brandForm.name_ar" placeholder=" " class="md-input">
-        <label class="md-label">الاسم بالعربية *</label>
+    <div class="ts-card max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+      <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
+        <h3 class="text-base font-extrabold"
+          x-text="brandForm.id ? 'تعديل بيانات العلامة التجارية' : 'إضافة علامة تجارية جديدة'"></h3>
+        <button type="button" @click="showBrandModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center text-[var(--ts-text-secondary)] font-bold">✕</button>
       </div>
-      <div class="md-field">
-        <input type="text" x-model="brandForm.name_en" placeholder=" " class="md-input font-latin">
-        <label class="md-label">Name in English</label>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="md-field">
+          <input type="text" x-model="brandForm.name_ar" placeholder=" " class="md-input">
+          <label class="md-label">الاسم بالعربية *</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="brandForm.name_en" placeholder=" " class="md-input font-latin">
+          <label class="md-label">Name in English</label>
+        </div>
       </div>
       <div
         class="p-3.5 rounded-[18px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] flex items-center gap-4">
@@ -6232,9 +6282,72 @@
         <input type="text" x-model="brandForm.logo_url" placeholder=" " class="md-input font-latin">
         <label class="md-label">رابط الشعار الخارجي</label>
       </div>
-      <label class="flex items-center gap-2 font-bold"><input type="checkbox" x-model="brandForm.is_featured"
-          class="accent-[#654321]"> ماركة مميزة</label>
-      <div class="flex justify-end gap-2">
+
+      <!-- Multi-Category Linking Section -->
+      <div class="p-3.5 rounded-[18px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="font-extrabold text-[var(--ts-text-primary)]">الأصناف / التصنيفات المرتبطة</p>
+            <p class="text-[11px] text-[var(--ts-text-secondary)]">
+              اختر صنفاً واحداً أو أكثر؛ ستظهر الماركة في صفحات الأصناف المرتبطة بها فقط.
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+              :class="(brandForm.category_ids || []).length ? 'bg-[var(--ts-primary)] text-white' : 'bg-amber-100 text-amber-800'"
+              x-text="(brandForm.category_ids || []).length ? `${brandForm.category_ids.length} محدد` : 'غير مرتبطة'"></span>
+            <button type="button" x-show="(brandForm.category_ids || []).length > 0" @click="clearBrandCategories()"
+              class="text-[11px] font-bold text-[var(--ts-error)] hover:underline">مسح</button>
+          </div>
+        </div>
+
+        <div x-show="(brandForm.category_ids || []).length > 0" class="flex flex-wrap gap-1.5">
+          <template x-for="cid in (brandForm.category_ids || [])" :key="cid">
+            <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[var(--ts-primary)] text-white">
+              <span x-text="categoryLabelById(cid)"></span>
+              <button type="button" @click="toggleBrandCategory(cid)"
+                class="hover:opacity-75 font-extrabold leading-none">×</button>
+            </span>
+          </template>
+        </div>
+
+        <input type="text" x-model="brandCategorySearch" placeholder="ابحث عن صنف رئيسي أو فرعي..."
+          class="ts-filter-input w-full bg-[var(--ts-surface)]">
+
+        <div class="max-h-48 overflow-y-auto space-y-1 p-1.5 rounded-[14px] border border-[var(--ts-border)] bg-[var(--ts-surface)]">
+          <template x-if="hierarchicalCategories(brandCategorySearch).length === 0">
+            <p class="text-center py-4 text-[11px] text-[var(--ts-text-secondary)]">لا توجد أصناف مطابقة</p>
+          </template>
+          <template x-for="cat in hierarchicalCategories(brandCategorySearch)" :key="cat.id">
+            <label
+              class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] cursor-pointer transition"
+              :class="[
+                isBrandCategorySelected(cat.id) ? 'bg-[var(--ts-primary-soft)]/80 text-[var(--ts-primary)]' : 'hover:bg-[var(--ts-surface-secondary)]',
+                cat._depth > 0 ? 'ps-6' : ''
+              ]">
+              <div class="flex items-center gap-2 min-w-0">
+                <input type="checkbox" :checked="isBrandCategorySelected(cat.id)"
+                  @change="toggleBrandCategory(cat.id)"
+                  class="accent-[#654321] shrink-0">
+                <span x-show="cat._depth > 0" class="text-[var(--ts-text-secondary)] text-[10px] shrink-0">↳</span>
+                <span class="truncate" :class="cat._depth === 0 ? 'font-extrabold' : 'font-semibold'"
+                  x-text="cat._label"></span>
+              </div>
+              <span x-show="cat._parentLabel"
+                class="text-[10px] text-[var(--ts-text-secondary)] shrink-0 px-1.5 py-0.5 rounded bg-[var(--ts-surface-secondary)]"
+                x-text="cat._parentLabel"></span>
+            </label>
+          </template>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-5 pt-1">
+        <label class="flex items-center gap-2 font-bold cursor-pointer"><input type="checkbox" x-model="brandForm.is_featured"
+            class="accent-[#654321]"> ماركة مميزة</label>
+        <label class="flex items-center gap-2 font-bold cursor-pointer"><input type="checkbox" x-model="brandForm.is_active"
+            class="accent-[#654321]"> نشطة في المتجر</label>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
         <button @click="showBrandModal = false" class="ts-btn-secondary">إلغاء</button>
         <button @click="saveBrand()" class="ts-btn-primary">حفظ</button>
       </div>

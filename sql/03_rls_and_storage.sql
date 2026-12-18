@@ -11,6 +11,7 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addresses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.brands ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.brand_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.product_variations ENABLE ROW LEVEL SECURITY;
@@ -65,6 +66,15 @@ CREATE POLICY "Staff read all brands" ON public.brands
 
 DROP POLICY IF EXISTS "Catalog managers write brands" ON public.brands;
 CREATE POLICY "Catalog managers write brands" ON public.brands
+  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+DROP POLICY IF EXISTS "Public read brand_categories" ON public.brand_categories;
+CREATE POLICY "Public read brand_categories" ON public.brand_categories
+  FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "Catalog managers write brand_categories" ON public.brand_categories;
+CREATE POLICY "Catalog managers write brand_categories" ON public.brand_categories
   FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
   WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
 

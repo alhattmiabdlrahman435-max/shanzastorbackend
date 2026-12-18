@@ -169,6 +169,9 @@ function shanzaApp() {
     categories: [],
     categoryTree: [],
     brands: [],
+    brandsSearch: '',
+    brandsFilterCategoryId: '',
+    brandCategorySearch: '',
     showCategoryModal: false,
     showCategoryUrlInput: false,
     categoryForm: {},
@@ -2591,9 +2594,168 @@ function shanzaApp() {
       });
     },
 
+    hierarchicalCategories(searchQuery = '') {
+      const flat = [];
+      const visited = new Set();
+      const visit = (nodes, depth = 0, parentLabel = '') => {
+        for (const node of nodes || []) {
+          if (!node || !node.id || visited.has(node.id)) continue;
+          visited.add(node.id);
+          const label = this.lang === 'ar'
+            ? (node.name_ar || node.name || node.name_en || '')
+            : (node.name_en || node.name || node.name_ar || '');
+          flat.push({ ...node, _depth: depth, _parentLabel: parentLabel, _label: label });
+          if (Array.isArray(node.children) && node.children.length) {
+            visit(node.children, depth + 1, label);
+          }
+        }
+      };
+      if (Array.isArray(this.categoryTree) && this.categoryTree.length) {
+        visit(this.categoryTree, 0, '');
+      }
+      for (const c of this.categories || []) {
+        if (c && c.id && !visited.has(c.id)) {
+          visited.add(c.id);
+          const label = this.lang === 'ar'
+            ? (c.name_ar || c.name || c.name_en || '')
+            : (c.name_en || c.name || c.name_ar || '');
+          flat.push({ ...c, _depth: c.parent_id ? 1 : 0, _parentLabel: '', _label: label });
+        }
+      }
+      const q = String(searchQuery || '').trim().toLowerCase();
+      if (!q) return flat;
+      return flat.filter((c) => {
+        const hay = `${c.name_ar || ''} ${c.name_en || ''} ${c.name || ''} ${c._parentLabel || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    },
+
+    categoryLabelById(catId) {
+      const cat = (this.categories || []).find((c) => c.id === catId);
+      if (!cat) return '';
+      return this.lang === 'ar'
+        ? (cat.name_ar || cat.name || cat.name_en || '')
+        : (cat.name_en || cat.name || cat.name_ar || '');
+    },
+
+    brandMatchesCategory(brandCatIds, targetCatId) {
+      const linked = new Set((brandCatIds || []).filter(Boolean).map(String));
+      const target = String(targetCatId || '').trim();
+      if (!linked.size || !target) return false;
+      if (linked.has(target)) return true;
+
+      const parentOf = new Map();
+      const childrenOf = new Map();
+      for (const c of this.categories || []) {
+        if (!c || !c.id) continue;
+        const cid = String(c.id);
+        const pid = c.parent_id ? String(c.parent_id) : null;
+        parentOf.set(cid, pid);
+        if (pid) {
+          if (!childrenOf.has(pid)) childrenOf.set(pid, []);
+          childrenOf.get(pid).push(cid);
+        }
+      }
+
+      const descendants = (rootId) => {
+        const desc = new Set();
+        const stack = [...(childrenOf.get(rootId) || [])];
+        while (stack.length) {
+          const curr = stack.pop();
+          if (desc.has(curr) || curr === rootId) continue;
+          desc.add(curr);
+          const kids = childrenOf.get(curr) || [];
+          for (const k of kids) stack.push(k);
+        }
+        return desc;
+      };
+
+      for (const d of descendants(target)) {
+        if (linked.has(d)) return true;
+      }
+
+      const visited = new Set([target]);
+      let ancestor = parentOf.get(target);
+      while (ancestor && !visited.has(ancestor)) {
+        visited.add(ancestor);
+        if (linked.has(ancestor)) {
+          let narrowedToChild = false;
+          for (const d of descendants(ancestor)) {
+            if (linked.has(d)) {
+              narrowedToChild = true;
+              break;
+            }
+          }
+          if (!narrowedToChild) return true;
+        }
+        ancestor = parentOf.get(ancestor);
+      }
+      return false;
+    },
+
+    unlinkedBrandsCount() {
+      return (this.brands || []).filter((b) => !(b.category_ids && b.category_ids.length)).length;
+    },
+
+    filteredBrands() {
+      const q = String(this.brandsSearch || '').trim().toLowerCase();
+      const catFilter = String(this.brandsFilterCategoryId || '').trim();
+      return (this.brands || []).filter((b) => {
+        if (q) {
+          const hay = `${b.name_ar || ''} ${b.name_en || ''} ${b.name || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (catFilter === 'unlinked') {
+          return !(b.category_ids && b.category_ids.length);
+        }
+        if (catFilter) {
+          return this.brandMatchesCategory(b.category_ids || [], catFilter);
+        }
+        return true;
+      });
+    },
+
+    isBrandCategorySelected(catId) {
+      return Array.isArray(this.brandForm?.category_ids) && this.brandForm.category_ids.includes(catId);
+    },
+
+    toggleBrandCategory(catId) {
+      const current = Array.isArray(this.brandForm?.category_ids) ? [...this.brandForm.category_ids] : [];
+      const idx = current.indexOf(catId);
+      if (idx >= 0) current.splice(idx, 1);
+      else current.push(catId);
+      this.brandForm = { ...this.brandForm, category_ids: current };
+    },
+
+    clearBrandCategories() {
+      this.brandForm = { ...this.brandForm, category_ids: [] };
+    },
+
     openBrandModal(b = null) {
       this.showBrandUrlInput = false;
-      this.brandForm = b ? { ...b } : { name: '', name_ar: '', name_en: '', slug: '', description: '', logo_url: '', is_featured: false, is_active: true };
+      this.brandCategorySearch = '';
+      if (b) {
+        this.brandForm = {
+          ...b,
+          is_active: b.is_active !== false,
+          category_ids: Array.isArray(b.category_ids) ? [...b.category_ids] : [],
+        };
+      } else {
+        const preselected = (this.brandsFilterCategoryId && this.brandsFilterCategoryId !== 'unlinked')
+          ? [this.brandsFilterCategoryId]
+          : [];
+        this.brandForm = {
+          name: '',
+          name_ar: '',
+          name_en: '',
+          slug: '',
+          description: '',
+          logo_url: '',
+          is_featured: false,
+          is_active: true,
+          category_ids: preselected,
+        };
+      }
       this.showBrandModal = true;
     },
 
@@ -2603,10 +2765,26 @@ function shanzaApp() {
         return;
       }
       const f = this.brandForm;
+      const resolvedName = (f.name_ar || f.name_en || f.name || '').trim();
+      if (!resolvedName) {
+        this.showToast(this.lang === 'ar' ? 'يرجى إدخال اسم العلامة التجارية' : 'Please enter the brand name', 'error');
+        return;
+      }
       const isEdit = Boolean(f.id);
+      const payload = {
+        name: (f.name || f.name_en || f.name_ar || '').trim(),
+        name_ar: (f.name_ar || '').trim() || null,
+        name_en: (f.name_en || '').trim() || null,
+        slug: (f.slug || '').trim() || null,
+        description: (f.description || '').trim() || null,
+        logo_url: (f.logo_url || '').trim() || null,
+        is_featured: Boolean(f.is_featured),
+        is_active: f.is_active !== false,
+        category_ids: Array.isArray(f.category_ids) ? [...f.category_ids] : [],
+      };
       await this.api(isEdit ? `/api/brands/${f.id}` : '/api/brands', {
         method: isEdit ? 'PUT' : 'POST',
-        body: JSON.stringify({ ...f, name: f.name || f.name_en || f.name_ar }),
+        body: JSON.stringify(payload),
       });
       this.showBrandModal = false;
       this.showToast(this.lang === 'ar' ? 'تم حفظ الماركة' : 'Brand saved');

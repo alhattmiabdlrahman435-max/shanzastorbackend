@@ -102,6 +102,25 @@ ALTER TABLE public.brands
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_brands_slug_unique ON public.brands(slug) WHERE slug IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS public.brand_categories (
+  brand_id UUID NOT NULL REFERENCES public.brands(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES public.categories(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (brand_id, category_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_brand_categories_category_id
+  ON public.brand_categories(category_id, brand_id);
+
+-- One-time safe backfill from existing products when brand_categories is empty
+INSERT INTO public.brand_categories (brand_id, category_id)
+SELECT DISTINCT p.brand_id, p.category_id
+FROM public.products p
+WHERE p.brand_id IS NOT NULL
+  AND p.category_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM public.brand_categories)
+ON CONFLICT (brand_id, category_id) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS public.suppliers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
