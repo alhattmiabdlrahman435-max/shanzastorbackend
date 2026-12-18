@@ -400,7 +400,7 @@ def test_end_to_end_admin_catalog_marketing_orders_support_and_mobile_journey() 
         sale_id = fs_resp.json()["data"]["id"]
         fs_item = client.post(
             f"/api/flash-sales/{sale_id}/items",
-            json={"product_id": prod_id, "flash_price": 3200, "stock_limit": 10, "sort_order": 1},
+            json={"product_id": prod_id, "flash_price": 2000, "stock_limit": 10, "sort_order": 1},
             headers=admin_headers,
         )
         assert fs_item.status_code == 200, fs_item.text

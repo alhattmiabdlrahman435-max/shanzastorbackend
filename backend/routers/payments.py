@@ -7,9 +7,16 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from backend.db import db
+from backend.cache import invalidate_storefront_cache
+from backend.db import adapt_jsonb, db
 from backend.fcm import send_push_to_users
-from backend.helpers import build_pagination, serialize_row, serialize_rows
+from backend.helpers import (
+    build_pagination,
+    load_checkout_payment_policy,
+    normalize_checkout_payment_policy,
+    serialize_row,
+    serialize_rows,
+)
 from backend.realtime import realtime_hub
 from backend.security import StaffPrincipal, require_permission
 from backend.uploads import sign_media_url
@@ -33,6 +40,12 @@ class PaymentAccountPayload(BaseModel):
     requires_receipt: bool = True
     sort_order: int = 0
     is_active: bool = True
+
+
+class CheckoutPaymentPolicyPayload(BaseModel):
+    min_order_amount: float = Field(default=1000.0, ge=0, le=100000000)
+    cod_max_enabled: bool = Field(default=True)
+    cod_max_amount: float = Field(default=5000.0, ge=0, le=100000000)
 
 
 def _resolve_receipt_signed_url(raw_url: str | None) -> str | None:
@@ -253,6 +266,7 @@ def create_payment_account(
         actor_id=staff.id,
     )
     db.audit(staff.id, "payment_account.created", "payment_account", row["id"], new_data=row)
+    invalidate_storefront_cache("payment_accounts")
     return {"success": True, "data": serialize_row(row)}
 
 
@@ -289,6 +303,7 @@ def update_payment_account(
     if not row:
         raise HTTPException(status_code=404, detail="حساب الدفع غير موجود")
     db.audit(staff.id, "payment_account.updated", "payment_account", account_id, new_data=row)
+    invalidate_storefront_cache("payment_accounts")
     return {"success": True, "data": serialize_row(row)}
 
 
@@ -305,4 +320,59 @@ def delete_payment_account(
     if not deleted:
         raise HTTPException(status_code=404, detail="حساب الدفع غير موجود")
     db.audit(staff.id, "payment_account.deleted", "payment_account", account_id, old_data=deleted)
+    invalidate_storefront_cache("payment_accounts")
     return {"success": True, "id": account_id}
+
+
+@router.get("/checkout-policy")
+def get_checkout_payment_policy(
+    staff: StaffPrincipal = Depends(require_permission("payments.read")),
+) -> dict:
+    policy = load_checkout_payment_policy(db, actor_id=staff.id)
+    return {"success": True, "data": policy}
+
+
+@router.put("/checkout-policy")
+def update_checkout_payment_policy(
+    payload: CheckoutPaymentPolicyPayload,
+    staff: StaffPrincipal = Depends(require_permission("payments.accounts_write")),
+) -> dict:
+    normalized = normalize_checkout_payment_policy(payload.model_dump())
+    if normalized["cod_max_enabled"]:
+        if normalized["cod_max_amount"] <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="يجب إدخال حد أعلى للدفع عند الاستلام أكبر من صفر عند تفعيل السقف",
+            )
+        if normalized["cod_max_amount"] < normalized["min_order_amount"]:
+            raise HTTPException(
+                status_code=400,
+                detail="الحد الأعلى للدفع عند الاستلام يجب أن يكون أكبر من أو يساوي الحد الأدنى للطلب",
+            )
+
+    db.execute(
+        """
+        INSERT INTO public.store_settings (key, value, description, updated_by, updated_at)
+        VALUES ('checkout_payment_policy', %s, %s, %s, NOW())
+        ON CONFLICT (key) DO UPDATE
+        SET value = EXCLUDED.value,
+            description = EXCLUDED.description,
+            updated_by = EXCLUDED.updated_by,
+            updated_at = NOW()
+        """,
+        (
+            adapt_jsonb(normalized),
+            "ضوابط الحد الأدنى للطلب والحد الأعلى للدفع عند الاستلام (كاش)",
+            staff.id,
+        ),
+        actor_id=staff.id,
+    )
+    db.audit(
+        staff.id,
+        "checkout_payment_policy.updated",
+        "store_settings",
+        "checkout_payment_policy",
+        new_data=normalized,
+    )
+    invalidate_storefront_cache("settings", "payment_accounts")
+    return {"success": True, "data": normalized}

@@ -151,7 +151,8 @@ VALUES
   ('whatsapp_support', '{"phone": "967733271647", "enabled": true, "greeting_ar": "مرحباً SHANZA، أود الاستفسار عن طلب"}'::jsonb, 'رقم واتساب خدمة العملاء والطلب السريع'),
   ('currency', '{"code": "YER", "symbol_ar": "ر.ي", "symbol_en": "YER", "decimal_places": 0}'::jsonb, 'العملة الافتراضية للمتجر'),
   ('maintenance_mode', '{"enabled": false, "message_ar": "المتجر قيد الصيانة المجدولة وسنعود قريباً"}'::jsonb, 'وضع الصيانة لتطبيق العملاء'),
-  ('policies', '{"return_days": 7, "terms_url": "https://shanzastorbackend.vercel.app/terms", "privacy_url": "https://shanzastorbackend.vercel.app/privacy"}'::jsonb, 'سياسات الاسترجاع والخصوصية')
+  ('policies', '{"return_days": 7, "terms_url": "https://shanzastorbackend.vercel.app/terms", "privacy_url": "https://shanzastorbackend.vercel.app/privacy"}'::jsonb, 'سياسات الاسترجاع والخصوصية'),
+  ('checkout_payment_policy', '{"min_order_amount": 1000, "cod_max_enabled": true, "cod_max_amount": 5000}'::jsonb, 'ضوابط الحد الأدنى للطلب والحد الأعلى للدفع عند الاستلام (كاش)')
 ON CONFLICT (key) DO NOTHING;
 
 -- ==================== 6. SAFE SAMPLE FLASH SALE, REVIEWS, SUPPORT TICKET ====================

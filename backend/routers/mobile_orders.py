@@ -9,7 +9,12 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from backend.db import adapt_jsonb, db
-from backend.helpers import serialize_row, serialize_rows
+from backend.helpers import (
+    load_checkout_payment_policy,
+    serialize_row,
+    serialize_rows,
+    validate_order_against_payment_policy,
+)
 from backend.realtime import realtime_hub
 from backend.security import CustomerPrincipal, get_current_customer
 from backend.uploads import (
@@ -184,6 +189,101 @@ async def upload_payment_receipt(
     return {"success": True, "url": saved["url"]}
 
 
+def _estimate_authoritative_order_totals(
+    payload: MobileCreateOrderRequest,
+    addr_row: dict[str, Any],
+    customer_id: str,
+) -> tuple[bool, float, float]:
+    """Compute authoritative (subtotal, total) from DB prices, active flash sales, coupon, and shipping zone."""
+    subtotal = 0.0
+    for item in payload.items:
+        prod = db.query_one(
+            "SELECT id, price, sale_price, is_active FROM public.products WHERE id = %s",
+            (item.product_id,),
+        )
+        if not prod or not prod.get("is_active"):
+            return False, 0.0, 0.0
+
+        unit_price = float(prod["sale_price"] if prod.get("sale_price") is not None else prod["price"])
+        if item.variation_id:
+            var = db.query_one(
+                """
+                SELECT price, sale_price, is_active
+                FROM public.product_variations
+                WHERE id = %s AND product_id = %s
+                """,
+                (item.variation_id, item.product_id),
+            )
+            if not var or not var.get("is_active"):
+                return False, 0.0, 0.0
+            unit_price = float(var["sale_price"] if var.get("sale_price") is not None else var["price"])
+
+        flash = db.query_one(
+            """
+            SELECT fsi.flash_price
+            FROM public.flash_sale_items fsi
+            JOIN public.flash_sales fs ON fs.id = fsi.flash_sale_id
+            WHERE fsi.product_id = %s
+              AND fs.is_active = true
+              AND fs.starts_at <= NOW()
+              AND fs.ends_at > NOW()
+              AND (fsi.stock_limit IS NULL OR (fsi.sold_count + %s) <= fsi.stock_limit)
+            ORDER BY fsi.flash_price ASC
+            LIMIT 1
+            """,
+            (item.product_id, item.quantity),
+        )
+        if flash and flash.get("flash_price") is not None:
+            fp = float(flash["flash_price"])
+            if fp < unit_price:
+                unit_price = fp
+
+        subtotal += unit_price * item.quantity
+
+    subtotal = round(subtotal, 2)
+    discount = 0.0
+    if payload.coupon_code and payload.coupon_code.strip():
+        c_row = db.query_one(
+            "SELECT public.validate_coupon(%s::text, %s::uuid, %s::numeric) AS result",
+            (payload.coupon_code.strip(), customer_id, subtotal),
+            actor_id=customer_id,
+        )
+        c_res = (c_row or {}).get("result")
+        if isinstance(c_res, dict) and c_res.get("valid"):
+            discount = round(float(c_res.get("discount_amount") or 0.0), 2)
+
+    shipping_cost = 0.0
+    zone: dict[str, Any] | None = None
+    if payload.shipping_zone_id:
+        zone = db.query_one(
+            "SELECT shipping_fee, free_shipping_threshold FROM public.shipping_zones WHERE id = %s AND is_active = true",
+            (payload.shipping_zone_id,),
+        )
+    if zone is None and addr_row.get("city"):
+        addr_state = (addr_row.get("state") or "").strip()
+        zone = db.query_one(
+            """
+            SELECT shipping_fee, free_shipping_threshold
+            FROM public.shipping_zones
+            WHERE governorate = %s
+              AND is_active = true
+              AND (district IS NULL OR district = '' OR district = %s)
+            ORDER BY (district = %s) DESC, (district IS NULL OR district = '') DESC
+            LIMIT 1
+            """,
+            (addr_row["city"], addr_state, addr_state),
+        )
+    if zone is not None:
+        thresh = zone.get("free_shipping_threshold")
+        if thresh is not None and subtotal >= float(thresh):
+            shipping_cost = 0.0
+        else:
+            shipping_cost = round(float(zone.get("shipping_fee") or 0.0), 2)
+
+    total = round(max(subtotal + shipping_cost - discount, 0.0), 2)
+    return True, subtotal, total
+
+
 @router.post("")
 def create_order(
     payload: MobileCreateOrderRequest,
@@ -229,6 +329,20 @@ def create_order(
                 status_code=400,
                 detail=f"عذراً، خدمة التوصيل غير متاحة حالياً لمدينة {addr_row['city']}",
             )
+
+    resolved_totals, auth_subtotal, auth_total = _estimate_authoritative_order_totals(
+        payload, addr_row, customer.id
+    )
+    if resolved_totals:
+        policy = load_checkout_payment_policy(db, actor_id=customer.id)
+        policy_err = validate_order_against_payment_policy(
+            subtotal=auth_subtotal,
+            total=auth_total,
+            payment_method=payload.payment_method,
+            policy=policy,
+        )
+        if policy_err:
+            raise HTTPException(status_code=400, detail=policy_err)
 
     items_json = [item.model_dump(exclude_none=True) for item in payload.items]
     rpc_row = db.query_one(

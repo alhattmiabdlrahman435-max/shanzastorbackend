@@ -120,6 +120,8 @@ function shanzaApp() {
     transfers: [],
     transfersFilter: { search: '', driver_id: '', payment_status: 'needs_action', payment_method: '' },
     paymentAccounts: [],
+    checkoutPaymentPolicy: { min_order_amount: 1000, cod_max_enabled: true, cod_max_amount: 5000 },
+    savingCheckoutPaymentPolicy: false,
     showPaymentAccountModal: false,
     paymentAccountForm: {},
     verifyModal: { open: false, order: null, payment_status: 'paid', note: '' },
@@ -652,7 +654,7 @@ function shanzaApp() {
         if (tab === 'overview') await this.loadDashboard();
         else if (tab === 'reports') await this.loadComprehensiveReport();
         else if (tab === 'orders') await Promise.all([this.loadOrders(), this.loadDrivers().catch(() => {})]);
-        else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts(), this.loadDrivers().catch(() => {})]);
+        else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts(), this.loadCheckoutPaymentPolicy().catch(() => {}), this.loadDrivers().catch(() => {})]);
         else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands(), this.loadSuppliers()]);
         else if (tab === 'inventory') await Promise.all([this.loadMovements(), this.loadProducts()]);
         else if (tab === 'categories') await this.loadCategoriesAndBrands();
@@ -1838,6 +1840,51 @@ function shanzaApp() {
     async loadPaymentAccounts() {
       const res = await this.api('/api/payments/accounts');
       this.paymentAccounts = res.data;
+    },
+
+    async loadCheckoutPaymentPolicy() {
+      const res = await this.api('/api/payments/checkout-policy');
+      if (res?.data) {
+        this.checkoutPaymentPolicy = {
+          min_order_amount: Number(res.data.min_order_amount ?? 1000),
+          cod_max_enabled: res.data.cod_max_enabled !== false,
+          cod_max_amount: Number(res.data.cod_max_amount ?? 5000),
+        };
+      }
+    },
+
+    async saveCheckoutPaymentPolicy() {
+      const p = this.checkoutPaymentPolicy || {};
+      const minAmt = Math.max(0, Number(p.min_order_amount || 0));
+      const codEnabled = Boolean(p.cod_max_enabled);
+      const codMax = Math.max(0, Number(p.cod_max_amount || 0));
+      if (codEnabled && codMax <= 0) {
+        this.showToast(this.lang === 'ar' ? 'يرجى إدخال حد أعلى للدفع عند الاستلام أكبر من صفر' : 'COD max amount must be > 0', 'error');
+        return;
+      }
+      if (codEnabled && codMax < minAmt) {
+        this.showToast(this.lang === 'ar' ? 'الحد الأعلى للدفع عند الاستلام يجب أن يكون أكبر من أو يساوي الحد الأدنى للطلب' : 'COD max must be >= min order amount', 'error');
+        return;
+      }
+      this.savingCheckoutPaymentPolicy = true;
+      try {
+        const res = await this.api('/api/payments/checkout-policy', {
+          method: 'PUT',
+          body: JSON.stringify({
+            min_order_amount: minAmt,
+            cod_max_enabled: codEnabled,
+            cod_max_amount: codMax,
+          }),
+        });
+        if (res?.data) {
+          this.checkoutPaymentPolicy = { ...res.data };
+        }
+        this.showToast(this.lang === 'ar' ? 'تم حفظ ضوابط الطلبات وسقف الكاش بنجاح' : 'Checkout payment policy saved');
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingCheckoutPaymentPolicy = false;
+      }
     },
 
     openPaymentAccountModal(acc = null) {

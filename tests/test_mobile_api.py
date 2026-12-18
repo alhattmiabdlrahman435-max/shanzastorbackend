@@ -143,21 +143,37 @@ def test_mobile_customer_full_lifecycle_postgres() -> None:
         assert cart_add.json()["data"]["quantity"] == 1
 
         # 6. Atomic order creation & self-cancellation (restores stock)
+        policy_rows = client.get("/api/mobile/storefront/settings?refresh=1").json()["data"]
+        checkout_policy = next(
+            (r["value"] for r in policy_rows if r.get("key") == "checkout_payment_policy"),
+            {"cod_max_enabled": True, "cod_max_amount": 5000},
+        )
+        prod_price = float(prod.get("sale_price") or prod["price"])
+        matched_zone = next((z for z in zones_resp if z["governorate"] == active_city), None)
+        est_ship = float(matched_zone["shipping_fee"]) if matched_zone else 0.0
+        use_transfer = (
+            checkout_policy.get("cod_max_enabled")
+            and float(checkout_policy.get("cod_max_amount") or 0) > 0
+            and (prod_price + est_ship) > float(checkout_policy["cod_max_amount"])
+        )
+        order_payload = {
+            "address_id": address_id,
+            "payment_method": "kuraimi" if use_transfer else "cash",
+            "items": [
+                {
+                    "product_id": prod_id,
+                    "product_name": prod.get("name_ar") or prod["name"],
+                    "price": prod_price,
+                    "quantity": 1,
+                }
+            ],
+            "notes": "اختبار تكامل",
+        }
+        if use_transfer:
+            order_payload["payment_reference"] = f"REF-{unique_suffix}"
         order_resp = client.post(
             "/api/mobile/orders",
-            json={
-                "address_id": address_id,
-                "payment_method": "cash",
-                "items": [
-                    {
-                        "product_id": prod_id,
-                        "product_name": prod.get("name_ar") or prod["name"],
-                        "price": prod.get("sale_price") or prod["price"],
-                        "quantity": 1,
-                    }
-                ],
-                "notes": "اختبار تكامل",
-            },
+            json=order_payload,
             headers=headers,
         )
         assert order_resp.status_code == 200, order_resp.text
@@ -209,6 +225,7 @@ def test_mobile_customer_full_lifecycle_postgres() -> None:
         user_id = None
     finally:
         if user_id:
+            db.execute("DELETE FROM public.orders WHERE user_id = %s", (user_id,))
             db.execute("DELETE FROM auth.users WHERE id = %s", (user_id,))
 
 
@@ -314,46 +331,9 @@ def test_order_status_note_and_cod_collection_flow() -> None:
     unique_suffix = uuid.uuid4().hex[:8]
     phone = f"+96777{int(unique_suffix, 16) % 10000000:07d}"
     user_id = None
+    test_prod_id = None
+    test_zone_id = None
     try:
-        zones = client.get("/api/mobile/storefront/shipping-zones").json()["data"]
-        active_city = zones[0]["governorate"] if zones else "صنعاء"
-        reg = client.post(
-            "/api/mobile/auth/register",
-            json={
-                "phone": phone,
-                "password": "TestPass@123!",
-                "full_name": "عميل ملاحظة وكاش",
-                "address": "شارع الزبيري",
-                "city": active_city,
-            },
-        )
-        assert reg.status_code == 200, reg.text
-        user_id = reg.json()["user"]["id"]
-        cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-
-        addr_id = client.get("/api/mobile/addresses", headers=cust_headers).json()["data"][0]["id"]
-        prods = client.get("/api/mobile/products?in_stock=true&limit=1").json()["data"]
-        prod = prods[0]
-
-        order_resp = client.post(
-            "/api/mobile/orders",
-            json={
-                "address_id": addr_id,
-                "payment_method": "cash",
-                "items": [
-                    {
-                        "product_id": prod["id"],
-                        "product_name": prod.get("name_ar") or prod["name"],
-                        "price": prod.get("sale_price") or prod["price"],
-                        "quantity": 1,
-                    }
-                ],
-            },
-            headers=cust_headers,
-        )
-        assert order_resp.status_code == 200, order_resp.text
-        order_id = order_resp.json()["data"]["id"]
-
         admin_row = db.query_one(
             "SELECT id::text, email, full_name, role FROM public.profiles WHERE role = 'super_admin' LIMIT 1"
         )
@@ -370,6 +350,75 @@ def test_order_status_note_and_cod_collection_flow() -> None:
             )
         )
         staff_headers = {"Authorization": f"Bearer {staff_token}"}
+
+        active_city = f"مدينة-كاش-{unique_suffix[:5]}"
+        z_resp = client.post(
+            "/api/shipping/zones",
+            json={
+                "governorate": active_city,
+                "shipping_fee": 500,
+                "estimated_days_min": 1,
+                "estimated_days_max": 2,
+                "is_active": True,
+            },
+            headers=staff_headers,
+        )
+        assert z_resp.status_code == 200, z_resp.text
+        test_zone_id = z_resp.json()["data"]["id"]
+
+        cat = db.query_one("SELECT id FROM public.categories LIMIT 1")
+        assert cat is not None
+        p_resp = client.post(
+            "/api/products",
+            json={
+                "name": f"منتج كاش {unique_suffix}",
+                "name_ar": f"منتج كاش {unique_suffix}",
+                "price": 2500,
+                "stock": 5,
+                "category_id": str(cat["id"]),
+                "is_active": True,
+            },
+            headers=staff_headers,
+        )
+        assert p_resp.status_code == 200, p_resp.text
+        prod = p_resp.json()["data"]
+        test_prod_id = prod["id"]
+
+        reg = client.post(
+            "/api/mobile/auth/register",
+            json={
+                "phone": phone,
+                "password": "TestPass@123!",
+                "full_name": "عميل ملاحظة وكاش",
+                "address": "شارع الزبيري",
+                "city": active_city,
+            },
+        )
+        assert reg.status_code == 200, reg.text
+        user_id = reg.json()["user"]["id"]
+        cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+        addr_id = client.get("/api/mobile/addresses", headers=cust_headers).json()["data"][0]["id"]
+
+        order_resp = client.post(
+            "/api/mobile/orders",
+            json={
+                "address_id": addr_id,
+                "payment_method": "cash",
+                "shipping_zone_id": test_zone_id,
+                "items": [
+                    {
+                        "product_id": prod["id"],
+                        "product_name": prod.get("name_ar") or prod["name"],
+                        "price": 2500,
+                        "quantity": 1,
+                    }
+                ],
+            },
+            headers=cust_headers,
+        )
+        assert order_resp.status_code == 200, order_resp.text
+        order_id = order_resp.json()["data"]["id"]
 
         # 1. Update status with note -> note saved in history, notification, and returned on mobile orders
         note_text = "سيصل المندوب خلال ساعة بإذن الله"
@@ -407,4 +456,10 @@ def test_order_status_note_and_cod_collection_flow() -> None:
         assert updated_order["payment_status"] == "paid"
     finally:
         if user_id:
+            db.execute("DELETE FROM public.orders WHERE user_id = %s", (user_id,))
             db.execute("DELETE FROM auth.users WHERE id = %s", (user_id,))
+        if test_prod_id:
+            db.execute("DELETE FROM public.inventory_movements WHERE product_id = %s", (test_prod_id,))
+            db.execute("DELETE FROM public.products WHERE id = %s", (test_prod_id,))
+        if test_zone_id:
+            db.execute("DELETE FROM public.shipping_zones WHERE id = %s", (test_zone_id,))

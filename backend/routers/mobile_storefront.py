@@ -13,6 +13,7 @@ from backend.db import db
 from backend.helpers import (
     brand_matches_category,
     hydrate_product_color_and_attributes,
+    load_checkout_payment_policy,
     serialize_row,
     serialize_rows,
 )
@@ -80,6 +81,7 @@ PUBLIC_STORE_SETTING_KEYS = (
     "currency",
     "maintenance_mode",
     "policies",
+    "checkout_payment_policy",
 )
 
 _ALLOWED_SORT_COLUMNS = {
@@ -460,7 +462,11 @@ def get_active_payment_accounts(request: Request) -> Response:
             ORDER BY sort_order ASC, method_code ASC
             """
         )
-        return {"success": True, "data": serialize_rows(rows)}
+        return {
+            "success": True,
+            "data": serialize_rows(rows),
+            "policy": load_checkout_payment_policy(db),
+        }
 
     return _cached_storefront_response(
         request,
@@ -584,7 +590,15 @@ def get_store_settings(request: Request) -> Response:
             "SELECT key, value FROM public.store_settings WHERE key = ANY(%s) ORDER BY key ASC",
             (list(PUBLIC_STORE_SETTING_KEYS),),
         )
-        return {"success": True, "data": serialize_rows(rows)}
+        serialized = serialize_rows(rows)
+        if not any(r.get("key") == "checkout_payment_policy" for r in serialized):
+            serialized.append(
+                {
+                    "key": "checkout_payment_policy",
+                    "value": load_checkout_payment_policy(db),
+                }
+            )
+        return {"success": True, "data": serialized}
 
     return _cached_storefront_response(
         request,

@@ -267,6 +267,6 @@ def test_dashboard_html_cache_busts_app_js_for_brand_categories() -> None:
     assert root.status_code == 200
     assert "no-cache" in (root.headers.get("cache-control") or "").lower()
     html = root.text
-    assert "/static/js/app.js?v=20261218_3" in html
+    assert "/static/js/app.js?v=20261218_4" in html
     assert "filteredBrands()" in html
     assert "toggleBrandCategory(" in html

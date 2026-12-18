@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_3">
-  <script src="/static/js/i18n.js?v=20261218_3"></script>
-  <script src="/static/js/app.js?v=20261218_3"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_4">
+  <script src="/static/js/i18n.js?v=20261218_4"></script>
+  <script src="/static/js/app.js?v=20261218_4"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -2493,6 +2493,74 @@
                   @click="loadTransfers(transfersPagination.page + 1)"
                   class="ts-btn-secondary py-1 px-3 disabled:opacity-40">التالي</button>
               </div>
+            </div>
+          </div>
+
+          <!-- Checkout Payment Policy: Min Order Amount & COD Maximum Cap -->
+          <div class="ts-card p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">ضوابط الطلبات والدفع عند الاستلام (كاش)</h3>
+                <p class="text-xs text-[var(--ts-text-secondary)]">تحديد الحد الأدنى المسموح به لأي طلب، والحد الأعلى للدفع عند الاستلام الذي يُلزم العميل عند تجاوزه بالدفع عبر البنوك أو المحافظ الإلكترونية</p>
+              </div>
+              <button type="button" x-show="can('payments.accounts_write')"
+                @click="saveCheckoutPaymentPolicy()" :disabled="savingCheckoutPaymentPolicy"
+                class="ts-btn-primary text-xs disabled:opacity-60"
+                x-text="savingCheckoutPaymentPolicy ? 'جاري الحفظ...' : 'حفظ الضوابط'"></button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-2">
+                <label class="font-extrabold text-[var(--ts-text-primary)] block">الحد الأدنى لقيمة الطلب (ر.ي)</label>
+                <input type="number" min="0" step="100"
+                  x-model.number="checkoutPaymentPolicy.min_order_amount"
+                  :disabled="!can('payments.accounts_write')"
+                  class="ts-filter-input w-full font-latin font-extrabold text-sm">
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">لا يُسمح بإتمام أي طلب تقل قيمة منتجاته عن هذا المبلغ (الافتراضي 1,000 ر.ي).</p>
+              </div>
+
+              <div class="p-4 rounded-[18px] bg-amber-50/50 dark:bg-amber-900/10 border border-amber-300/60 space-y-2 md:col-span-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label class="font-extrabold text-amber-900 dark:text-amber-200">الحد الأعلى للدفع عند الاستلام (كاش)</label>
+                  <label class="inline-flex items-center gap-2 font-bold text-[11px] cursor-pointer">
+                    <input type="checkbox" x-model="checkoutPaymentPolicy.cod_max_enabled"
+                      :disabled="!can('payments.accounts_write')"
+                      class="accent-[#654321]">
+                    <span x-text="checkoutPaymentPolicy.cod_max_enabled ? 'مفعّل (تقييد الكاش)' : 'موقوف (كاش بدون سقف)'"></span>
+                  </label>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input type="number" min="0" step="500"
+                    x-model.number="checkoutPaymentPolicy.cod_max_amount"
+                    :disabled="!can('payments.accounts_write') || !checkoutPaymentPolicy.cod_max_enabled"
+                    class="ts-filter-input flex-1 min-w-[160px] font-latin font-extrabold text-sm disabled:opacity-50">
+                  <div x-show="can('payments.accounts_write') && checkoutPaymentPolicy.cod_max_enabled" class="flex flex-wrap gap-1.5">
+                    <button type="button" @click="checkoutPaymentPolicy.cod_max_amount = 5000"
+                      class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-latin">5,000</button>
+                    <button type="button" @click="checkoutPaymentPolicy.cod_max_amount = 10000"
+                      class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-latin">10,000</button>
+                    <button type="button" @click="checkoutPaymentPolicy.cod_max_amount = 20000"
+                      class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-latin">20,000</button>
+                    <button type="button" @click="checkoutPaymentPolicy.cod_max_amount = 50000"
+                      class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-latin">50,000</button>
+                  </div>
+                </div>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">إذا تجاوز إجمالي الطلب هذا المبلغ يُرفض خيار الكاش تلقائياً في التطبيق ويُطلب الدفع عبر البنوك أو المحافظ.</p>
+              </div>
+            </div>
+
+            <!-- Live Policy Rules Preview -->
+            <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+              <span x-show="Number(checkoutPaymentPolicy.min_order_amount || 0) > 0"
+                class="px-3 py-1 rounded-full bg-red-500/10 text-red-700 dark:text-red-300 border border-red-300/40"
+                x-text="`أقل من ${formatMoney(checkoutPaymentPolicy.min_order_amount)} ← مرفوض`"></span>
+              <span class="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-300/40"
+                x-text="checkoutPaymentPolicy.cod_max_enabled
+                  ? `من ${formatMoney(checkoutPaymentPolicy.min_order_amount)} حتى ${formatMoney(checkoutPaymentPolicy.cod_max_amount)} ← كاش + بنوك ومحافظ`
+                  : `من ${formatMoney(checkoutPaymentPolicy.min_order_amount)} فأكثر ← كاش + بنوك ومحافظ`"></span>
+              <span x-show="checkoutPaymentPolicy.cod_max_enabled && Number(checkoutPaymentPolicy.cod_max_amount || 0) > 0"
+                class="px-3 py-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-400/50"
+                x-text="`أكثر من ${formatMoney(checkoutPaymentPolicy.cod_max_amount)} ← بنوك ومحافظ فقط (لا يُقبل كاش)`"></span>
             </div>
           </div>
 

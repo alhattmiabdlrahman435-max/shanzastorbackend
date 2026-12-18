@@ -347,3 +347,85 @@ def compute_delivery_fee_split(
         "platform_fee_percent": round(max(0.0, 100.0 - driver_pct), 2),
         "split_source": source,
     }
+
+
+DEFAULT_MIN_ORDER_AMOUNT = 1000.0
+DEFAULT_COD_MAX_ENABLED = True
+DEFAULT_COD_MAX_AMOUNT = 5000.0
+
+
+def normalize_checkout_payment_policy(raw: Any) -> dict[str, Any]:
+    """Normalize checkout & COD limits into a clean canonical policy dict."""
+    data = raw if isinstance(raw, dict) else {}
+
+    def _safe_float(val: Any, fallback: float) -> float:
+        if val is None or val == "":
+            return fallback
+        try:
+            num = float(val)
+            return round(max(0.0, num), 2) if math.isfinite(num) else fallback
+        except (TypeError, ValueError):
+            return fallback
+
+    min_order = _safe_float(data.get("min_order_amount"), DEFAULT_MIN_ORDER_AMOUNT)
+    cod_enabled = (
+        bool(data["cod_max_enabled"])
+        if "cod_max_enabled" in data and data["cod_max_enabled"] is not None
+        else DEFAULT_COD_MAX_ENABLED
+    )
+    cod_max = _safe_float(data.get("cod_max_amount"), DEFAULT_COD_MAX_AMOUNT)
+    return {
+        "min_order_amount": min_order,
+        "cod_max_enabled": cod_enabled,
+        "cod_max_amount": cod_max,
+    }
+
+
+def load_checkout_payment_policy(db_mgr: Any, *, actor_id: str | None = None) -> dict[str, Any]:
+    """Load storefront checkout limits (min order amount & COD maximum cap) from store_settings."""
+    try:
+        row = db_mgr.query_one(
+            "SELECT value FROM public.store_settings WHERE key = 'checkout_payment_policy' LIMIT 1",
+            actor_id=actor_id,
+        )
+        val = row.get("value") if isinstance(row, dict) else None
+        if isinstance(val, dict):
+            return normalize_checkout_payment_policy(val)
+    except Exception:
+        pass
+    return normalize_checkout_payment_policy({})
+
+
+def validate_order_against_payment_policy(
+    *,
+    subtotal: float,
+    total: float,
+    payment_method: str,
+    policy: dict[str, Any],
+) -> str | None:
+    """Validate order amounts against storefront min-order and COD-cap rules.
+
+    Returns a clear Arabic error message if violated, or None when allowed.
+    """
+    norm = normalize_checkout_payment_policy(policy)
+    min_order = float(norm["min_order_amount"])
+    cod_enabled = bool(norm["cod_max_enabled"])
+    cod_max = float(norm["cod_max_amount"])
+
+    clean_subtotal = round(max(0.0, float(subtotal or 0.0)), 2)
+    clean_total = round(max(0.0, float(total or 0.0)), 2)
+    method = (payment_method or "").strip().lower()
+
+    if min_order > 0 and clean_subtotal < min_order:
+        return (
+            f"عذراً، الحد الأدنى لقيمة الطلب هو {min_order:,.0f} ر.ي "
+            f"(قيمة مشترياتك الحالية {clean_subtotal:,.0f} ر.ي)"
+        )
+
+    if method == "cash" and cod_enabled and cod_max > 0 and clean_total > cod_max:
+        return (
+            f"عذراً، الدفع عند الاستلام (كاش) غير متاح للطلبات التي تتجاوز {cod_max:,.0f} ر.ي. "
+            f"إجمالي طلبك {clean_total:,.0f} ر.ي؛ يرجى اختيار الدفع عبر البنوك أو المحافظ الإلكترونية."
+        )
+
+    return None
