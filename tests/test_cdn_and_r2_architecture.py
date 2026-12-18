@@ -419,3 +419,136 @@ def test_categories_short_edge_ttl_and_force_refresh_bypass() -> None:
         assert r3.status_code == 200
         assert [c["name"] for c in r3.json()["data"]] == ["ملابس نسائي"]
 
+
+@pytest.mark.skipif(db.mode != "postgres", reason="Requires live PostgreSQL connection")
+def test_r2_dashboard_control_center_and_batch_migrator_e2e() -> None:
+    import uuid
+
+    # Verify UI Control Center contracts
+    root = client.get("/")
+    assert root.status_code == 200
+    assert 'id="r2ControlCenterCard"' in root.text
+    assert "saveR2Settings()" in root.text
+    assert "startR2Migration()" in root.text
+
+    # Unauthenticated blocked
+    assert client.get("/api/settings/r2-storage").status_code == 401
+    assert client.put("/api/settings/r2-storage", json={}).status_code == 401
+    assert client.post("/api/settings/r2-storage/migrate", json={}).status_code == 401
+
+    admin_row = db.query_one("SELECT id, email, full_name FROM public.profiles WHERE role = 'super_admin' LIMIT 1")
+    assert admin_row is not None
+    admin_hdrs = _admin_headers(str(admin_row["id"]))
+
+    old_setting = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'")
+    test_fname = f"r2mig_{uuid.uuid4().hex[:8]}.png"
+    test_prod_id: str | None = None
+
+    class _FakeResp:
+        def __init__(self, status: int = 200):
+            self.status = status
+            self.headers = {"ETag": '"etag-test"'}
+
+        def read(self):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    uploaded_urls: list[tuple[str, str]] = []
+
+    def _fake_urlopen(req, timeout=20.0):
+        uploaded_urls.append((req.get_method(), req.full_url))
+        return _FakeResp(200)
+
+    try:
+        # 1. Save R2 settings dynamically from Dashboard (without Vercel Env Vars!)
+        with patch.object(up.urllib.request, "urlopen", side_effect=_fake_urlopen):
+            save_r = client.put(
+                "/api/settings/r2-storage",
+                headers=admin_hdrs,
+                json={
+                    "enabled": True,
+                    "r2_account_id": "48a63eb20a68b31cb839eefc21066f4f",
+                    "s3_bucket": "shanza-media",
+                    "s3_access_key_id": "test-r2-ak",
+                    "s3_secret_access_key": "super-secret-r2-key",
+                    "s3_public_base_url": "https://pub-shanza-test.r2.dev",
+                },
+            )
+            assert save_r.status_code == 200, save_r.text
+            assert save_r.json()["probe"]["reachable"] is True
+            assert save_r.json()["probe"]["source"] == "dashboard"
+
+        # 2. Secrets MUST NEVER leak from GET /api/settings/r2-storage or GET /api/settings
+        get_r = client.get("/api/settings/r2-storage", headers=admin_hdrs)
+        assert get_r.status_code == 200
+        d = get_r.json()["data"]
+        assert d["configured"] is True
+        assert d["source"] == "dashboard"
+        assert d["has_secret_key"] is True
+        assert "super-secret-r2-key" not in get_r.text
+
+        all_set = client.get("/api/settings", headers=admin_hdrs)
+        assert all_set.status_code == 200
+        assert "super-secret-r2-key" not in all_set.text
+
+        # 3. Seed a test image inside public.media_files + product referencing it
+        img_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (101, 67, 33)).save(img_buf, format="PNG")
+        up.save_media_to_postgres("product-images", test_fname, img_buf.getvalue(), ".png", is_private=False)
+
+        p_resp = client.post(
+            "/api/products",
+            headers=admin_hdrs,
+            json={
+                "name": f"منتج ترحيل R2 {test_fname}",
+                "price": 1500,
+                "stock": 5,
+                "thumbnail": f"/api/media/public/product-images/{test_fname}",
+                "images": [f"/api/media/public/product-images/{test_fname}"],
+                "is_active": True,
+            },
+        )
+        assert p_resp.status_code == 200, p_resp.text
+        test_prod_id = p_resp.json()["data"]["id"]
+
+        # 4. Run 1-Click Safe Batch Migration -> uploads to R2, verifies HEAD, rewrites product URL, prunes media_files row!
+        with patch.object(up.urllib.request, "urlopen", side_effect=_fake_urlopen):
+            mig_r = client.post(
+                "/api/settings/r2-storage/migrate",
+                headers=admin_hdrs,
+                json={"batch_size": 10, "optimize_webp": True, "prune_migrated": True},
+            )
+            assert mig_r.status_code == 200, mig_r.text
+            mb = mig_r.json()
+            assert mb["migrated"] >= 1
+            assert mb["failed"] == 0
+
+        # Confirm media_files row was pruned and product thumbnail rewritten to r2.dev!
+        still_in_pg = db.query_one(
+            "SELECT 1 FROM public.media_files WHERE bucket = 'product-images' AND filename = %s",
+            (test_fname,),
+        )
+        assert still_in_pg is None
+        prod_after = db.query_one("SELECT thumbnail FROM public.products WHERE id = %s", (test_prod_id,))
+        assert prod_after is not None
+        assert str(prod_after["thumbnail"]).startswith("https://pub-shanza-test.r2.dev/product-images/")
+    finally:
+        if test_prod_id:
+            db.execute("DELETE FROM public.products WHERE id = %s", (test_prod_id,))
+        db.execute("DELETE FROM public.media_files WHERE bucket = 'product-images' AND filename = %s", (test_fname,))
+        if old_setting is None:
+            db.execute("DELETE FROM public.store_settings WHERE key = 'r2_storage'")
+        else:
+            from backend.db import adapt_jsonb
+            db.execute(
+                "UPDATE public.store_settings SET value = %s WHERE key = 'r2_storage'",
+                (adapt_jsonb(old_setting["value"]),),
+            )
+        up.invalidate_runtime_s3_config()
+
+

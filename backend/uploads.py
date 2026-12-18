@@ -51,7 +51,83 @@ _EXT_MIME_TYPES: dict[str, str] = {
     ".gif": "image/gif",
 }
 _ENSURED_BUCKETS: set[str] = set()
+_RUNTIME_S3_CACHE: dict[str, object] = {"ts": 0.0, "cfg": None}
+_RUNTIME_S3_TTL_SECONDS = 20.0
 logger = logging.getLogger("shanza.uploads")
+
+
+def invalidate_runtime_s3_config() -> None:
+    _RUNTIME_S3_CACHE["ts"] = 0.0
+    _RUNTIME_S3_CACHE["cfg"] = None
+
+
+def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object]:
+    """Return active S3/R2 config: environment variables take priority, then dashboard store_settings['r2_storage']."""
+    if settings.s3_storage_enabled:
+        return {
+            "enabled": True,
+            "source": "env",
+            "endpoint_url": settings.s3_endpoint_url.rstrip("/"),
+            "bucket": settings.s3_bucket,
+            "access_key_id": settings.s3_access_key_id,
+            "secret_access_key": settings.s3_secret_access_key,
+            "region": settings.s3_region or "auto",
+            "public_base_url": settings.s3_public_base_url.rstrip("/"),
+            "r2_account_id": "",
+        }
+
+    now = time.monotonic()
+    cached = _RUNTIME_S3_CACHE.get("cfg")
+    if not bypass_cache and cached is not None and (now - float(_RUNTIME_S3_CACHE.get("ts") or 0.0)) < _RUNTIME_S3_TTL_SECONDS:
+        return dict(cached)  # type: ignore[arg-type]
+
+    cfg: dict[str, object] = {
+        "enabled": False,
+        "source": "none",
+        "endpoint_url": "",
+        "bucket": "",
+        "access_key_id": "",
+        "secret_access_key": "",
+        "region": "auto",
+        "public_base_url": "",
+        "r2_account_id": "",
+    }
+    try:
+        from backend.db import db
+
+        if db.mode == "postgres":
+            row = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'")
+            val = (row or {}).get("value")
+            if isinstance(val, dict):
+                r2_acc = str(val.get("r2_account_id") or "").strip()
+                endpoint = (
+                    str(val.get("s3_endpoint_url") or "").strip()
+                    or (f"https://{r2_acc}.r2.cloudflarestorage.com" if r2_acc else "")
+                ).rstrip("/")
+                bucket = str(val.get("s3_bucket") or "").strip()
+                ak = str(val.get("s3_access_key_id") or "").strip()
+                sk = str(val.get("s3_secret_access_key") or "").strip()
+                pub = str(val.get("s3_public_base_url") or "").strip().rstrip("/")
+                region = str(val.get("s3_region") or "auto").strip() or "auto"
+                is_on = val.get("enabled", True) is not False
+                ready = bool(is_on and endpoint and bucket and ak and sk)
+                cfg = {
+                    "enabled": ready,
+                    "source": "dashboard" if ready else "none",
+                    "endpoint_url": endpoint,
+                    "bucket": bucket,
+                    "access_key_id": ak,
+                    "secret_access_key": sk,
+                    "region": region,
+                    "public_base_url": pub,
+                    "r2_account_id": r2_acc,
+                }
+    except Exception:
+        logger.debug("Runtime R2 store_settings lookup skipped")
+
+    _RUNTIME_S3_CACHE["ts"] = now
+    _RUNTIME_S3_CACHE["cfg"] = dict(cfg)
+    return cfg
 
 
 async def stream_read_upload(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -387,14 +463,16 @@ def _s3_build_signed_headers(
     payload: bytes = b"",
     extra_headers: dict[str, str] | None = None,
     query_params: dict[str, str] | None = None,
+    s3_cfg: dict[str, object] | None = None,
 ) -> tuple[str, dict[str, str]]:
-    endpoint = settings.s3_endpoint_url.rstrip("/")
+    cfg = s3_cfg or resolve_runtime_s3_config()
+    endpoint = str(cfg.get("endpoint_url") or "").rstrip("/")
     parsed = urlparse(endpoint)
     host = parsed.netloc
     now = datetime.now(timezone.utc)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     date_stamp = now.strftime("%Y%m%d")
-    region = settings.s3_region or "auto"
+    region = str(cfg.get("region") or "auto")
     payload_hash = hashlib.sha256(payload).hexdigest()
 
     headers_lower: dict[str, str] = {
@@ -423,10 +501,10 @@ def _s3_build_signed_headers(
         f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
         f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
     )
-    signing_key = _s3_signing_key(settings.s3_secret_access_key, date_stamp, region)
+    signing_key = _s3_signing_key(str(cfg.get("secret_access_key") or ""), date_stamp, region)
     signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
     auth_header = (
-        f"AWS4-HMAC-SHA256 Credential={settings.s3_access_key_id}/{credential_scope}, "
+        f"AWS4-HMAC-SHA256 Credential={cfg.get('access_key_id')}/{credential_scope}, "
         f"SignedHeaders={signed_headers}, Signature={signature}"
     )
 
@@ -444,22 +522,31 @@ def _s3_build_signed_headers(
     return url, out_headers
 
 
-def _s3_object_uri(object_key: str = "") -> str:
-    parsed = urlparse(settings.s3_endpoint_url.rstrip("/"))
+def _s3_object_uri(object_key: str = "", *, s3_cfg: dict[str, object] | None = None) -> str:
+    cfg = s3_cfg or resolve_runtime_s3_config()
+    parsed = urlparse(str(cfg.get("endpoint_url") or "").rstrip("/"))
     base_path = parsed.path.rstrip("/")
-    bucket_seg = quote(settings.s3_bucket, safe="")
+    bucket_seg = quote(str(cfg.get("bucket") or ""), safe="")
     clean_key = object_key.lstrip("/")
     if clean_key:
         return f"{base_path}/{bucket_seg}/{quote(clean_key, safe='/')}"
     return f"{base_path}/{bucket_seg}"
 
 
-def _s3_upload_object(bucket: str, filename: str, content: bytes, ext: str) -> None:
+def _s3_upload_object(
+    bucket: str,
+    filename: str,
+    content: bytes,
+    ext: str,
+    *,
+    s3_cfg: dict[str, object] | None = None,
+) -> None:
     """Upload object to Cloudflare R2 / S3 with Edge CDN Cache-Control via pure stdlib SigV4."""
+    cfg = s3_cfg or resolve_runtime_s3_config()
     mime = _EXT_MIME_TYPES.get(ext.lower(), "application/octet-stream")
     is_private = bucket in PRIVATE_BUCKETS
     cache_control = "private, no-store" if is_private else "public, max-age=31536000, immutable"
-    uri = _s3_object_uri(f"{bucket}/{filename}")
+    uri = _s3_object_uri(f"{bucket}/{filename}", s3_cfg=cfg)
     url, req_headers = _s3_build_signed_headers(
         "PUT",
         uri,
@@ -468,6 +555,7 @@ def _s3_upload_object(bucket: str, filename: str, content: bytes, ext: str) -> N
             "Content-Type": mime,
             "Cache-Control": cache_control,
         },
+        s3_cfg=cfg,
     )
     req = urllib.request.Request(url, data=content, method="PUT", headers=req_headers)
     try:
@@ -480,15 +568,16 @@ def _s3_upload_object(bucket: str, filename: str, content: bytes, ext: str) -> N
         raise HTTPException(status_code=502, detail="تعذر حفظ الصورة في تخزين S3/R2") from exc
 
 
-def s3_head_object(bucket: str, filename: str) -> bool:
+def s3_head_object(bucket: str, filename: str, *, s3_cfg: dict[str, object] | None = None) -> bool:
     """Check whether an object already exists in R2/S3."""
-    if not settings.s3_storage_enabled:
+    cfg = s3_cfg or resolve_runtime_s3_config()
+    if not cfg.get("enabled"):
         return False
     clean_name = _is_safe_media_segment(bucket, filename)
     if not clean_name:
         return False
-    uri = _s3_object_uri(f"{bucket}/{clean_name}")
-    url, req_headers = _s3_build_signed_headers("HEAD", uri, payload=b"")
+    uri = _s3_object_uri(f"{bucket}/{clean_name}", s3_cfg=cfg)
+    url, req_headers = _s3_build_signed_headers("HEAD", uri, payload=b"", s3_cfg=cfg)
     req = urllib.request.Request(url, method="HEAD", headers=req_headers)
     try:
         with urllib.request.urlopen(req, timeout=10.0) as resp:
@@ -502,15 +591,16 @@ def s3_head_object(bucket: str, filename: str) -> bool:
         return False
 
 
-def s3_get_object(bucket: str, filename: str) -> dict[str, object] | None:
+def s3_get_object(bucket: str, filename: str, *, s3_cfg: dict[str, object] | None = None) -> dict[str, object] | None:
     """Fetch an object from Cloudflare R2 / S3 for proxied delivery or fallback."""
-    if not settings.s3_storage_enabled:
+    cfg = s3_cfg or resolve_runtime_s3_config()
+    if not cfg.get("enabled"):
         return None
     clean_name = _is_safe_media_segment(bucket, filename)
     if not clean_name:
         return None
-    uri = _s3_object_uri(f"{bucket}/{clean_name}")
-    url, req_headers = _s3_build_signed_headers("GET", uri, payload=b"")
+    uri = _s3_object_uri(f"{bucket}/{clean_name}", s3_cfg=cfg)
+    url, req_headers = _s3_build_signed_headers("GET", uri, payload=b"", s3_cfg=cfg)
     req = urllib.request.Request(url, method="GET", headers=req_headers)
     try:
         with urllib.request.urlopen(req, timeout=15.0) as resp:
@@ -536,15 +626,16 @@ def s3_get_object(bucket: str, filename: str) -> dict[str, object] | None:
         return None
 
 
-def s3_delete_object(bucket: str, filename: str) -> bool:
+def s3_delete_object(bucket: str, filename: str, *, s3_cfg: dict[str, object] | None = None) -> bool:
     """Best-effort delete object from R2/S3."""
-    if not settings.s3_storage_enabled:
+    cfg = s3_cfg or resolve_runtime_s3_config()
+    if not cfg.get("enabled"):
         return False
     clean_name = _is_safe_media_segment(bucket, filename)
     if not clean_name:
         return False
-    uri = _s3_object_uri(f"{bucket}/{clean_name}")
-    url, req_headers = _s3_build_signed_headers("DELETE", uri, payload=b"")
+    uri = _s3_object_uri(f"{bucket}/{clean_name}", s3_cfg=cfg)
+    url, req_headers = _s3_build_signed_headers("DELETE", uri, payload=b"", s3_cfg=cfg)
     req = urllib.request.Request(url, method="DELETE", headers=req_headers)
     try:
         with urllib.request.urlopen(req, timeout=10.0) as resp:
@@ -553,24 +644,28 @@ def s3_delete_object(bucket: str, filename: str) -> bool:
         return False
 
 
-def check_r2_storage_health() -> dict[str, object]:
+def check_r2_storage_health(*, bypass_cache: bool = True) -> dict[str, object]:
     """Verify Cloudflare R2 / S3 configuration and live bucket reachability."""
+    cfg = resolve_runtime_s3_config(bypass_cache=bypass_cache)
+    enabled = bool(cfg.get("enabled"))
     info: dict[str, object] = {
-        "configured": settings.s3_storage_enabled,
-        "backend": settings.media_storage_backend,
-        "bucket": settings.s3_bucket or None,
-        "public_cdn_configured": bool(settings.s3_public_base_url),
+        "configured": enabled,
+        "source": str(cfg.get("source") or "none"),
+        "backend": "s3" if enabled else settings.media_storage_backend,
+        "bucket": str(cfg.get("bucket") or "") or None,
+        "public_cdn_configured": bool(cfg.get("public_base_url")),
         "webp_optimization": getattr(settings, "media_webp_optimize", True),
         "reachable": False,
     }
-    if not settings.s3_storage_enabled:
+    if not enabled:
         return info
-    uri = _s3_object_uri("")
+    uri = _s3_object_uri("", s3_cfg=cfg)
     url, req_headers = _s3_build_signed_headers(
         "GET",
         uri,
         payload=b"",
         query_params={"list-type": "2", "max-keys": "1"},
+        s3_cfg=cfg,
     )
     req = urllib.request.Request(url, method="GET", headers=req_headers)
     try:
@@ -586,24 +681,25 @@ def check_r2_storage_health() -> dict[str, object]:
 
 
 def create_s3_presigned_url(bucket: str, filename: str, ttl_seconds: int = 86400) -> str | None:
-    if not settings.s3_storage_enabled:
+    cfg = resolve_runtime_s3_config()
+    if not cfg.get("enabled"):
         return None
     clean_name = Path(filename).name
-    parsed = urlparse(settings.s3_endpoint_url.rstrip("/"))
+    parsed = urlparse(str(cfg.get("endpoint_url") or "").rstrip("/"))
     host = parsed.netloc
     base_path = parsed.path.rstrip("/")
     object_key = f"{bucket}/{clean_name}"
-    canonical_uri = f"{base_path}/{quote(settings.s3_bucket, safe='')}/{quote(object_key, safe='/')}"
+    canonical_uri = f"{base_path}/{quote(str(cfg.get('bucket') or ''), safe='')}/{quote(object_key, safe='/')}"
     now = datetime.now(timezone.utc)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     date_stamp = now.strftime("%Y%m%d")
-    region = settings.s3_region or "auto"
+    region = str(cfg.get("region") or "auto")
     expires = max(60, min(604800, ttl_seconds))
     credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
 
     query_params = {
         "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
-        "X-Amz-Credential": f"{settings.s3_access_key_id}/{credential_scope}",
+        "X-Amz-Credential": f"{cfg.get('access_key_id')}/{credential_scope}",
         "X-Amz-Date": amz_date,
         "X-Amz-Expires": str(expires),
         "X-Amz-SignedHeaders": "host",
@@ -614,7 +710,7 @@ def create_s3_presigned_url(bucket: str, filename: str, ttl_seconds: int = 86400
         f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
         f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
     )
-    signing_key = _s3_signing_key(settings.s3_secret_access_key, date_stamp, region)
+    signing_key = _s3_signing_key(str(cfg.get("secret_access_key") or ""), date_stamp, region)
     signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{parsed.scheme}://{host}{canonical_uri}?{canonical_qs}&X-Amz-Signature={signature}"
 
@@ -700,13 +796,14 @@ def sign_media_url(raw_url: str | None, default_bucket: str = "payment-receipts"
 
 
 def save_validated_image(bucket: str, content: bytes, filename: str | None) -> dict[str, str]:
-    """Validate and save image to PostgreSQL (persistent), Supabase Storage, or local directory."""
+    """Validate and save image to Cloudflare R2/S3 (env or dashboard config), PostgreSQL, Supabase, or local."""
     clean_bucket = bucket if bucket in ALLOWED_UPLOAD_BUCKETS else "general"
     sanitized_bytes, safe_ext = validate_and_sanitize_image(content, filename)
     out_filename = f"{uuid.uuid4().hex}{safe_ext}"
 
-    if settings.media_storage_backend == "s3" and settings.s3_storage_enabled:
-        _s3_upload_object(clean_bucket, out_filename, sanitized_bytes, safe_ext)
+    s3_cfg = resolve_runtime_s3_config()
+    if s3_cfg.get("enabled"):
+        _s3_upload_object(clean_bucket, out_filename, sanitized_bytes, safe_ext, s3_cfg=s3_cfg)
         if clean_bucket in PRIVATE_BUCKETS:
             storage_ref = f"{S3_PRIVATE_PREFIX}{clean_bucket}/{out_filename}"
             signed_url = create_s3_presigned_url(clean_bucket, out_filename) or build_signed_private_url(
@@ -719,9 +816,9 @@ def save_validated_image(bucket: str, content: bytes, filename: str | None) -> d
                 "url": signed_url,
                 "path": storage_ref,
             }
-        if settings.s3_public_base_url:
-            public_base = settings.s3_public_base_url.rstrip("/")
-            public_url = f"{public_base}/{clean_bucket}/{out_filename}"
+        pub_base = str(s3_cfg.get("public_base_url") or "").rstrip("/")
+        if pub_base:
+            public_url = f"{pub_base}/{clean_bucket}/{out_filename}"
         else:
             public_url = f"{PUBLIC_MEDIA_URL_PREFIX}{clean_bucket}/{out_filename}"
         return {

@@ -26,13 +26,20 @@ from backend.security import StaffPrincipal, extract_token, get_current_staff, d
 from backend.uploads import (
     ALLOWED_UPLOAD_BUCKETS,
     PRIVATE_BUCKETS,
+    PUBLIC_MEDIA_URL_PREFIX,
+    S3_PRIVATE_PREFIX,
+    _s3_upload_object,
     check_r2_storage_health,
+    invalidate_runtime_s3_config,
     load_media_from_postgres,
     resolve_private_media_path,
     resolve_public_media_path,
+    resolve_runtime_s3_config,
     s3_get_object,
+    s3_head_object,
     save_validated_image,
     stream_read_upload,
+    validate_and_sanitize_image,
     verify_private_media_signature,
 )
 
@@ -106,11 +113,16 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
     media_mb = round(media_bytes / (1024 * 1024), 2)
     neon_usage_pct = round(min(100.0, (db_size_mb / neon_quota_mb) * 100), 1) if neon_quota_mb > 0 else 0.0
 
+    s3_cfg = resolve_runtime_s3_config(bypass_cache=probe_r2)
+    r2_ready = bool(s3_cfg.get("enabled"))
+    effective_backend = "s3" if r2_ready else settings.media_storage_backend
+
     storage_info: dict[str, Any] = {
-        "backend": settings.media_storage_backend,
-        "r2_configured": settings.s3_storage_enabled,
-        "r2_bucket": settings.s3_bucket or None,
-        "r2_public_cdn_url": settings.s3_public_base_url or None,
+        "backend": effective_backend,
+        "r2_configured": r2_ready,
+        "r2_source": str(s3_cfg.get("source") or "none"),
+        "r2_bucket": str(s3_cfg.get("bucket") or "") or None,
+        "r2_public_cdn_url": str(s3_cfg.get("public_base_url") or "") or None,
         "r2_free_quota_gb": settings.r2_free_quota_gb,
         "webp_optimization": settings.media_webp_optimize,
         "cdn_base_url": settings.cdn_base_url or None,
@@ -123,10 +135,10 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
         "pg_media_files_mb": media_mb,
         "customers_count": customers_count,
         "active_products_count": active_products_count,
-        "migration_recommended": bool(media_count > 0 and settings.s3_storage_enabled),
+        "migration_recommended": bool(media_count > 0 and r2_ready),
     }
     if probe_r2:
-        storage_info["r2_probe"] = check_r2_storage_health()
+        storage_info["r2_probe"] = check_r2_storage_health(bypass_cache=True)
 
     return {
         "storage": storage_info,
@@ -177,12 +189,15 @@ def list_settings(staff: StaffPrincipal = Depends(require_permission("settings.r
 
 
 _OTP_SECRET_KEYS = {"smtp_pass", "telegram_bot_token", "whatsapp_gateway_token", "resend_api_key"}
+_R2_SECRET_KEYS = {"s3_secret_access_key", "secret_access_key"}
 
 
 def _scrub_audit_setting(key: str, data: Any) -> Any:
-    if key != "otp_channels" or not isinstance(data, dict):
-        return data
-    return {k: ("***" if k in _OTP_SECRET_KEYS and v else v) for k, v in data.items()}
+    if key == "otp_channels" and isinstance(data, dict):
+        return {k: ("***" if k in _OTP_SECRET_KEYS and v else v) for k, v in data.items()}
+    if key == "r2_storage" and isinstance(data, dict):
+        return {k: ("***" if k in _R2_SECRET_KEYS and v else v) for k, v in data.items()}
+    return data
 
 
 def _probe_whatsapp_gateway_health(gateway_url: str, timeout: float = 5.0) -> dict[str, Any]:
@@ -320,6 +335,263 @@ def test_otp_delivery(
     )
 
 
+@router.get("/settings/r2-storage")
+def get_r2_storage_settings(
+    probe: bool = Query(default=False),
+    staff: StaffPrincipal = Depends(require_permission("settings.read")),
+) -> dict:
+    """Return masked Cloudflare R2 / S3 configuration (env or dashboard) plus DB media migration stats."""
+    row = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'", actor_id=staff.id)
+    stored = row.get("value") if row and isinstance(row.get("value"), dict) else {}
+    s3_cfg = resolve_runtime_s3_config(bypass_cache=True)
+    telemetry = _collect_storage_and_cache_telemetry(probe_r2=probe)
+
+    return {
+        "success": True,
+        "data": {
+            "source": str(s3_cfg.get("source") or "none"),
+            "configured": bool(s3_cfg.get("enabled")),
+            "env_locked": settings.s3_storage_enabled,
+            "enabled": stored.get("enabled", True) is not False,
+            "r2_account_id": str(stored.get("r2_account_id") or ""),
+            "s3_endpoint_url": str(stored.get("s3_endpoint_url") or (s3_cfg.get("endpoint_url") if settings.s3_storage_enabled else "")),
+            "s3_bucket": str(stored.get("s3_bucket") or s3_cfg.get("bucket") or ""),
+            "s3_access_key_id": str(stored.get("s3_access_key_id") or (s3_cfg.get("access_key_id") if settings.s3_storage_enabled else "")),
+            "has_secret_key": bool(stored.get("s3_secret_access_key") or settings.s3_secret_access_key),
+            "s3_public_base_url": str(stored.get("s3_public_base_url") or s3_cfg.get("public_base_url") or ""),
+            "s3_region": str(stored.get("s3_region") or s3_cfg.get("region") or "auto"),
+            "pg_media_files_count": telemetry["storage"]["pg_media_files_count"],
+            "pg_media_files_mb": telemetry["storage"]["pg_media_files_mb"],
+            "db_size_mb": telemetry["storage"]["db_size_mb"],
+            "r2_probe": telemetry["storage"].get("r2_probe"),
+        },
+    }
+
+
+@router.put("/settings/r2-storage")
+def save_r2_storage_settings(
+    payload: dict[str, Any] = Body(...),
+    staff: StaffPrincipal = Depends(require_permission("settings.write")),
+) -> dict:
+    """Save Cloudflare R2 / S3 credentials safely in store_settings, activate instantly, and probe connectivity."""
+    old_row = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'", actor_id=staff.id)
+    old_val = old_row.get("value") if old_row and isinstance(old_row.get("value"), dict) else {}
+
+    r2_acc = str(payload.get("r2_account_id") or "").strip()
+    custom_endpoint = str(payload.get("s3_endpoint_url") or "").strip().rstrip("/")
+    if not custom_endpoint and r2_acc:
+        custom_endpoint = f"https://{r2_acc}.r2.cloudflarestorage.com"
+    if custom_endpoint and not custom_endpoint.startswith(("https://", "http://")):
+        raise HTTPException(status_code=400, detail="رابط Endpoint يجب أن يبدأ بـ https://")
+
+    bucket = str(payload.get("s3_bucket") or "").strip()
+    ak = str(payload.get("s3_access_key_id") or "").strip()
+    raw_sk = str(payload.get("s3_secret_access_key") or "").strip()
+    clear_secret = bool(payload.get("clear_secret"))
+    if clear_secret:
+        sk = ""
+    elif raw_sk and raw_sk != "***":
+        sk = raw_sk
+    else:
+        sk = str(old_val.get("s3_secret_access_key") or "").strip()
+
+    pub = str(payload.get("s3_public_base_url") or "").strip().rstrip("/")
+    if pub and not pub.startswith(("https://", "http://")):
+        raise HTTPException(status_code=400, detail="رابط النطاق العام r2.dev يجب أن يبدأ بـ https://")
+    region = str(payload.get("s3_region") or "auto").strip() or "auto"
+    enabled = payload.get("enabled", True) is not False
+
+    if enabled and (not custom_endpoint or not bucket or not ak or not sk):
+        raise HTTPException(
+            status_code=400,
+            detail="يرجى تعبئة R2 Account ID (أو Endpoint) واسم الحاوية (Bucket) و Access Key ID و Secret Access Key لتفعيل التخزين السحابي.",
+        )
+
+    new_val = {
+        "enabled": enabled,
+        "r2_account_id": r2_acc,
+        "s3_endpoint_url": custom_endpoint,
+        "s3_bucket": bucket,
+        "s3_access_key_id": ak,
+        "s3_secret_access_key": sk,
+        "s3_public_base_url": pub,
+        "s3_region": region,
+    }
+    db.execute(
+        """
+        INSERT INTO public.store_settings (key, value, description, updated_by, updated_at)
+        VALUES ('r2_storage', %s, 'Cloudflare R2 / S3 Object Storage runtime configuration', %s, NOW())
+        ON CONFLICT (key) DO UPDATE SET
+          value = EXCLUDED.value,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()
+        """,
+        (adapt_jsonb(new_val), staff.id),
+        actor_id=staff.id,
+    )
+    invalidate_runtime_s3_config()
+    db.audit(
+        staff.id,
+        "setting.r2_storage_updated",
+        "store_setting",
+        "r2_storage",
+        old_data=_scrub_audit_setting("r2_storage", old_val),
+        new_data=_scrub_audit_setting("r2_storage", new_val),
+    )
+
+    probe_result = check_r2_storage_health(bypass_cache=True)
+    return {
+        "success": True,
+        "probe": probe_result,
+        "message": (
+            "تم حفظ إعدادات Cloudflare R2 والتحقق من الاتصال بنجاح!"
+            if probe_result.get("reachable")
+            else (
+                "تم حفظ الإعدادات ولكن تعذر الوصول إلى الحاوية حالياً — تحقق من المفاتيح وصلاحية Object Read & Write."
+                if enabled
+                else "تم إيقاف التخزين السحابي R2 والعودة إلى التخزين الاحتياطي."
+            )
+        ),
+    }
+
+
+@router.post("/settings/r2-storage/migrate")
+def migrate_pg_media_batch_to_r2(
+    payload: dict[str, Any] = Body(default={}),
+    staff: StaffPrincipal = Depends(require_permission("settings.write")),
+) -> dict:
+    """Safely migrate a batch of images from public.media_files into Cloudflare R2/S3 with HEAD verification."""
+    from pathlib import Path
+    from deploy.migrate_media_to_r2 import (
+        build_r2_target_reference,
+        collect_media_url_aliases,
+        rewrite_database_media_references,
+    )
+
+    s3_cfg = resolve_runtime_s3_config(bypass_cache=True)
+    if not s3_cfg.get("enabled"):
+        raise HTTPException(
+            status_code=400,
+            detail="يرجى ضبط وتفعيل إعدادات Cloudflare R2 أولاً قبل بدء ترحيل الصور.",
+        )
+
+    probe = check_r2_storage_health(bypass_cache=True)
+    if not probe.get("reachable"):
+        raise HTTPException(
+            status_code=502,
+            detail=f"تعذر الاتصال بحاوية R2 ({probe.get('error') or 'غير متاح'}) — لن يتم حذف أي صورة من قاعدة البيانات.",
+        )
+
+    batch_size = max(1, min(30, int(payload.get("batch_size") or 15)))
+    optimize_webp = payload.get("optimize_webp", True) is not False
+    prune_migrated = payload.get("prune_migrated", True) is not False
+    public_base = str(s3_cfg.get("public_base_url") or "").strip().rstrip("/")
+
+    rows = db.query(
+        """
+        SELECT bucket, filename, content_type, is_private, size_bytes, data
+        FROM public.media_files
+        ORDER BY size_bytes DESC, created_at ASC
+        LIMIT %s
+        """,
+        (batch_size,),
+        actor_id=staff.id,
+    )
+
+    migrated = 0
+    failed = 0
+    reclaimed_bytes = 0
+    errors: list[str] = []
+    url_map: dict[str, str] = {}
+    migrated_keys: list[tuple[str, str]] = []
+
+    for row in rows:
+        bucket = str(row["bucket"])
+        orig_filename = str(row["filename"])
+        raw_bytes = bytes(row["data"])
+        orig_size = int(row.get("size_bytes") or len(raw_bytes))
+        orig_ext = Path(orig_filename).suffix.lower() or ".webp"
+        out_filename = orig_filename
+        upload_bytes = raw_bytes
+        upload_ext = orig_ext
+
+        try:
+            if optimize_webp and orig_ext in {".jpg", ".jpeg", ".png"}:
+                try:
+                    opt_bytes, opt_ext = validate_and_sanitize_image(raw_bytes, orig_filename, force_webp=True)
+                    if opt_bytes and len(opt_bytes) < len(raw_bytes):
+                        upload_bytes = opt_bytes
+                        upload_ext = opt_ext
+                        out_filename = f"{Path(orig_filename).stem}{opt_ext}"
+                except Exception:
+                    upload_bytes = raw_bytes
+                    upload_ext = orig_ext
+                    out_filename = orig_filename
+
+            _s3_upload_object(bucket, out_filename, upload_bytes, upload_ext, s3_cfg=s3_cfg)
+            if not s3_head_object(bucket, out_filename, s3_cfg=s3_cfg):
+                failed += 1
+                errors.append(f"{bucket}/{orig_filename}: فشل التحقق بعد الرفع")
+                continue
+
+            target_ref, _ = build_r2_target_reference(bucket, out_filename, public_base_url=public_base)
+            url_map.update(collect_media_url_aliases(bucket, orig_filename, target_ref))
+            if out_filename != orig_filename:
+                url_map.update(collect_media_url_aliases(bucket, out_filename, target_ref))
+
+            migrated += 1
+            reclaimed_bytes += orig_size
+            migrated_keys.append((bucket, orig_filename))
+        except Exception as exc:
+            failed += 1
+            errors.append(f"{bucket}/{orig_filename}: {exc}")
+
+    url_updates = 0
+    if migrated_keys:
+        with db.transaction(actor_id=staff.id) as conn:
+            if url_map:
+                url_updates = rewrite_database_media_references(conn, url_map)
+            if prune_migrated:
+                for bkt, fname in migrated_keys:
+                    conn.execute(
+                        "DELETE FROM public.media_files WHERE bucket = %s AND filename = %s",
+                        (bkt, fname),
+                    )
+        invalidate_storefront_cache()
+        db.audit(
+            staff.id,
+            "storage.r2_batch_migrated",
+            "media_files",
+            None,
+            new_data={
+                "migrated": migrated,
+                "failed": failed,
+                "pruned": prune_migrated,
+                "reclaimed_mb": round(reclaimed_bytes / (1024 * 1024), 2),
+                "url_updates": url_updates,
+            },
+        )
+
+    rem_row = db.query_one(
+        "SELECT COUNT(*)::int AS cnt, COALESCE(SUM(size_bytes), 0)::bigint AS bytes FROM public.media_files",
+        actor_id=staff.id,
+    ) or {}
+    remaining_count = int(rem_row.get("cnt") or 0)
+    remaining_mb = round(int(rem_row.get("bytes") or 0) / (1024 * 1024), 2)
+
+    return {
+        "success": True,
+        "migrated": migrated,
+        "failed": failed,
+        "url_updates": url_updates,
+        "reclaimed_mb": round(reclaimed_bytes / (1024 * 1024), 2),
+        "remaining_in_db": remaining_count,
+        "remaining_mb": remaining_mb,
+        "done": remaining_count == 0 or (migrated == 0 and failed > 0),
+        "errors": errors[:10],
+    }
+
+
 @router.put("/settings/{key}")
 def update_setting(
     key: str,
@@ -451,13 +723,14 @@ def serve_public_media(bucket: str, filename: str, request: Request) -> Response
     if filepath:
         return FileResponse(path=str(filepath), headers=cache_headers)
 
+    s3_cfg = resolve_runtime_s3_config()
     media_obj = None
-    if settings.s3_storage_enabled and settings.media_storage_backend == "s3":
+    if settings.s3_storage_enabled:
         media_obj = s3_get_object(bucket, filename)
+    elif s3_cfg.get("enabled"):
+        media_obj = s3_get_object(bucket, filename, s3_cfg=s3_cfg)
     if media_obj is None:
         media_obj = load_media_from_postgres(bucket, filename)
-    if media_obj is None and settings.s3_storage_enabled and settings.media_storage_backend != "s3":
-        media_obj = s3_get_object(bucket, filename)
 
     if media_obj and not media_obj.get("is_private"):
         headers = dict(cache_headers)
@@ -515,13 +788,14 @@ def serve_private_media(
     if filepath:
         return FileResponse(path=str(filepath), headers=private_headers)
 
+    s3_cfg = resolve_runtime_s3_config()
     media_obj = None
-    if settings.s3_storage_enabled and settings.media_storage_backend == "s3":
+    if settings.s3_storage_enabled:
         media_obj = s3_get_object(bucket, filename)
+    elif s3_cfg.get("enabled"):
+        media_obj = s3_get_object(bucket, filename, s3_cfg=s3_cfg)
     if media_obj is None:
         media_obj = load_media_from_postgres(bucket, filename)
-    if media_obj is None and settings.s3_storage_enabled and settings.media_storage_backend != "s3":
-        media_obj = s3_get_object(bucket, filename)
 
     if media_obj:
         return Response(

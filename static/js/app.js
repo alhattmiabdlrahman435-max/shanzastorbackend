@@ -394,6 +394,28 @@ function shanzaApp() {
     allProductsPicker: [],
     systemStatus: null,
     systemActionBusy: false,
+    r2Status: null,
+    r2Busy: false,
+    r2Form: {
+      enabled: true,
+      r2_account_id: '',
+      s3_endpoint_url: '',
+      s3_bucket: 'shanza-media',
+      s3_access_key_id: '',
+      s3_secret_access_key: '',
+      s3_public_base_url: '',
+      s3_region: 'auto',
+      clear_secret: false,
+    },
+    r2Migrate: {
+      running: false,
+      totalStart: 0,
+      migrated: 0,
+      failed: 0,
+      reclaimedMb: 0,
+      remaining: 0,
+      errors: [],
+    },
     showProfileModal: false,
     profileForm: { full_name: '', phone: '', avatar_url: '' },
     passwordForm: { current_password: '', new_password: '' },
@@ -5091,14 +5113,16 @@ function shanzaApp() {
         settings: this.can('settings.read') ? this.api('/api/settings') : Promise.resolve(null),
         otpStatus: this.can('settings.read') ? this.api('/api/settings/otp-channels/status') : Promise.resolve(null),
         system: this.can('settings.read') ? this.api('/api/system/status') : Promise.resolve(null),
+        r2: this.can('settings.read') ? this.api('/api/settings/r2-storage') : Promise.resolve(null),
         staff: this.can('staff.read') ? this.api('/api/staff') : Promise.resolve(null),
         audit: this.can('audit.read') ? this.api(`/api/audit-logs?page=${this.auditPagination.page}`) : Promise.resolve(null),
       };
 
-      const [setRes, otpRes, sysRes, staffRes, auditRes] = await Promise.allSettled([
+      const [setRes, otpRes, sysRes, r2Res, staffRes, auditRes] = await Promise.allSettled([
         tasks.settings,
         tasks.otpStatus,
         tasks.system,
+        tasks.r2,
         tasks.staff,
         tasks.audit,
       ]);
@@ -5106,6 +5130,7 @@ function shanzaApp() {
       if (otpRes.status === 'fulfilled' && otpRes.value) this.otpStatus = otpRes.value.data;
       this.syncOtpFormFromSettings();
       if (sysRes.status === 'fulfilled' && sysRes.value) this.systemStatus = sysRes.value.data;
+      if (r2Res.status === 'fulfilled' && r2Res.value) this.syncR2FormFromApi(r2Res.value.data);
       if (staffRes.status === 'fulfilled' && staffRes.value) {
         this.staffList = staffRes.value.data || [];
         if (Array.isArray(staffRes.value.permissions_catalog)) {
@@ -5350,6 +5375,107 @@ function shanzaApp() {
 
     async saveStaffEdit() {
       await this.saveStaffForm();
+    },
+
+    syncR2FormFromApi(data) {
+      if (!data) return;
+      this.r2Status = data;
+      this.r2Form = {
+        enabled: data.enabled !== false,
+        r2_account_id: data.r2_account_id || '',
+        s3_endpoint_url: data.s3_endpoint_url || '',
+        s3_bucket: data.s3_bucket || 'shanza-media',
+        s3_access_key_id: data.s3_access_key_id || '',
+        s3_secret_access_key: '',
+        s3_public_base_url: data.s3_public_base_url || '',
+        s3_region: data.s3_region || 'auto',
+        clear_secret: false,
+      };
+    },
+
+    async saveR2Settings() {
+      this.r2Busy = true;
+      try {
+        const f = this.r2Form;
+        const enteredSecret = String(f.s3_secret_access_key || '').trim();
+        const secretPayload = f.clear_secret
+          ? ''
+          : (enteredSecret || (this.r2Status?.has_secret_key ? '***' : ''));
+        const res = await this.api('/api/settings/r2-storage', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: Boolean(f.enabled),
+            r2_account_id: String(f.r2_account_id || '').trim(),
+            s3_endpoint_url: String(f.s3_endpoint_url || '').trim(),
+            s3_bucket: String(f.s3_bucket || '').trim(),
+            s3_access_key_id: String(f.s3_access_key_id || '').trim(),
+            s3_secret_access_key: secretPayload,
+            s3_public_base_url: String(f.s3_public_base_url || '').trim(),
+            s3_region: String(f.s3_region || 'auto').trim() || 'auto',
+            clear_secret: Boolean(f.clear_secret),
+          }),
+        });
+        const ok = Boolean(res?.probe?.reachable);
+        this.showToast(res.message || (ok ? 'تم الربط بنجاح' : 'تم الحفظ'), ok ? 'success' : 'warning');
+        await Promise.all([
+          this.refreshSystemStatus(true),
+          this.api('/api/settings/r2-storage?probe=true').then((r) => this.syncR2FormFromApi(r.data)).catch(() => {}),
+        ]);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.r2Busy = false;
+      }
+    },
+
+    async startR2Migration() {
+      const startCount = Number(this.systemStatus?.storage?.pg_media_files_count || this.r2Status?.pg_media_files_count || 0);
+      if (startCount <= 0) {
+        this.showToast('لا توجد صور مخزنة داخل قاعدة Neon تحتاج ترحيل حالياً', 'success');
+        return;
+      }
+      this.r2Migrate = {
+        running: true,
+        totalStart: startCount,
+        migrated: 0,
+        failed: 0,
+        reclaimedMb: 0,
+        remaining: startCount,
+        errors: [],
+      };
+      try {
+        let safetyLoops = 0;
+        while (safetyLoops < 50) {
+          safetyLoops += 1;
+          const res = await this.api('/api/settings/r2-storage/migrate', {
+            method: 'POST',
+            body: JSON.stringify({ batch_size: 15, optimize_webp: true, prune_migrated: true }),
+          });
+          this.r2Migrate.migrated += Number(res.migrated || 0);
+          this.r2Migrate.failed += Number(res.failed || 0);
+          this.r2Migrate.reclaimedMb = Math.round((this.r2Migrate.reclaimedMb + Number(res.reclaimed_mb || 0)) * 100) / 100;
+          this.r2Migrate.remaining = Number(res.remaining_in_db || 0);
+          if (Array.isArray(res.errors) && res.errors.length) {
+            this.r2Migrate.errors.push(...res.errors);
+          }
+          if (res.done || this.r2Migrate.remaining === 0 || Number(res.migrated || 0) === 0) {
+            break;
+          }
+        }
+        await Promise.all([
+          this.refreshSystemStatus(false),
+          this.api('/api/settings/r2-storage').then((r) => this.syncR2FormFromApi(r.data)).catch(() => {}),
+        ]);
+        if (this.r2Migrate.failed === 0) {
+          this.showToast(`تم ترحيل ${this.r2Migrate.migrated} صورة إلى Cloudflare R2 وتحرير ${this.r2Migrate.reclaimedMb} MB من Neon بنجاح!`);
+        } else {
+          this.showToast(`تم ترحيل ${this.r2Migrate.migrated} صورة (فشل ${this.r2Migrate.failed}) — راجع التفاصيل`, 'warning');
+        }
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.r2Migrate.running = false;
+      }
     },
 
     async refreshSystemStatus(probeR2 = false) {
