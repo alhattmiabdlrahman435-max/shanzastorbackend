@@ -722,8 +722,8 @@ textarea.md-input ~ .md-label {
     size: 80mm 200mm;
     margin: 0;
   }
-  body:not(.printing-a4-report),
-  html:has(body:not(.printing-a4-report)) {
+  body:not(.printing-a4-report):not(.printing-a4-modal),
+  html:has(body:not(.printing-a4-report):not(.printing-a4-modal)) {
     width: 80mm !important;
     max-width: 80mm !important;
     margin: 0 !important;
@@ -733,14 +733,14 @@ textarea.md-input ~ .md-label {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  body:not(.printing-a4-report) * {
+  body:not(.printing-a4-report):not(.printing-a4-modal) * {
     visibility: hidden !important;
   }
-  body:not(.printing-a4-report) #printableInvoiceArea,
-  body:not(.printing-a4-report) #printableInvoiceArea * {
+  body:not(.printing-a4-report):not(.printing-a4-modal) #printableInvoiceArea,
+  body:not(.printing-a4-report):not(.printing-a4-modal) #printableInvoiceArea * {
     visibility: visible !important;
   }
-  body:not(.printing-a4-report) #printableInvoiceArea {
+  body:not(.printing-a4-report):not(.printing-a4-modal) #printableInvoiceArea {
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
@@ -761,6 +761,69 @@ textarea.md-input ~ .md-label {
     box-sizing: border-box !important;
   }
 
+  /* A4 Multi-Page Modal / Financial / Driver Statement Printing (fixes blank page!) */
+  html:has(body.printing-a4-modal),
+  body.printing-a4-modal {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #1E1915 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-a4-modal #appMainShell,
+  body.printing-a4-modal aside,
+  body.printing-a4-modal header,
+  body.printing-a4-modal nav,
+  body.printing-a4-modal .no-print,
+  body.printing-a4-modal .no-print * {
+    display: none !important;
+  }
+  body.printing-a4-modal .a4-print-modal-root {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body.printing-a4-modal .a4-print-modal-card {
+    display: block !important;
+    position: static !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #1E1915 !important;
+  }
+  body.printing-a4-modal table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  body.printing-a4-modal thead {
+    display: table-header-group;
+  }
+  body.printing-a4-modal tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  body.printing-a4-modal .print-only-block {
+    display: flex !important;
+  }
+
   /* A4 Multi-Page Executive Comprehensive Report Printing */
   html:has(body.printing-a4-report),
   body.printing-a4-report {
@@ -778,7 +841,7 @@ textarea.md-input ~ .md-label {
   body.printing-a4-report aside,
   body.printing-a4-report header,
   body.printing-a4-report nav,
-  body.printing-a4-report main > section:not(#reportsSection),
+  body.printing-a4-report main > section:not(.a4-print-section-active),
   body.printing-a4-report .no-print,
   body.printing-a4-report .no-print * {
     display: none !important;
@@ -786,8 +849,9 @@ textarea.md-input ~ .md-label {
   body.printing-a4-report #appMainShell,
   body.printing-a4-report #appMainColumn,
   body.printing-a4-report #appMainScroll,
-  body.printing-a4-report #reportsSection,
-  body.printing-a4-report #printableReportArea {
+  body.printing-a4-report .a4-print-section-active,
+  body.printing-a4-report #printableReportArea,
+  body.printing-a4-report #printableFinanceArea {
     display: block !important;
     position: static !important;
     width: 100% !important;
@@ -799,6 +863,9 @@ textarea.md-input ~ .md-label {
     background: #ffffff !important;
     box-shadow: none !important;
     border-color: #D6CEBF !important;
+  }
+  body.printing-a4-report .print-only-block {
+    display: flex !important;
   }
   body.printing-a4-report .report-block {
     break-inside: avoid;

@@ -417,4 +417,11 @@ BEGIN
   END IF;
 END $$;
 
+-- ==================== FINANCE & ACCOUNTING RLS ====================
+ALTER TABLE IF EXISTS public.finance_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.finance_journal_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.finance_journal_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.finance_expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.supplier_payouts ENABLE ROW LEVEL SECURITY;
+
 COMMIT;

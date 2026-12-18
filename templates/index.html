@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_4">
-  <script src="/static/js/i18n.js?v=20261218_4"></script>
-  <script src="/static/js/app.js?v=20261218_4"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_5">
+  <script src="/static/js/i18n.js?v=20261218_5"></script>
+  <script src="/static/js/app.js?v=20261218_5"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -359,171 +359,208 @@
         </div>
       </div>
 
-      <!-- Navigation List -->
-      <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto text-xs">
+      <!-- Navigation List (Organized by Department: Overview, Orders, Products, Finance, Captains, Marketing/Ads/Notifications, CRM/Customers, System) -->
+      <nav id="sidebarNav" class="flex-1 px-3 py-4 space-y-1 overflow-y-auto text-xs">
+        <!-- 1. الرئيسية -->
         <button x-show="can('dashboard.read')" @click="setActiveTab('overview')"
           :class="activeTab === 'overview' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('overview')"></span>
         </button>
 
-        <button @click="setActiveTab('reports')"
-          :class="activeTab === 'reports' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="file-bar-chart-2" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('reports')"></span>
-          <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#C39A45]/20 text-[#9A7122] dark:text-[#D8B263]"
-            x-text="lang === 'ar' ? 'شامل' : 'ALL'"></span>
-        </button>
-
-        <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
-          x-text="lang === 'ar' ? 'الطلبات والمدفوعات' : 'Orders & Payments'"></div>
+        <!-- 2. الطلبات وكل ما يخصها -->
+        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="shopping-bag" class="w-3 h-3 text-[var(--ts-primary)]"></i>
+          <span x-text="lang === 'ar' ? 'الطلبات وكل ما يخصها' : 'Orders & Logistics'"></span>
+        </div>
 
         <button x-show="can('orders.read')" @click="setActiveTab('orders')"
           :class="activeTab === 'orders' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="shopping-bag" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('orders')"></span>
           <span x-show="(dashboardData.badges?.pending_orders || 0) > 0" class="ts-badge ts-badge-warning"
             x-text="dashboardData.badges?.pending_orders"></span>
         </button>
 
-        <button x-show="can('payments.read')" @click="setActiveTab('payments')"
-          :class="activeTab === 'payments' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="landmark" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('payments')"></span>
-          <span x-show="(dashboardData.badges?.awaiting_verification || 0) > 0" class="ts-badge ts-badge-error"
-            x-text="dashboardData.badges?.awaiting_verification"></span>
-        </button>
-
         <button x-show="can('shipping.read')" @click="setActiveTab('shipping')"
           :class="activeTab === 'shipping' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="truck" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('shipping')"></span>
         </button>
 
-        <button x-show="can('drivers.read')" @click="setActiveTab('drivers')"
-          :class="activeTab === 'drivers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="bike" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('drivers')"></span>
-          <span x-show="(driversSummary?.unsettled_orders_count || 0) > 0" class="ts-badge ts-badge-warning"
-            x-text="driversSummary?.unsettled_orders_count"></span>
-        </button>
-
-        <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
-          x-text="lang === 'ar' ? 'الكتالوج والمخزون' : 'Catalog & Inventory'"></div>
+        <!-- 3. المنتجات وكل ما يخصها -->
+        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="package" class="w-3 h-3 text-[var(--ts-primary)]"></i>
+          <span x-text="lang === 'ar' ? 'المنتجات وكل ما يخصها' : 'Products & Inventory'"></span>
+        </div>
 
         <button x-show="can('catalog.read')" @click="setActiveTab('products')"
           :class="activeTab === 'products' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="package" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('products')"></span>
         </button>
 
+        <button x-show="can('catalog.read')" @click="setActiveTab('categories')"
+          :class="activeTab === 'categories' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="tags" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('categories')"></span>
+        </button>
+
         <button x-show="can('inventory.read')" @click="setActiveTab('inventory')"
           :class="activeTab === 'inventory' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="boxes" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('inventory')"></span>
           <span x-show="(dashboardData.badges?.low_stock_count || 0) > 0" class="ts-badge ts-badge-error"
             x-text="dashboardData.badges?.low_stock_count"></span>
         </button>
 
-        <button x-show="can('catalog.read')" @click="setActiveTab('categories')"
-          :class="activeTab === 'categories' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="tags" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('categories')"></span>
-        </button>
-
         <button x-show="can('catalog.read')" @click="setActiveTab('suppliers')"
           :class="activeTab === 'suppliers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="building-2" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('suppliers')"></span>
         </button>
 
         <button x-show="can('catalog.read')" @click="setActiveTab('supplier_products')"
           :class="activeTab === 'supplier_products' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="layers" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('supplier_products')"></span>
         </button>
 
-        <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
-          x-text="lang === 'ar' ? 'التسويق والعروض' : 'Marketing'"></div>
+        <!-- 4. المالية والمحاسبة وكل ما يخصها -->
+        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="wallet" class="w-3 h-3 text-emerald-600"></i>
+          <span x-text="lang === 'ar' ? 'المالية والمحاسبة' : 'Finance & Accounting'"></span>
+        </div>
+
+        <button x-show="can('finance.read')" @click="setActiveTab('finance')"
+          :class="activeTab === 'finance' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="calculator" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('finance')"></span>
+          <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+            x-text="lang === 'ar' ? 'محاسبي' : 'ERP'"></span>
+        </button>
+
+        <button x-show="can('payments.read')" @click="setActiveTab('payments')"
+          :class="activeTab === 'payments' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="landmark" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('payments')"></span>
+          <span x-show="(dashboardData.badges?.awaiting_verification || 0) > 0" class="ts-badge ts-badge-error"
+            x-text="dashboardData.badges?.awaiting_verification"></span>
+        </button>
+
+        <button @click="setActiveTab('reports')"
+          :class="activeTab === 'reports' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="file-bar-chart-2" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('reports')"></span>
+          <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#C39A45]/20 text-[#9A7122] dark:text-[#D8B263]"
+            x-text="lang === 'ar' ? 'شامل' : 'ALL'"></span>
+        </button>
+
+        <!-- 5. الكباتن والتوصيل وكل ما يخصهم -->
+        <div x-show="can('drivers.read')" class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="bike" class="w-3 h-3 text-amber-600"></i>
+          <span x-text="lang === 'ar' ? 'الكباتن وكل ما يخصهم' : 'Captains & Cashbox'"></span>
+        </div>
+
+        <button x-show="can('drivers.read')" @click="setActiveTab('drivers')"
+          :class="activeTab === 'drivers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="bike" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('drivers')"></span>
+          <span x-show="(driversSummary?.unsettled_orders_count || 0) > 0" class="ts-badge ts-badge-warning"
+            x-text="driversSummary?.unsettled_orders_count"></span>
+        </button>
+
+        <!-- 6. الإعلانات والإشعارات والتسويق -->
+        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="megaphone" class="w-3 h-3 text-[var(--ts-primary)]"></i>
+          <span x-text="lang === 'ar' ? 'الإعلانات والإشعارات' : 'Ads & Notifications'"></span>
+        </div>
 
         <button x-show="can('marketing.read')" @click="setActiveTab('banners')"
           :class="activeTab === 'banners' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="image" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('banners')"></span>
         </button>
 
         <button x-show="can('marketing.read')" @click="setActiveTab('coupons')"
           :class="activeTab === 'coupons' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="ticket" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('coupons')"></span>
         </button>
 
         <button x-show="can('marketing.read')" @click="setActiveTab('flash_sales')"
           :class="activeTab === 'flash_sales' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="zap" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('flash_sales')"></span>
         </button>
 
-        <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
-          x-text="lang === 'ar' ? 'العملاء والدعم' : 'CRM & Support'"></div>
-
-        <button x-show="can('customers.read')" @click="setActiveTab('customers')"
-          :class="activeTab === 'customers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="users" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('customers')"></span>
-        </button>
-
-        <button x-show="can('reviews.read')" @click="setActiveTab('reviews')"
-          :class="activeTab === 'reviews' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="star" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('reviews')"></span>
-        </button>
-
-        <button x-show="can('support.read')" @click="setActiveTab('support')"
-          :class="activeTab === 'support' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
-          <i data-lucide="message-circle" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('support')"></span>
-          <span x-show="(dashboardData.badges?.unread_chats || 0) > 0" class="ts-badge ts-badge-error"
-            x-text="dashboardData.badges?.unread_chats"></span>
-        </button>
-
         <button x-show="can('notifications.read')" @click="setActiveTab('notifications')"
           :class="activeTab === 'notifications' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="bell" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('notifications')"></span>
         </button>
 
         <button x-show="can('marketing.read')" @click="setActiveTab('in_app_messages'); inAppComposerOpen = false"
           :class="activeTab === 'in_app_messages' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="smartphone" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('in_app_messages')"></span>
         </button>
 
-        <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
-          x-text="lang === 'ar' ? 'الحوكمة والإدارة' : 'System & RBAC'"></div>
+        <!-- 7. الـ CRM وبيانات العملاء والدعم -->
+        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="users" class="w-3 h-3 text-[var(--ts-primary)]"></i>
+          <span x-text="lang === 'ar' ? 'الـ CRM وبيانات العملاء' : 'CRM & Customers'"></span>
+        </div>
+
+        <button x-show="can('customers.read')" @click="setActiveTab('customers')"
+          :class="activeTab === 'customers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="users" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('customers')"></span>
+        </button>
+
+        <button x-show="can('reviews.read')" @click="setActiveTab('reviews')"
+          :class="activeTab === 'reviews' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="star" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('reviews')"></span>
+        </button>
+
+        <button x-show="can('support.read')" @click="setActiveTab('support')"
+          :class="activeTab === 'support' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
+          <i data-lucide="message-circle" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('support')"></span>
+          <span x-show="(dashboardData.badges?.unread_chats || 0) > 0" class="ts-badge ts-badge-error"
+            x-text="dashboardData.badges?.unread_chats"></span>
+        </button>
+
+        <!-- 8. الإدارة والنظام -->
+        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
+          <i data-lucide="shield-check" class="w-3 h-3 text-[var(--ts-primary)]"></i>
+          <span x-text="lang === 'ar' ? 'الإدارة والنظام' : 'System & RBAC'"></span>
+        </div>
 
         <button x-show="can('settings.read')" @click="setActiveTab('settings')"
           :class="activeTab === 'settings' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
           <i data-lucide="shield-check" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('settings')"></span>
         </button>
@@ -2350,6 +2387,419 @@
                 <button :disabled="ordersPagination.page >= ordersPagination.total_pages"
                   @click="loadOrders(ordersPagination.page + 1)"
                   class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] disabled:opacity-40">التالي</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2B. ZERO-ERROR FINANCE & DOUBLE-ENTRY ACCOUNTING ==================== -->
+        <section id="financeSection" x-show="activeTab === 'finance'" class="space-y-5">
+          <!-- Control Bar (no-print) -->
+          <div class="ts-card p-4 sm:p-5 space-y-3.5 no-print">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-black text-[var(--ts-text-primary)] flex items-center gap-2">
+                  <i data-lucide="calculator" class="w-5 h-5 text-[var(--ts-primary)]"></i>
+                  <span>الإدارة المالية والمحاسبة المتكاملة (نظام القيد المزدوج — نسبة الخطأ 0%)</span>
+                </h2>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                  قائمة الدخل الحقيقية، الخزينة والسيولة، ذمم وسدادات الموردين، المصروفات التشغيلية، القيود المزدوجة، وميزان المراجعة الآلي
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button x-show="can('finance.write')" type="button" @click="openExpenseModal()"
+                  class="ts-btn-secondary text-xs flex items-center gap-1.5 border-rose-400/50 text-rose-700">
+                  <i data-lucide="receipt" class="w-3.5 h-3.5"></i>
+                  <span>تسجيل مصروف</span>
+                </button>
+                <button x-show="can('finance.write')" type="button" @click="openSupplierPayoutModal()"
+                  class="ts-btn-secondary text-xs flex items-center gap-1.5 border-amber-400/60 text-amber-800">
+                  <i data-lucide="building-2" class="w-3.5 h-3.5"></i>
+                  <span>سداد مورد</span>
+                </button>
+                <button x-show="can('finance.write')" type="button" @click="openJournalModal()"
+                  class="ts-btn-secondary text-xs flex items-center gap-1.5">
+                  <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
+                  <span>قيد يومي مزدوج</span>
+                </button>
+                <button type="button" @click="exportFinanceCsv()" class="ts-btn-secondary text-xs">تصدير Excel/CSV</button>
+                <button type="button" @click="printFinanceStatement()" class="ts-btn-primary text-xs flex items-center gap-1.5">
+                  <i data-lucide="printer" class="w-3.5 h-3.5"></i>
+                  <span>طباعة التقرير المالي (A4)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Period Filters + Sub-Tabs -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--ts-border)] text-xs">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-bold text-[var(--ts-text-secondary)] text-[11px] me-1">الفترة:</span>
+                <template x-for="p in [{d:1,l:'اليوم'},{d:7,l:'7 أيام'},{d:30,l:'30 يوماً'},{d:90,l:'90 يوماً'},{d:365,l:'سنة'}]" :key="p.d">
+                  <button type="button" @click="setFinancePreset(p.d)"
+                    :class="financeFilter.days === p.d && !financeFilter.from_date ? 'bg-[var(--ts-primary)] text-white' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+                    class="px-3 py-1 rounded-full font-bold text-[11px] transition" x-text="p.l"></button>
+                </template>
+                <input type="date" x-model="financeFilter.from_date" @change="loadFinanceTab()" class="ts-filter-input font-latin py-1 text-[11px]">
+                <input type="date" x-model="financeFilter.to_date" @change="loadFinanceTab()" class="ts-filter-input font-latin py-1 text-[11px]">
+              </div>
+              <div class="inline-flex rounded-full bg-[var(--ts-surface-secondary)] p-1 border border-[var(--ts-border)] text-[11px] font-bold">
+                <button type="button" @click="financeSubTab = 'overview'"
+                  :class="financeSubTab === 'overview' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                  class="px-3 py-1 rounded-full transition">قائمة الدخل والخزينة</button>
+                <button type="button" @click="financeSubTab = 'suppliers'"
+                  :class="financeSubTab === 'suppliers' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                  class="px-3 py-1 rounded-full transition">ذمم الموردين</button>
+                <button type="button" @click="financeSubTab = 'expenses'"
+                  :class="financeSubTab === 'expenses' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                  class="px-3 py-1 rounded-full transition">المصروفات</button>
+                <button type="button" @click="financeSubTab = 'journal'"
+                  :class="financeSubTab === 'journal' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                  class="px-3 py-1 rounded-full transition">القيود وميزان المراجعة</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Printable Financial Statement Container -->
+          <div id="printableFinanceArea" class="space-y-5">
+            <!-- Print-Only Official SHANZA Letterhead -->
+            <div class="hidden print-only-block items-center justify-between border-b-2 border-[#C39A45] pb-3 mb-4">
+              <div class="flex items-center gap-3">
+                <img src="/static/logos/shanza-splash-logo.png" alt="SHANZA" class="w-14 h-14 object-contain">
+                <div>
+                  <h1 class="text-lg font-black text-[#1E1915]">متجر شانزا — SHANZA</h1>
+                  <p class="text-xs font-bold text-[#654321]">التقرير المالي والمحاسبي المعتمد (قائمة الدخل والخزينة وميزان المراجعة)</p>
+                </div>
+              </div>
+              <div class="text-end text-[11px] font-latin">
+                <p class="font-bold" x-text="`الفترة: ${financeOverview?.period?.from || ''} → ${financeOverview?.period?.to || ''}`"></p>
+                <p x-text="`أعدّه: ${user?.full_name || ''}`"></p>
+              </div>
+            </div>
+
+            <!-- Zero-Error Accounting Reconciliation Status Banner -->
+            <div x-show="financeOverview?.accounting_audit"
+              :class="financeOverview?.accounting_audit?.zero_error_verified ? 'border-emerald-400/60 bg-emerald-50/70 dark:bg-emerald-900/15' : 'border-rose-400/70 bg-rose-50/80 dark:bg-rose-900/20'"
+              class="ts-card p-4 border-2 space-y-2.5 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 font-extrabold"
+                  :class="financeOverview?.accounting_audit?.zero_error_verified ? 'text-emerald-800 dark:text-emerald-300' : 'text-rose-800 dark:text-rose-300'">
+                  <i :data-lucide="financeOverview?.accounting_audit?.zero_error_verified ? 'shield-check' : 'alert-triangle'" class="w-4 h-4"></i>
+                  <span x-text="financeOverview?.accounting_audit?.zero_error_verified ? 'التدقيق المحاسبي الآلي: جميع الدفاتر والموازين متطابقة 100% — نسبة الخطأ 0.00 ر.ي ✓' : 'تنبيه تدقيق محاسبي: توجد فروقات أو حركات زائدة تحتاج مراجعة وعكس قيد'"></span>
+                </div>
+                <span class="px-2.5 py-0.5 rounded-full font-latin font-bold text-[11px]"
+                  :class="financeOverview?.accounting_audit?.zero_error_verified ? 'bg-emerald-500/20 text-emerald-800' : 'bg-rose-500/20 text-rose-800'"
+                  x-text="`الفرق في ميزان المراجعة: ${formatMoney(financeOverview?.journal_summary?.difference || 0)}`"></span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                <template x-for="chk in (financeOverview?.accounting_audit?.checks || [])" :key="chk.key">
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface)] border border-[var(--ts-border)] space-y-0.5">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="font-bold text-[10px] text-[var(--ts-text-primary)] truncate" x-text="chk.label"></span>
+                      <span class="text-[10px] font-extrabold shrink-0" :class="chk.ok ? 'text-emerald-600' : 'text-rose-600'" x-text="chk.ok ? '✓ 0.00' : '✕ خلل'"></span>
+                    </div>
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="chk.detail"></p>
+                  </div>
+                </template>
+              </div>
+              <!-- Direct 1-click jump to fix any driver overpayment anomaly -->
+              <template x-if="(financeOverview?.driver_anomalies || []).length > 0">
+                <div class="pt-2 border-t border-rose-300/60 flex flex-wrap items-center gap-2">
+                  <template x-for="an in financeOverview.driver_anomalies" :key="`${an.driver_id}-${an.type}`">
+                    <button type="button" @click="setActiveTab('drivers'); setTimeout(() => openDriverReport({id: an.driver_id}), 250)"
+                      class="px-3 py-1 rounded-full bg-rose-600 text-white font-bold text-[11px] hover:bg-rose-700 transition no-print"
+                      x-text="`تصحيح الآن: ${an.message}`"></button>
+                  </template>
+                </div>
+              </template>
+            </div>
+
+            <!-- 4 Executive Finance KPI Cards -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              <div class="ts-card p-4 border-s-4 border-emerald-600 space-y-1">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">إجمالي السيولة الفعلية بيد الإدارة</p>
+                <p class="text-xl font-black font-latin text-emerald-700" x-text="formatMoney(financeOverview?.treasury?.total_liquid_treasury)"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                  x-text="`كاش الخزينة: ${formatMoney(financeOverview?.treasury?.cash_treasury_balance)} • بنوك/محافظ: ${formatMoney(financeOverview?.treasury?.bank_wallet_balance)}`"></p>
+              </div>
+              <div class="ts-card p-4 border-s-4 border-[var(--ts-primary)] space-y-1">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">صافي الإيراد التشغيلي (الفترة)</p>
+                <p class="text-xl font-black font-latin text-[var(--ts-primary)]" x-text="formatMoney(financeOverview?.income_statement?.total_net_revenue)"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                  x-text="`بضائع صافي: ${formatMoney(financeOverview?.income_statement?.net_product_sales)} • حصة توصيل: ${formatMoney(financeOverview?.income_statement?.platform_delivery_revenue)}`"></p>
+              </div>
+              <div class="ts-card p-4 border-s-4 border-amber-500 space-y-1">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">صافي الربح المحاسبي الحقيقي</p>
+                <p class="text-xl font-black font-latin"
+                  :class="Number(financeOverview?.income_statement?.net_profit || 0) >= 0 ? 'text-emerald-700' : 'text-rose-600'"
+                  x-text="formatMoney(financeOverview?.income_statement?.net_profit)"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)] font-latin"
+                  x-text="`مجمل الربح: ${formatMoney(financeOverview?.income_statement?.gross_profit)} • صافي الهامش: ${financeOverview?.income_statement?.net_margin_pct ?? 0}%`"></p>
+              </div>
+              <div class="ts-card p-4 border-s-4 border-rose-500 space-y-1">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">إجمالي الالتزامات المفتوحة (موردين + كباتن)</p>
+                <p class="text-xl font-black font-latin text-rose-700" x-text="formatMoney(financeOverview?.liabilities_and_assets?.total_liabilities)"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                  x-text="`موردين: ${formatMoney(financeOverview?.liabilities_and_assets?.supplier_payable_remaining)} • كباتن: ${formatMoney(financeOverview?.liabilities_and_assets?.drivers_payable_remaining)}`"></p>
+              </div>
+            </div>
+
+            <!-- SUB-TAB 1: P&L + TREASURY & BALANCE SNAPSHOT -->
+            <div x-show="financeSubTab === 'overview'" class="grid grid-cols-1 xl:grid-cols-2 gap-5 text-xs">
+              <div class="ts-card p-5 space-y-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)] border-b border-[var(--ts-border)] pb-2">قائمة الدخل المحاسبية المفصّلة (P&L)</h3>
+                <div class="divide-y divide-[var(--ts-border)]">
+                  <div class="py-2 flex justify-between"><span>إجمالي مبيعات البضائع (<span class="font-latin" x-text="financeOverview?.income_statement?.valid_orders_count ?? 0"></span> طلب)</span><span class="font-latin font-bold" x-text="formatMoney(financeOverview?.income_statement?.product_sales_gross)"></span></div>
+                  <div class="py-2 flex justify-between text-rose-600"><span>(−) خصومات وكوبونات مبيعات</span><span class="font-latin font-bold" x-text="`-${formatMoney(financeOverview?.income_statement?.discounts_total)}`"></span></div>
+                  <div class="py-2 flex justify-between font-bold bg-[var(--ts-surface-secondary)]/50 px-2 rounded"><span>(=) صافي مبيعات البضائع</span><span class="font-latin" x-text="formatMoney(financeOverview?.income_statement?.net_product_sales)"></span></div>
+                  <div class="py-2 flex justify-between text-emerald-700"><span>(+) حصة الإدارة من رسوم التوصيل (بعد استبعاد حصة الكباتن)</span><span class="font-latin font-bold" x-text="formatMoney(financeOverview?.income_statement?.platform_delivery_revenue)"></span></div>
+                  <div class="py-2 flex justify-between font-extrabold text-[var(--ts-primary)]"><span>(=) إجمالي الإيراد التشغيلي الصافي</span><span class="font-latin" x-text="formatMoney(financeOverview?.income_statement?.total_net_revenue)"></span></div>
+                  <div class="py-2 flex justify-between text-amber-800"><span>(−) تكلفة البضاعة المباعة (COGS — <span class="font-latin" x-text="financeOverview?.income_statement?.units_sold ?? 0"></span> قطعة)</span><span class="font-latin font-bold" x-text="`-${formatMoney(financeOverview?.income_statement?.cogs_total)}`"></span></div>
+                  <div class="py-2 flex justify-between font-extrabold bg-[var(--ts-surface-secondary)]/70 px-2 rounded"><span>(=) مجمل الربح (<span class="font-latin" x-text="`${financeOverview?.income_statement?.gross_margin_pct ?? 0}%`"></span>)</span><span class="font-latin" x-text="formatMoney(financeOverview?.income_statement?.gross_profit)"></span></div>
+                  <div class="py-2 flex justify-between text-rose-700"><span>(−) المصروفات التشغيلية والتسويقية المعتمدة</span><span class="font-latin font-bold" x-text="`-${formatMoney(financeOverview?.income_statement?.operating_expenses_total)}`"></span></div>
+                  <div class="py-3 flex justify-between text-sm font-black bg-emerald-500/10 px-3 rounded-xl mt-1">
+                    <span>(=) صافي الربح المحاسبي النهائي</span>
+                    <span class="font-latin" :class="Number(financeOverview?.income_statement?.net_profit || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'"
+                      x-text="formatMoney(financeOverview?.income_statement?.net_profit)"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ts-card p-5 space-y-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)] border-b border-[var(--ts-border)] pb-2">موقف الخزينة والأصول والالتزامات</h3>
+                <div class="divide-y divide-[var(--ts-border)]">
+                  <div class="py-2 flex justify-between"><span>رصيد الخزينة النقدية الرئيسية (الكاش)</span><span class="font-latin font-extrabold text-emerald-700" x-text="formatMoney(financeOverview?.treasury?.cash_treasury_balance)"></span></div>
+                  <div class="py-2 flex justify-between"><span>رصيد البنوك والمحافظ الإلكترونية (الكريمي / المحافظ)</span><span class="font-latin font-extrabold text-emerald-700" x-text="formatMoney(financeOverview?.treasury?.bank_wallet_balance)"></span></div>
+                  <div class="py-2 flex justify-between"><span>عهدة COD بيد الكباتن (لم تُسلّم للخزينة بعد)</span><span class="font-latin font-bold text-amber-700" x-text="formatMoney(financeOverview?.treasury?.in_driver_cashboxes)"></span></div>
+                  <div class="py-2 flex justify-between"><span>حوالات بانتظار المراجعة والمطابقة</span><span class="font-latin font-bold text-amber-700" x-text="formatMoney(financeOverview?.treasury?.awaiting_verification_total)"></span></div>
+                  <div class="py-2 flex justify-between"><span>قيمة المخزون المتاح بالتكلفة (<span class="font-latin" x-text="financeOverview?.liabilities_and_assets?.total_units_in_stock ?? 0"></span> قطعة)</span><span class="font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(financeOverview?.liabilities_and_assets?.inventory_cost_value)"></span></div>
+                  <div class="py-2 flex justify-between"><span>القيمة البيعية التقديرية للمخزون الحالي</span><span class="font-latin font-semibold text-[var(--ts-text-secondary)]" x-text="formatMoney(financeOverview?.liabilities_and_assets?.inventory_retail_value)"></span></div>
+                  <div class="py-2 flex justify-between text-rose-700"><span>التزامات مستحقة للموردين (متبقي)</span><span class="font-latin font-extrabold" x-text="formatMoney(financeOverview?.liabilities_and_assets?.supplier_payable_remaining)"></span></div>
+                  <div class="py-2 flex justify-between text-rose-700"><span>التزامات مستحقة للكباتن (أجور توصيل)</span><span class="font-latin font-extrabold" x-text="formatMoney(financeOverview?.liabilities_and_assets?.drivers_payable_remaining)"></span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SUB-TAB 2: SUPPLIER PAYABLES LEDGER & PAYOUT VOUCHERS -->
+            <div x-show="financeSubTab === 'suppliers'" class="space-y-4 text-xs">
+              <div class="ts-card p-5 space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">كشف حسابات وذمم الموردين (مستحقات البضاعة المباعة بالتكلفة)</h3>
+                  <button x-show="can('finance.write')" type="button" @click="openSupplierPayoutModal()" class="ts-btn-primary text-xs no-print">+ سداد مورد</button>
+                </div>
+                <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                  <table class="w-full text-start">
+                    <thead class="ts-table-head font-bold text-[11px]">
+                      <tr>
+                        <th class="px-3 py-2 text-start">المورد</th>
+                        <th class="px-3 py-2 text-center">الطلبات / القطع</th>
+                        <th class="px-3 py-2 text-end">مبيعات التجزئة</th>
+                        <th class="px-3 py-2 text-end">إجمالي مستحق المورد</th>
+                        <th class="px-3 py-2 text-end">المسدّد للمورد</th>
+                        <th class="px-3 py-2 text-end">المتبقي له</th>
+                        <th class="px-3 py-2 text-center no-print">إجراء</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="s in (financeOverview?.suppliers_ledger || [])" :key="s.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-2">
+                            <p class="font-bold text-[var(--ts-text-primary)]" x-text="s.name"></p>
+                            <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`${s.store_name || ''} ${s.phone ? '• ' + s.phone : ''}`"></p>
+                          </td>
+                          <td class="px-3 py-2 text-center font-latin" x-text="`${s.orders_count} طلب / ${s.units_sold} قطعة`"></td>
+                          <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(s.retail_sales_total)"></td>
+                          <td class="px-3 py-2 text-end font-latin font-bold" x-text="formatMoney(s.cogs_payable_total)"></td>
+                          <td class="px-3 py-2 text-end font-latin font-bold text-emerald-700" x-text="formatMoney(s.paid_total)"></td>
+                          <td class="px-3 py-2 text-end font-latin font-extrabold"
+                            :class="Number(s.remaining_payable || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'"
+                            x-text="Number(s.remaining_payable || 0) > 0 ? formatMoney(s.remaining_payable) : 'مُصفّى ✓'"></td>
+                          <td class="px-3 py-2 text-center no-print">
+                            <button x-show="can('finance.write') && Number(s.remaining_payable || 0) > 0" type="button"
+                              @click="openSupplierPayoutModal(s)"
+                              class="px-2.5 py-1 rounded-full bg-[var(--ts-primary)] text-white text-[10px] font-bold hover:opacity-90">سداد دفعة</button>
+                            <span x-show="Number(s.remaining_payable || 0) <= 0" class="text-[10px] text-emerald-700 font-bold">✓</span>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="ts-card p-5 space-y-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">سجل سندات سداد الموردين</h3>
+                <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                  <table class="w-full text-start">
+                    <thead class="ts-table-head font-bold text-[11px]">
+                      <tr>
+                        <th class="px-3 py-2 text-start">رقم السند / التاريخ</th>
+                        <th class="px-3 py-2 text-start">المورد</th>
+                        <th class="px-3 py-2 text-start">وسيلة الدفع</th>
+                        <th class="px-3 py-2 text-end">المبلغ</th>
+                        <th class="px-3 py-2 text-start">القيد المزدوج</th>
+                        <th class="px-3 py-2 text-center no-print">الحالة / عكس</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="sp in financeSupplierPayouts" :key="sp.id">
+                        <tr class="ts-table-row" :class="sp.is_voided ? 'opacity-55 line-through' : ''">
+                          <td class="px-3 py-2 font-latin"><span class="font-bold text-[var(--ts-primary)]" x-text="sp.voucher_no"></span><span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="sp.payout_date"></span></td>
+                          <td class="px-3 py-2 font-bold" x-text="sp.supplier_name"></td>
+                          <td class="px-3 py-2" x-text="payMethodLabel(sp.payment_method)"></td>
+                          <td class="px-3 py-2 text-end font-latin font-extrabold text-emerald-700" x-text="formatMoney(sp.amount)"></td>
+                          <td class="px-3 py-2 font-latin text-[10px]" x-text="sp.journal_entry_no || '—'"></td>
+                          <td class="px-3 py-2 text-center no-print">
+                            <button x-show="can('finance.write') && !sp.is_voided" type="button" @click="voidSupplierPayout(sp)"
+                              class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 text-[10px] font-bold hover:bg-rose-500/25">عكس السند</button>
+                            <span x-show="sp.is_voided" class="text-[10px] font-bold text-rose-600">ملغي / معكوس</span>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!financeSupplierPayouts.length">
+                        <td colspan="6" class="px-3 py-6 text-center text-[var(--ts-text-tertiary)]">لا توجد سندات سداد موردين مسجلة بعد</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- SUB-TAB 3: OPERATING EXPENSES -->
+            <div x-show="financeSubTab === 'expenses'" class="ts-card p-5 space-y-3 text-xs">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">سجل المصروفات التشغيلية والتسويقية</h3>
+                <button x-show="can('finance.write')" type="button" @click="openExpenseModal()" class="ts-btn-primary text-xs no-print">+ تسجيل مصروف جديد</button>
+              </div>
+              <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                <table class="w-full text-start">
+                  <thead class="ts-table-head font-bold text-[11px]">
+                    <tr>
+                      <th class="px-3 py-2 text-start">رقم السند / التاريخ</th>
+                      <th class="px-3 py-2 text-start">التصنيف</th>
+                      <th class="px-3 py-2 text-start">البيان</th>
+                      <th class="px-3 py-2 text-start">الوسيلة</th>
+                      <th class="px-3 py-2 text-end">المبلغ</th>
+                      <th class="px-3 py-2 text-start">القيد المزدوج</th>
+                      <th class="px-3 py-2 text-center no-print">إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="ex in financeExpenses" :key="ex.id">
+                      <tr class="ts-table-row" :class="ex.is_voided ? 'opacity-55 line-through' : ''">
+                        <td class="px-3 py-2 font-latin"><span class="font-bold text-[var(--ts-primary)]" x-text="ex.voucher_no"></span><span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="ex.expense_date"></span></td>
+                        <td class="px-3 py-2" x-text="expenseCategoryLabel(ex.category)"></td>
+                        <td class="px-3 py-2 font-bold" x-text="ex.title"></td>
+                        <td class="px-3 py-2" x-text="payMethodLabel(ex.payment_method)"></td>
+                        <td class="px-3 py-2 text-end font-latin font-extrabold text-rose-700" x-text="formatMoney(ex.amount)"></td>
+                        <td class="px-3 py-2 font-latin text-[10px]" x-text="ex.journal_entry_no || '—'"></td>
+                        <td class="px-3 py-2 text-center no-print">
+                          <button x-show="can('finance.write') && !ex.is_voided" type="button" @click="voidFinanceExpense(ex)"
+                            class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 text-[10px] font-bold hover:bg-rose-500/25">عكس</button>
+                          <span x-show="ex.is_voided" class="text-[10px] font-bold text-rose-600">معكوس</span>
+                        </td>
+                      </tr>
+                    </template>
+                    <tr x-show="!financeExpenses.length">
+                      <td colspan="7" class="px-3 py-6 text-center text-[var(--ts-text-tertiary)]">لا توجد مصروفات مسجلة في هذه الفترة</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- SUB-TAB 4: DOUBLE-ENTRY JOURNAL & TRIAL BALANCE -->
+            <div x-show="financeSubTab === 'journal'" class="space-y-4 text-xs">
+              <div class="ts-card p-5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">دليل الحسابات وميزان المراجعة (Trial Balance)</h3>
+                  <span class="px-2.5 py-1 rounded-full font-bold text-[11px]"
+                    :class="financeTrialBalance?.is_balanced ? 'bg-emerald-500/15 text-emerald-700' : 'bg-rose-500/15 text-rose-700'"
+                    x-text="financeTrialBalance?.is_balanced ? 'متوازن 100% (المدين = الدائن) ✓' : `فرق: ${formatMoney(financeTrialBalance?.difference)}`"></span>
+                </div>
+                <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                  <table class="w-full text-start">
+                    <thead class="ts-table-head font-bold text-[11px]">
+                      <tr>
+                        <th class="px-3 py-2 text-start">الرمز</th>
+                        <th class="px-3 py-2 text-start">اسم الحساب</th>
+                        <th class="px-3 py-2 text-center">النوع</th>
+                        <th class="px-3 py-2 text-end">إجمالي المدين</th>
+                        <th class="px-3 py-2 text-end">إجمالي الدائن</th>
+                        <th class="px-3 py-2 text-end">الرصيد</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="ac in financeAccounts" :key="ac.id">
+                        <tr class="ts-table-row">
+                          <td class="px-3 py-1.5 font-latin font-bold text-[var(--ts-primary)]" x-text="ac.code"></td>
+                          <td class="px-3 py-1.5 font-bold" x-text="ac.name_ar"></td>
+                          <td class="px-3 py-1.5 text-center text-[10px]" x-text="ac.account_type"></td>
+                          <td class="px-3 py-1.5 text-end font-latin" x-text="formatMoney(ac.total_debit)"></td>
+                          <td class="px-3 py-1.5 text-end font-latin" x-text="formatMoney(ac.total_credit)"></td>
+                          <td class="px-3 py-1.5 text-end font-latin font-extrabold" x-text="formatMoney(ac.balance)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                    <tfoot class="bg-[var(--ts-surface-secondary)] font-black border-t-2 border-[var(--ts-border)]">
+                      <tr>
+                        <td colspan="3" class="px-3 py-2">إجمالي ميزان المراجعة</td>
+                        <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(financeTrialBalance?.total_debit)"></td>
+                        <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(financeTrialBalance?.total_credit)"></td>
+                        <td class="px-3 py-2 text-end font-latin text-emerald-700" x-text="`الفرق: ${formatMoney(financeTrialBalance?.difference)}`"></td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+
+              <div class="ts-card p-5 space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-black text-[var(--ts-text-primary)]">دفتر القيود اليومية المزدوجة (General Journal)</h3>
+                  <button x-show="can('finance.write')" type="button" @click="openJournalModal()" class="ts-btn-primary text-xs no-print">+ قيد مزدوج جديد</button>
+                </div>
+                <div class="space-y-2.5">
+                  <template x-for="je in financeJournal" :key="je.id">
+                    <div class="p-3.5 rounded-2xl border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]/40 space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span class="font-latin font-black text-[var(--ts-primary)]" x-text="je.entry_no"></span>
+                          <span class="mx-1.5 text-[var(--ts-text-tertiary)]">•</span>
+                          <span class="font-bold text-[var(--ts-text-primary)]" x-text="je.description"></span>
+                          <span x-show="je.is_reversed" class="ms-2 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 text-[10px] font-bold">معكوس</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                          <span class="font-latin text-[10px] text-[var(--ts-text-secondary)]" x-text="je.entry_date"></span>
+                          <button x-show="can('finance.write') && !je.is_reversed && je.entry_type !== 'reversal'" type="button"
+                            @click="reverseJournalEntry(je)"
+                            class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 text-[10px] font-bold no-print">قيد عكسي</button>
+                        </div>
+                      </div>
+                      <div class="overflow-x-auto rounded-xl bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+                        <table class="w-full text-start text-[11px]">
+                          <thead class="ts-table-head font-bold">
+                            <tr>
+                              <th class="px-3 py-1 text-start">الحساب</th>
+                              <th class="px-3 py-1 text-start">البيان</th>
+                              <th class="px-3 py-1 text-end">مدين</th>
+                              <th class="px-3 py-1 text-end">دائن</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <template x-for="ln in (je.lines || [])" :key="ln.id">
+                              <tr class="ts-table-row">
+                                <td class="px-3 py-1 font-bold" x-text="`${ln.account_code} — ${ln.account_name_ar}`"></td>
+                                <td class="px-3 py-1 text-[var(--ts-text-secondary)]" x-text="ln.memo || '—'"></td>
+                                <td class="px-3 py-1 text-end font-latin font-bold text-emerald-700" x-text="Number(ln.debit) > 0 ? formatMoney(ln.debit) : '—'"></td>
+                                <td class="px-3 py-1 text-end font-latin font-bold text-amber-800" x-text="Number(ln.credit) > 0 ? formatMoney(ln.credit) : '—'"></td>
+                              </tr>
+                            </template>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </template>
+                  <p x-show="!financeJournal.length" class="py-6 text-center text-[var(--ts-text-tertiary)]">لا توجد قيود يومية مسجلة بعد — تُنشأ تلقائياً مع كل مصروف أو سداد مورد أو قيد يدوي</p>
+                </div>
               </div>
             </div>
           </div>
@@ -7190,9 +7640,24 @@
   </div>
 
   <!-- Driver Detailed Report & Per-Order Cash Box Statement Modal -->
-  <div x-show="showDriverReportModal" x-cloak
-    class="fixed inset-0 z-[75] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-    <div class="ts-card max-w-5xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5 text-xs">
+  <div id="driverReportModalRoot" x-show="showDriverReportModal" x-cloak
+    class="a4-print-modal-root fixed inset-0 z-[75] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+    <div id="driverReportModalCard" class="a4-print-modal-card ts-card max-w-5xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5 text-xs">
+      <!-- Official SHANZA Print-Only Letterhead for A4 Statement -->
+      <div class="hidden print-only-block items-center justify-between border-b-2 border-[#C39A45] pb-3 mb-2">
+        <div class="flex items-center gap-3">
+          <img src="/static/logos/shanza-splash-logo.png" alt="SHANZA" class="w-14 h-14 object-contain">
+          <div>
+            <h1 class="text-lg font-black text-[#1E1915]">متجر شانزا — SHANZA</h1>
+            <p class="text-xs font-bold text-[#654321]">كشف حساب وتصفية صندوق موصل الطلبات المعتمد</p>
+          </div>
+        </div>
+        <div class="text-end text-[11px] font-latin">
+          <p class="font-bold" x-text="activeDriverReport?.driver?.code || ''"></p>
+          <p x-text="new Date().toISOString().slice(0,10)"></p>
+        </div>
+      </div>
+
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ts-border)] pb-3">
         <div>
           <h3 class="text-base font-extrabold text-[var(--ts-text-primary)]"
@@ -7201,10 +7666,12 @@
             x-text="`${activeDriverReport?.driver?.code || ''} • ${activeDriverReport?.driver?.phone || ''} • ${vehicleTypeLabel(activeDriverReport?.driver?.vehicle_type)} • ${driverCommissionLabel(activeDriverReport?.driver)}`"></p>
         </div>
         <div class="flex flex-wrap items-center gap-2 no-print">
-          <button type="button" x-show="can('drivers.settle') && activeDriverReport?.driver"
+          <button type="button"
+            x-show="can('drivers.settle') && activeDriverReport?.driver && Number(activeDriverReport?.cashbox?.cashbox_remaining || 0) > 0"
             @click="openCashboxTxModal(activeDriverReport.driver, 'driver_remittance')"
             class="ts-btn-primary text-xs bg-emerald-600 hover:bg-emerald-700">تسجيل تسديد من الكابتن</button>
-          <button type="button" x-show="can('drivers.settle') && activeDriverReport?.driver"
+          <button type="button"
+            x-show="can('drivers.settle') && activeDriverReport?.driver && Number(activeDriverReport?.cashbox?.owed_to_driver_remaining || 0) > 0"
             @click="openCashboxTxModal(activeDriverReport.driver, 'admin_payout')"
             class="ts-btn-secondary text-xs border-emerald-500/40 text-emerald-700">صرف مستحقات للكابتن</button>
           <button type="button"
@@ -7215,6 +7682,19 @@
           <button type="button" @click="printDriverReport()" class="ts-btn-secondary text-xs">طباعة الكشف</button>
           <button type="button" @click="showDriverReportModal = false"
             class="w-8 h-8 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+        </div>
+      </div>
+
+      <!-- Zero-Error Overpayment Anomaly Alert Banner -->
+      <div x-show="activeDriverReport?.cashbox?.has_overpayment_anomaly"
+        class="p-3.5 rounded-2xl border-2 border-rose-500/60 bg-rose-50 dark:bg-rose-900/20 text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
+        <div class="font-bold text-xs">
+          <span>⚠ تنبيه محاسبي (خلل تسديد/صرف زائد):</span>
+          <span x-show="Number(activeDriverReport?.cashbox?.over_remitted_amount || 0) > 0"
+            x-text="` تسديد زائد من الكابتن بمقدار ${formatMoney(activeDriverReport?.cashbox?.over_remitted_amount)}`"></span>
+          <span x-show="Number(activeDriverReport?.cashbox?.over_paid_amount || 0) > 0"
+            x-text="` • صرف زائد للكابتن بمقدار ${formatMoney(activeDriverReport?.cashbox?.over_paid_amount)}`"></span>
+          <span class="block text-[11px] font-normal mt-0.5">يرجى استخدام زر «عكس القيد» في جدول الحركات أدناه لتصحيح الحساب إلى صفر خطأ.</span>
         </div>
       </div>
 
@@ -7350,16 +7830,20 @@
                 <th class="px-3 py-2 text-end">صرفت الإدارة للكابتن</th>
                 <th class="px-3 py-2 text-end">مقاصة مستحقات</th>
                 <th class="px-3 py-2 text-start">الموظف / ملاحظات</th>
+                <th class="px-3 py-2 text-center no-print">إجراء</th>
               </tr>
             </thead>
             <tbody>
               <template x-for="tx in (activeDriverReport?.transactions || [])" :key="tx.id">
-                <tr class="ts-table-row">
+                <tr class="ts-table-row" :class="tx.is_voided ? 'opacity-55 line-through' : ''">
                   <td class="px-3 py-2 font-latin">
                     <span class="font-bold text-[var(--ts-primary)]" x-text="tx.reference_no"></span>
                     <span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="tx.tx_date || formatDate(tx.created_at)"></span>
                   </td>
-                  <td class="px-3 py-2 font-bold" x-text="cashboxTxTypeLabel(tx.tx_type)"></td>
+                  <td class="px-3 py-2 font-bold">
+                    <span x-text="cashboxTxTypeLabel(tx.tx_type)"></span>
+                    <span x-show="tx.is_voided" class="ms-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 text-[9px] no-underline inline-block">ملغي / معكوس</span>
+                  </td>
                   <td class="px-3 py-2 text-[11px]">
                     <span x-text="payMethodLabel(tx.payment_method)"></span>
                     <span x-show="tx.payment_reference" class="block font-latin text-[10px] text-[var(--ts-text-secondary)]"
@@ -7372,11 +7856,17 @@
                   <td class="px-3 py-2 text-end font-latin text-[var(--ts-primary)] font-bold"
                     x-text="Number(tx.earnings_offset || 0) > 0 ? formatMoney(tx.earnings_offset) : '—'"></td>
                   <td class="px-3 py-2 text-[11px] text-[var(--ts-text-secondary)]"
-                    x-text="`${tx.created_by_name || '—'}${tx.notes ? ' • ' + tx.notes : ''}`"></td>
+                    x-text="`${tx.created_by_name || '—'}${tx.notes ? ' • ' + tx.notes : ''}${tx.void_reason ? ' • سبب العكس: ' + tx.void_reason : ''}`"></td>
+                  <td class="px-3 py-2 text-center no-print">
+                    <button x-show="can('drivers.settle') && !tx.is_voided && !tx.settlement_id" type="button"
+                      @click="reverseDriverCashboxTx(tx)"
+                      class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 text-[10px] font-bold hover:bg-rose-500/25">عكس القيد</button>
+                    <span x-show="tx.settlement_id && !tx.is_voided" class="text-[10px] text-[var(--ts-text-tertiary)]">مُعتمد</span>
+                  </td>
                 </tr>
               </template>
               <tr x-show="!(activeDriverReport?.transactions || []).length">
-                <td colspan="7" class="px-3 py-6 text-center text-[var(--ts-text-secondary)]">لم تُسجّل أي دفعات أو تسديدات على صندوق هذا الكابتن بعد</td>
+                <td colspan="8" class="px-3 py-6 text-center text-[var(--ts-text-secondary)]">لم تُسجّل أي دفعات أو تسديدات على صندوق هذا الكابتن بعد</td>
               </tr>
             </tbody>
           </table>
@@ -8084,6 +8574,170 @@
         </template>
       </div>
     </template>
+  </div>
+
+  <!-- ==================== FINANCE MODALS (Expense, Supplier Payout, Double-Entry Journal) ==================== -->
+  <!-- 1. Record Expense Modal -->
+  <div x-show="showExpenseModal" x-cloak class="fixed inset-0 z-[85] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-2.5">
+        <h3 class="text-sm font-black text-[var(--ts-text-primary)]">تسجيل مصروف تشغيلي (قيد مزدوج آلي)</h3>
+        <button type="button" @click="showExpenseModal = false" class="font-bold text-sm">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block font-bold mb-1">بيان المصروف *</label>
+          <input type="text" x-model="expenseForm.title" placeholder="مثال: إيجار المستودع / إعلان فيسبوك / أكياس تغليف" class="ts-filter-input w-full">
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold mb-1">التصنيف</label>
+            <select x-model="expenseForm.category" class="ts-filter-input w-full">
+              <option value="operations">تشغيلية وإدارية</option>
+              <option value="salaries">رواتب وأجور</option>
+              <option value="rent">إيجار ومقر</option>
+              <option value="utilities">كهرباء وإنترنت</option>
+              <option value="marketing">تسويق وإعلانات</option>
+              <option value="packaging">تغليف وشحن</option>
+              <option value="other">أخرى</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold mb-1">المبلغ (ر.ي) *</label>
+            <input type="number" min="1" step="0.01" x-model="expenseForm.amount" class="ts-filter-input w-full font-latin">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold mb-1">مصدر السداد</label>
+            <select x-model="expenseForm.payment_method" class="ts-filter-input w-full">
+              <option value="cash">الخزينة النقدية (كاش)</option>
+              <option value="kuraimi">بنك الكريمي</option>
+              <option value="jawali">محفظة جوالي</option>
+              <option value="one_cash">ون كاش</option>
+              <option value="bank">تحويل بنكي</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold mb-1">تاريخ المصروف</label>
+            <input type="date" x-model="expenseForm.expense_date" class="ts-filter-input w-full font-latin">
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold mb-1">مرجع / ملاحظات</label>
+          <input type="text" x-model="expenseForm.notes" placeholder="رقم الفاتورة أو ملاحظة" class="ts-filter-input w-full">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showExpenseModal = false" class="ts-btn-secondary text-xs">إلغاء</button>
+        <button type="button" @click="saveExpense()" :disabled="savingExpense" class="ts-btn-primary text-xs">اعتماد وترحيل القيد</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Supplier Payable Settlement Modal -->
+  <div x-show="showSupplierPayoutModal" x-cloak class="fixed inset-0 z-[85] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-2.5">
+        <h3 class="text-sm font-black text-[var(--ts-text-primary)]">سند سداد مستحقات مورد (حماية صفر خطأ)</h3>
+        <button type="button" @click="showSupplierPayoutModal = false" class="font-bold text-sm">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block font-bold mb-1">المورد *</label>
+          <select x-model="supplierPayoutForm.supplier_id" @change="onSupplierPayoutSelected()" class="ts-filter-input w-full">
+            <template x-for="s in (financeOverview?.suppliers_ledger || []).filter(x => Number(x.remaining_payable || 0) > 0)" :key="s.id">
+              <option :value="s.id" x-text="`${s.name} — المتبقي: ${formatMoney(s.remaining_payable)}`"></option>
+            </template>
+          </select>
+        </div>
+        <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-300/60 flex justify-between font-bold">
+          <span>الحد الأقصى المسموح سداده:</span>
+          <span class="font-latin text-amber-800" x-text="formatMoney(supplierPayoutForm.max_remaining)"></span>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold mb-1">مبلغ السداد (ر.ي) *</label>
+            <input type="number" min="1" :max="supplierPayoutForm.max_remaining" step="0.01" x-model="supplierPayoutForm.amount" class="ts-filter-input w-full font-latin">
+          </div>
+          <div>
+            <label class="block font-bold mb-1">وسيلة السداد</label>
+            <select x-model="supplierPayoutForm.payment_method" class="ts-filter-input w-full">
+              <option value="cash">الخزينة النقدية (كاش)</option>
+              <option value="kuraimi">بنك الكريمي</option>
+              <option value="jawali">جوالي</option>
+              <option value="one_cash">ون كاش</option>
+              <option value="bank">تحويل بنكي</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold mb-1">رقم المرجع / الحوالة</label>
+            <input type="text" x-model="supplierPayoutForm.payment_reference" class="ts-filter-input w-full font-latin">
+          </div>
+          <div>
+            <label class="block font-bold mb-1">تاريخ السداد</label>
+            <input type="date" x-model="supplierPayoutForm.payout_date" class="ts-filter-input w-full font-latin">
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold mb-1">ملاحظات</label>
+          <input type="text" x-model="supplierPayoutForm.notes" class="ts-filter-input w-full">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showSupplierPayoutModal = false" class="ts-btn-secondary text-xs">إلغاء</button>
+        <button type="button" @click="saveSupplierPayout()" :disabled="savingSupplierPayout" class="ts-btn-primary text-xs">صرف السند وترحيل القيد</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Balanced Double-Entry Journal Modal -->
+  <div x-show="showJournalModal" x-cloak class="fixed inset-0 z-[85] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-2.5">
+        <h3 class="text-sm font-black text-[var(--ts-text-primary)]">إنشاء قيد يومي مزدوج (المدين = الدائن إجبارياً)</h3>
+        <button type="button" @click="showJournalModal = false" class="font-bold text-sm">✕</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div class="sm:col-span-2">
+          <label class="block font-bold mb-1">شرح القيد *</label>
+          <input type="text" x-model="journalForm.description" placeholder="مثال: تحويل نقدي من الصندوق إلى حساب الكريمي" class="ts-filter-input w-full">
+        </div>
+        <div>
+          <label class="block font-bold mb-1">التاريخ</label>
+          <input type="date" x-model="journalForm.entry_date" class="ts-filter-input w-full font-latin">
+        </div>
+      </div>
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="font-bold">أطراف القيد</span>
+          <button type="button" @click="addJournalLine()" class="text-[var(--ts-primary)] font-bold hover:underline">+ إضافة سطر</button>
+        </div>
+        <template x-for="(ln, idx) in journalForm.lines" :key="idx">
+          <div class="grid grid-cols-12 gap-2 items-center">
+            <select x-model="ln.account_code" class="col-span-5 ts-filter-input text-[11px]">
+              <template x-for="ac in financeAccounts" :key="ac.code">
+                <option :value="ac.code" x-text="`${ac.code} — ${ac.name_ar}`"></option>
+              </template>
+            </select>
+            <input type="number" min="0" step="0.01" x-model="ln.debit" @input="if (Number(ln.debit) > 0) ln.credit = ''" placeholder="مدين" class="col-span-3 ts-filter-input font-latin">
+            <input type="number" min="0" step="0.01" x-model="ln.credit" @input="if (Number(ln.credit) > 0) ln.debit = ''" placeholder="دائن" class="col-span-3 ts-filter-input font-latin">
+            <button type="button" @click="removeJournalLine(idx)" :disabled="journalForm.lines.length <= 2" class="col-span-1 text-rose-600 font-bold disabled:opacity-30">✕</button>
+          </div>
+        </template>
+      </div>
+      <div class="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 font-bold"
+        :class="journalFormTotals().balanced ? 'bg-emerald-50 border-emerald-400/60 text-emerald-800' : 'bg-rose-50 border-rose-400/60 text-rose-800'">
+        <span class="font-latin" x-text="`إجمالي المدين: ${formatMoney(journalFormTotals().dr)} • إجمالي الدائن: ${formatMoney(journalFormTotals().cr)}`"></span>
+        <span x-text="journalFormTotals().balanced ? 'متوازن 100% ✓' : `غير متوازن (الفرق: ${formatMoney(Math.abs(journalFormTotals().diff))})`"></span>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showJournalModal = false" class="ts-btn-secondary text-xs">إلغاء</button>
+        <button type="button" @click="saveJournalEntry()" :disabled="savingJournal || !journalFormTotals().balanced" class="ts-btn-primary text-xs disabled:opacity-40">ترحيل القيد المزدوج</button>
+      </div>
+    </div>
   </div>
 
 </body>

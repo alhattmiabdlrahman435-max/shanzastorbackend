@@ -85,6 +85,32 @@ function shanzaApp() {
     comprehensiveReport: null,
     reportShowSuppliers: localStorage.getItem('shanza_report_show_suppliers') !== 'false',
     invoiceShowSuppliers: localStorage.getItem('shanza_invoice_show_suppliers') !== 'false',
+    // Finance & Double-Entry Accounting State
+    financeFilter: { days: 30, from_date: '', to_date: '' },
+    financeLoading: false,
+    financeSubTab: 'overview',
+    financeOverview: null,
+    financeAccounts: [],
+    financeTrialBalance: { total_debit: 0, total_credit: 0, difference: 0, is_balanced: true },
+    financeJournal: [],
+    financeExpenses: [],
+    financeSupplierPayouts: [],
+    showExpenseModal: false,
+    savingExpense: false,
+    expenseForm: { title: '', category: 'operations', amount: '', payment_method: 'cash', expense_date: '', reference_no: '', notes: '' },
+    showSupplierPayoutModal: false,
+    savingSupplierPayout: false,
+    supplierPayoutForm: { supplier_id: '', supplier_name: '', max_remaining: 0, amount: '', payment_method: 'cash', payment_reference: '', payout_date: '', notes: '' },
+    showJournalModal: false,
+    savingJournal: false,
+    journalForm: {
+      description: '',
+      entry_date: '',
+      lines: [
+        { account_code: '5100', debit: '', credit: '', memo: '' },
+        { account_code: '1010', debit: '', credit: '', memo: '' },
+      ],
+    },
     reportVisible: {
       filtered_detail: true,
       executive: true,
@@ -653,6 +679,7 @@ function shanzaApp() {
       try {
         if (tab === 'overview') await this.loadDashboard();
         else if (tab === 'reports') await this.loadComprehensiveReport();
+        else if (tab === 'finance') await this.loadFinanceTab();
         else if (tab === 'orders') await Promise.all([this.loadOrders(), this.loadDrivers().catch(() => {})]);
         else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts(), this.loadCheckoutPaymentPolicy().catch(() => {}), this.loadDrivers().catch(() => {})]);
         else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands(), this.loadSuppliers()]);
@@ -1081,16 +1108,367 @@ function shanzaApp() {
           margin: 11mm !important;
         }
       `;
+      const repSec = document.getElementById('reportsSection');
+      if (repSec) repSec.classList.add('a4-print-section-active');
       document.body.classList.add('printing-a4-report');
 
       const cleanup = () => {
         document.body.classList.remove('printing-a4-report');
+        if (repSec) repSec.classList.remove('a4-print-section-active');
       };
       window.addEventListener('afterprint', cleanup, { once: true });
       setTimeout(() => {
         window.print();
         setTimeout(cleanup, 1200);
       }, 220);
+    },
+
+    // ==================== 1C. ZERO-ERROR FINANCE & DOUBLE-ENTRY ACCOUNTING ====================
+    expenseCategoryLabel(cat) {
+      const map = {
+        operations: { ar: 'تشغيلية وإدارية', en: 'Operations' },
+        salaries: { ar: 'رواتب وأجور', en: 'Salaries' },
+        rent: { ar: 'إيجار ومقر', en: 'Rent' },
+        utilities: { ar: 'كهرباء وإنترنت وفواتير', en: 'Utilities' },
+        marketing: { ar: 'تسويق وإعلانات', en: 'Marketing & Ads' },
+        packaging: { ar: 'تغليف ومستلزمات شحن', en: 'Packaging' },
+        logistics: { ar: 'نقل وشحن خارجي', en: 'Logistics' },
+        other: { ar: 'مصروفات أخرى', en: 'Other' },
+      };
+      return (map[cat] && map[cat][this.lang]) || cat || '—';
+    },
+
+    async setFinancePreset(days) {
+      this.financeFilter.days = days;
+      this.financeFilter.from_date = '';
+      this.financeFilter.to_date = '';
+      await this.loadFinanceTab();
+    },
+
+    async loadFinanceTab() {
+      this.financeLoading = true;
+      try {
+        const f = this.financeFilter;
+        const qs = new URLSearchParams({ days: String(f.days || 30) });
+        if (f.from_date) qs.set('from_date', f.from_date);
+        if (f.to_date) qs.set('to_date', f.to_date);
+
+        const expQs = new URLSearchParams();
+        if (f.from_date) expQs.set('from_date', f.from_date);
+        if (f.to_date) expQs.set('to_date', f.to_date);
+
+        const [ov, accts, jr, exps, supPay] = await Promise.all([
+          this.api(`/api/finance/overview?${qs.toString()}`),
+          this.api('/api/finance/accounts'),
+          this.api('/api/finance/journal?limit=80'),
+          this.api(`/api/finance/expenses?${expQs.toString()}`),
+          this.api('/api/finance/suppliers-payable'),
+        ]);
+        this.financeOverview = ov;
+        this.financeAccounts = accts?.data || [];
+        this.financeTrialBalance = accts?.trial_balance || { total_debit: 0, total_credit: 0, difference: 0, is_balanced: true };
+        this.financeJournal = jr?.data || [];
+        this.financeExpenses = exps?.data || [];
+        this.financeSupplierPayouts = supPay?.payouts || [];
+      } finally {
+        this.financeLoading = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    openExpenseModal() {
+      this.expenseForm = {
+        title: '',
+        category: 'operations',
+        amount: '',
+        payment_method: 'cash',
+        expense_date: new Date().toISOString().slice(0, 10),
+        reference_no: '',
+        notes: '',
+      };
+      this.showExpenseModal = true;
+    },
+
+    async saveExpense() {
+      const f = this.expenseForm;
+      const amt = Number(f.amount || 0);
+      if (!(f.title || '').trim() || !Number.isFinite(amt) || amt <= 0) {
+        this.showToast('يرجى إدخال بيان المصروف ومبلغ أكبر من صفر', 'error');
+        return;
+      }
+      this.savingExpense = true;
+      try {
+        const res = await this.api('/api/finance/expenses', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: f.title.trim(),
+            category: f.category || 'operations',
+            amount: amt,
+            payment_method: f.payment_method || 'cash',
+            expense_date: f.expense_date || null,
+            reference_no: (f.reference_no || '').trim() || null,
+            notes: (f.notes || '').trim() || null,
+          }),
+        });
+        this.showExpenseModal = false;
+        this.showToast(`تم تسجيل المصروف ${res?.data?.voucher_no || ''} والقيد المزدوج ${res?.data?.journal_entry_no || ''}`);
+        await this.loadFinanceTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingExpense = false;
+      }
+    },
+
+    async voidFinanceExpense(exp) {
+      if (!exp || exp.is_voided) return;
+      const reason = window.prompt(`سبب عكس وإلغاء سند المصروف (${exp.voucher_no}):`, 'تصحيح خطأ إدخال');
+      if (!reason || reason.trim().length < 3) return;
+      try {
+        const res = await this.api(`/api/finance/expenses/${exp.id}/void`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason.trim() }),
+        });
+        this.showToast(`تم عكس المصروف بقيد عكسي ${res?.data?.reversal_journal_no || ''}`);
+        await this.loadFinanceTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
+    openSupplierPayoutModal(sup = null) {
+      const target = sup || (this.financeOverview?.suppliers_ledger || []).find((s) => Number(s.remaining_payable || 0) > 0);
+      if (!target) {
+        this.showToast('لا توجد مستحقات مفتوحة للموردين حالياً', 'warning');
+        return;
+      }
+      const rem = Number(target.remaining_payable || 0);
+      this.supplierPayoutForm = {
+        supplier_id: target.id,
+        supplier_name: target.name,
+        max_remaining: rem,
+        amount: rem > 0 ? rem : '',
+        payment_method: 'cash',
+        payment_reference: '',
+        payout_date: new Date().toISOString().slice(0, 10),
+        notes: '',
+      };
+      this.showSupplierPayoutModal = true;
+    },
+
+    onSupplierPayoutSelected() {
+      const sup = (this.financeOverview?.suppliers_ledger || []).find((s) => s.id === this.supplierPayoutForm.supplier_id);
+      if (sup) {
+        const rem = Number(sup.remaining_payable || 0);
+        this.supplierPayoutForm.supplier_name = sup.name;
+        this.supplierPayoutForm.max_remaining = rem;
+        this.supplierPayoutForm.amount = rem > 0 ? rem : '';
+      }
+    },
+
+    async saveSupplierPayout() {
+      const f = this.supplierPayoutForm;
+      const amt = Number(f.amount || 0);
+      if (!f.supplier_id || !Number.isFinite(amt) || amt <= 0) {
+        this.showToast('يرجى اختيار المورد وإدخال مبلغ سداد صحيح', 'error');
+        return;
+      }
+      if (f.max_remaining > 0 && amt > f.max_remaining + 0.001) {
+        this.showToast(`مبلغ السداد يتجاوز المتبقي المستحق للمورد (${this.formatMoney(f.max_remaining)})`, 'error');
+        return;
+      }
+      this.savingSupplierPayout = true;
+      try {
+        const res = await this.api('/api/finance/suppliers-payable/payout', {
+          method: 'POST',
+          body: JSON.stringify({
+            supplier_id: f.supplier_id,
+            amount: amt,
+            payment_method: f.payment_method || 'cash',
+            payment_reference: (f.payment_reference || '').trim() || null,
+            payout_date: f.payout_date || null,
+            notes: (f.notes || '').trim() || null,
+          }),
+        });
+        this.showSupplierPayoutModal = false;
+        this.showToast(`تم صرف سند المورد ${res?.data?.voucher_no || ''} والقيد المزدوج ${res?.data?.journal_entry_no || ''}`);
+        await this.loadFinanceTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingSupplierPayout = false;
+      }
+    },
+
+    async voidSupplierPayout(sp) {
+      if (!sp || sp.is_voided) return;
+      const reason = window.prompt(`سبب عكس وإلغاء سند سداد المورد (${sp.voucher_no}):`, 'تصحيح خطأ إدخال');
+      if (!reason || reason.trim().length < 3) return;
+      try {
+        const res = await this.api(`/api/finance/suppliers-payable/payouts/${sp.id}/void`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason.trim() }),
+        });
+        this.showToast(`تم عكس سند المورد بقيد عكسي ${res?.data?.reversal_journal_no || ''}`);
+        await this.loadFinanceTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
+    openJournalModal() {
+      this.journalForm = {
+        description: '',
+        entry_date: new Date().toISOString().slice(0, 10),
+        lines: [
+          { account_code: '5100', debit: '', credit: '', memo: '' },
+          { account_code: '1010', debit: '', credit: '', memo: '' },
+        ],
+      };
+      this.showJournalModal = true;
+    },
+
+    addJournalLine() {
+      this.journalForm.lines.push({ account_code: '1010', debit: '', credit: '', memo: '' });
+    },
+
+    removeJournalLine(idx) {
+      if (this.journalForm.lines.length <= 2) return;
+      this.journalForm.lines.splice(idx, 1);
+    },
+
+    journalFormTotals() {
+      let dr = 0;
+      let cr = 0;
+      (this.journalForm.lines || []).forEach((ln) => {
+        dr += Number(ln.debit || 0) || 0;
+        cr += Number(ln.credit || 0) || 0;
+      });
+      dr = Math.round(dr * 100) / 100;
+      cr = Math.round(cr * 100) / 100;
+      const diff = Math.round((dr - cr) * 100) / 100;
+      return { dr, cr, diff, balanced: dr > 0 && diff === 0 };
+    },
+
+    async saveJournalEntry() {
+      const f = this.journalForm;
+      const totals = this.journalFormTotals();
+      if (!(f.description || '').trim()) {
+        this.showToast('يرجى إدخال شرح القيد المحاسبي', 'error');
+        return;
+      }
+      if (!totals.balanced) {
+        this.showToast(`القيد غير متوازن! الفرق: ${this.formatMoney(Math.abs(totals.diff))}`, 'error');
+        return;
+      }
+      this.savingJournal = true;
+      try {
+        const res = await this.api('/api/finance/journal', {
+          method: 'POST',
+          body: JSON.stringify({
+            description: f.description.trim(),
+            entry_date: f.entry_date || null,
+            entry_type: 'manual',
+            lines: f.lines.map((ln) => ({
+              account_code: ln.account_code,
+              debit: Number(ln.debit || 0) || 0,
+              credit: Number(ln.credit || 0) || 0,
+              memo: (ln.memo || '').trim() || null,
+            })),
+          }),
+        });
+        this.showJournalModal = false;
+        this.showToast(`تم ترحيل القيد المزدوج ${res?.data?.entry_no || ''} بنجاح (متوازن 100%)`);
+        await this.loadFinanceTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingJournal = false;
+      }
+    },
+
+    async reverseJournalEntry(je) {
+      if (!je || je.is_reversed) return;
+      const reason = window.prompt(`سبب إنشاء قيد عكسي للقيد (${je.entry_no}):`, 'تصحيح قيد محاسبي');
+      if (!reason || reason.trim().length < 3) return;
+      try {
+        const res = await this.api(`/api/finance/journal/${je.id}/reverse`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason.trim() }),
+        });
+        this.showToast(`تم ترحيل القيد العكسي ${res?.data?.entry_no || ''}`);
+        await this.loadFinanceTab();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
+    printFinanceStatement() {
+      if (!this.financeOverview) {
+        this.showToast('انتظر تحميل البيانات المالية أولاً', 'warning');
+        return;
+      }
+      const thermalStyle = document.getElementById('thermalPagePrintStyle');
+      if (thermalStyle) thermalStyle.remove();
+      let reportStyle = document.getElementById('reportPagePrintStyle');
+      if (!reportStyle) {
+        reportStyle = document.createElement('style');
+        reportStyle.id = 'reportPagePrintStyle';
+        document.head.appendChild(reportStyle);
+      }
+      reportStyle.innerHTML = `@page { size: A4 portrait !important; margin: 10mm !important; }`;
+      const finSec = document.getElementById('financeSection');
+      if (finSec) finSec.classList.add('a4-print-section-active');
+      document.body.classList.add('printing-a4-report');
+      const cleanup = () => {
+        document.body.classList.remove('printing-a4-report');
+        if (finSec) finSec.classList.remove('a4-print-section-active');
+      };
+      window.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 1200);
+      }, 220);
+    },
+
+    exportFinanceCsv() {
+      const ov = this.financeOverview;
+      if (!ov) return;
+      const inc = ov.income_statement || {};
+      const tr = ov.treasury || {};
+      const la = ov.liabilities_and_assets || {};
+      const rows = [
+        ['التقرير المالي والمحاسبي — SHANZA', `الفترة: ${ov.period?.from || ''} -> ${ov.period?.to || ''}`],
+        [],
+        ['=== قائمة الدخل ===', 'المبلغ (ر.ي)'],
+        ['إجمالي مبيعات البضائع', inc.product_sales_gross || 0],
+        ['خصومات وكوبونات', -(inc.discounts_total || 0)],
+        ['صافي مبيعات البضائع', inc.net_product_sales || 0],
+        ['حصة الإدارة من التوصيل', inc.platform_delivery_revenue || 0],
+        ['إجمالي الإيراد التشغيلي الصافي', inc.total_net_revenue || 0],
+        ['تكلفة البضاعة المباعة (COGS)', -(inc.cogs_total || 0)],
+        ['مجمل الربح', inc.gross_profit || 0],
+        ['المصروفات التشغيلية', -(inc.operating_expenses_total || 0)],
+        ['صافي الربح المحاسبي', inc.net_profit || 0],
+        [],
+        ['=== موقف الخزينة والسيولة ===', 'المبلغ (ر.ي)'],
+        ['الخزينة النقدية (الكاش)', tr.cash_treasury_balance || 0],
+        ['البنوك والمحافظ الإلكترونية', tr.bank_wallet_balance || 0],
+        ['إجمالي السيولة الفعلية', tr.total_liquid_treasury || 0],
+        ['نقدية COD بيد الكباتن', tr.in_driver_cashboxes || 0],
+        ['حوالات بانتظار المطابقة', tr.awaiting_verification_total || 0],
+        ['مستحقات الموردين المتبقية', la.supplier_payable_remaining || 0],
+        ['مستحقات الكباتن المتبقية', la.drivers_payable_remaining || 0],
+        ['قيمة المخزون بالتكلفة', la.inventory_cost_value || 0],
+      ];
+      const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `shanza-finance-${ov.period?.from || 'report'}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
     },
 
     exportReportCsv() {
@@ -3609,6 +3987,22 @@ function shanzaApp() {
         this.showToast(this.lang === 'ar' ? 'يرجى إدخال مبلغ صحيح أكبر من صفر' : 'Enter a valid amount greater than 0', 'error');
         return;
       }
+      const maxAllowed = f.tx_type === 'driver_remittance'
+        ? Number(f.cashbox?.cashbox_remaining || 0)
+        : Number(f.cashbox?.owed_to_driver_remaining || 0);
+      if (maxAllowed <= 0) {
+        this.showToast(
+          f.tx_type === 'driver_remittance'
+            ? 'صندوق الكابتن مُصفّى بالكامل (0 ر.ي) — لا يمكن تسجيل تسديد إضافي.'
+            : 'لا توجد مستحقات معلّقة للكابتن (0 ر.ي) — لا يمكن صرف مبلغ بدون رصيد.',
+          'error'
+        );
+        return;
+      }
+      if (amt > maxAllowed + 0.001) {
+        this.showToast(`المبلغ المدخل (${this.formatMoney(amt)}) يتجاوز الرصيد المفتوح (${this.formatMoney(maxAllowed)})`, 'error');
+        return;
+      }
       this.savingCashboxTx = true;
       try {
         const res = await this.api(`/api/drivers/${f.driver_id}/cashbox/transactions`, {
@@ -3739,8 +4133,50 @@ function shanzaApp() {
       URL.revokeObjectURL(url);
     },
 
+    async reverseDriverCashboxTx(tx) {
+      const driverId = this.activeDriverReport?.driver?.id;
+      if (!driverId || !tx || tx.is_voided || tx.settlement_id) return;
+      const reason = window.prompt(`سبب عكس وإلغاء حركة الصندوق (${tx.reference_no}):`, 'تصحيح تسديد/صرف زائد عن الرصيد');
+      if (!reason || reason.trim().length < 3) return;
+      try {
+        await this.api(`/api/drivers/${driverId}/cashbox/transactions/${tx.id}/reverse`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason.trim() }),
+        });
+        this.showToast(`تم عكس الحركة ${tx.reference_no} وتصحيح رصيد الصندوق بنجاح`);
+        await Promise.all([
+          this.fetchDriverReport(driverId),
+          this.loadDrivers(),
+          this.activeTab === 'finance' ? this.loadFinanceTab().catch(() => {}) : Promise.resolve(),
+        ]);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
     printDriverReport() {
-      window.print();
+      if (!this.activeDriverReport?.driver) {
+        this.showToast('انتظر تحميل كشف الكابتن أولاً', 'warning');
+        return;
+      }
+      const thermalStyle = document.getElementById('thermalPagePrintStyle');
+      if (thermalStyle) thermalStyle.remove();
+      let reportStyle = document.getElementById('reportPagePrintStyle');
+      if (!reportStyle) {
+        reportStyle = document.createElement('style');
+        reportStyle.id = 'reportPagePrintStyle';
+        document.head.appendChild(reportStyle);
+      }
+      reportStyle.innerHTML = `@page { size: A4 portrait !important; margin: 10mm !important; }`;
+      document.body.classList.add('printing-a4-modal');
+      const cleanup = () => {
+        document.body.classList.remove('printing-a4-modal');
+      };
+      window.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 1200);
+      }, 220);
     },
 
     async toggleZoneActive(z) {

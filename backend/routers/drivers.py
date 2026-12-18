@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import re
 from typing import Any, Optional
 import uuid
@@ -58,6 +59,16 @@ class DriverSettlementCreatePayload(BaseModel):
     notes: Optional[str] = None
 
 
+_ZERO = Decimal("0.00")
+_CENT = Decimal("0.01")
+
+
+def _d(val: Any) -> Decimal:
+    if val is None or val == "":
+        return _ZERO
+    return Decimal(str(val)).quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
 class DriverCashboxTxPayload(BaseModel):
     tx_type: str = Field(..., pattern="^(driver_remittance|admin_payout)$")
     amount: float = Field(..., gt=0)
@@ -65,6 +76,10 @@ class DriverCashboxTxPayload(BaseModel):
     payment_reference: Optional[str] = None
     tx_date: Optional[str] = None
     notes: Optional[str] = None
+
+
+class DriverCashboxReversePayload(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=300)
 
 
 def _clean_text(val: Optional[str]) -> Optional[str]:
@@ -234,7 +249,7 @@ def _compute_live_driver_cashbox(
           COALESCE(SUM(cash_from_driver) FILTER (WHERE tx_type = 'driver_remittance'), 0)::numeric(12,2) AS direct_remittances_total,
           COALESCE(SUM(cash_to_driver) FILTER (WHERE tx_type = 'admin_payout'), 0)::numeric(12,2) AS direct_payouts_total
         FROM public.driver_cashbox_transactions
-        WHERE driver_id = %s
+        WHERE driver_id = %s AND COALESCE(is_voided, false) = false
     """
     if conn is not None:
         o_row = conn.execute(sql_orders, (driver_id,)).fetchone() or {}
@@ -243,50 +258,70 @@ def _compute_live_driver_cashbox(
         o_row = db.query_one(sql_orders, (driver_id,), actor_id=actor_id) or {}
         t_row = db.query_one(sql_tx, (driver_id,), actor_id=actor_id) or {}
 
-    lifetime_cod_in = round(float(o_row.get("lifetime_cod_in") or 0), 2)
-    lifetime_cod_earnings = round(float(o_row.get("lifetime_cod_earnings") or 0), 2)
-    lifetime_prepaid_earnings = round(float(o_row.get("lifetime_prepaid_earnings") or 0), 2)
-    lifetime_total_earnings = round(float(o_row.get("lifetime_total_earnings") or 0), 2)
-    lifetime_platform_share = round(float(o_row.get("lifetime_platform_share") or 0), 2)
+    lifetime_cod_in = _d(o_row.get("lifetime_cod_in"))
+    lifetime_cod_earnings = _d(o_row.get("lifetime_cod_earnings"))
+    lifetime_prepaid_earnings = _d(o_row.get("lifetime_prepaid_earnings"))
+    lifetime_total_earnings = _d(o_row.get("lifetime_total_earnings"))
+    lifetime_platform_share = _d(o_row.get("lifetime_platform_share"))
 
-    paid_by_driver = round(float(t_row.get("total_cash_paid_by_driver") or 0), 2)
-    paid_to_driver = round(float(t_row.get("total_cash_paid_to_driver") or 0), 2)
-    earnings_offset = round(float(t_row.get("total_earnings_offset") or 0), 2)
+    paid_by_driver = _d(t_row.get("total_cash_paid_by_driver"))
+    paid_to_driver = _d(t_row.get("total_cash_paid_to_driver"))
+    earnings_offset = _d(t_row.get("total_earnings_offset"))
 
-    cashbox_remaining = round(max(0.0, lifetime_cod_in - paid_by_driver - earnings_offset), 2)
-    owed_to_driver_remaining = round(max(0.0, lifetime_total_earnings - paid_to_driver - earnings_offset), 2)
-    net_balance_to_admin = round(cashbox_remaining - owed_to_driver_remaining, 2)
+    raw_cod_balance = (lifetime_cod_in - paid_by_driver - earnings_offset).quantize(_CENT, rounding=ROUND_HALF_UP)
+    raw_owed_balance = (lifetime_total_earnings - paid_to_driver - earnings_offset).quantize(_CENT, rounding=ROUND_HALF_UP)
+    cashbox_remaining = raw_cod_balance if raw_cod_balance > _ZERO else _ZERO
+    owed_to_driver_remaining = raw_owed_balance if raw_owed_balance > _ZERO else _ZERO
+    over_remitted_amount = (-raw_cod_balance) if raw_cod_balance < _ZERO else _ZERO
+    over_paid_amount = (-raw_owed_balance) if raw_owed_balance < _ZERO else _ZERO
+    has_overpayment_anomaly = (over_remitted_amount > _ZERO) or (over_paid_amount > _ZERO)
+    net_balance_to_admin = (cashbox_remaining - owed_to_driver_remaining).quantize(_CENT, rounding=ROUND_HALF_UP)
+
+    if has_overpayment_anomaly:
+        accounting_status = "anomaly_overpaid"
+    elif net_balance_to_admin > _ZERO:
+        accounting_status = "driver_owes_admin"
+    elif net_balance_to_admin < _ZERO:
+        accounting_status = "admin_owes_driver"
+    else:
+        accounting_status = "balanced"
 
     return {
         "total_delivered_count": int(o_row.get("total_delivered_count") or 0),
         "total_cod_orders_count": int(o_row.get("total_cod_orders_count") or 0),
         "total_prepaid_orders_count": int(o_row.get("total_prepaid_orders_count") or 0),
-        "lifetime_cod_in": lifetime_cod_in,
-        "lifetime_cod_earnings": lifetime_cod_earnings,
-        "lifetime_prepaid_earnings": lifetime_prepaid_earnings,
-        "lifetime_total_earnings": lifetime_total_earnings,
-        "lifetime_platform_share": lifetime_platform_share,
-        "total_cash_paid_by_driver": paid_by_driver,
-        "total_cash_paid_to_driver": paid_to_driver,
-        "total_earnings_offset": earnings_offset,
-        "direct_remittances_total": round(float(t_row.get("direct_remittances_total") or 0), 2),
-        "direct_payouts_total": round(float(t_row.get("direct_payouts_total") or 0), 2),
+        "lifetime_cod_in": float(lifetime_cod_in),
+        "lifetime_cod_earnings": float(lifetime_cod_earnings),
+        "lifetime_prepaid_earnings": float(lifetime_prepaid_earnings),
+        "lifetime_total_earnings": float(lifetime_total_earnings),
+        "lifetime_platform_share": float(lifetime_platform_share),
+        "total_cash_paid_by_driver": float(paid_by_driver),
+        "total_cash_paid_to_driver": float(paid_to_driver),
+        "total_earnings_offset": float(earnings_offset),
+        "direct_remittances_total": float(_d(t_row.get("direct_remittances_total"))),
+        "direct_payouts_total": float(_d(t_row.get("direct_payouts_total"))),
         "tx_count": int(t_row.get("tx_count") or 0),
-        "cashbox_remaining": cashbox_remaining,
-        "owed_to_driver_remaining": owed_to_driver_remaining,
-        "net_balance_to_admin": net_balance_to_admin,
+        "cashbox_remaining": float(cashbox_remaining),
+        "owed_to_driver_remaining": float(owed_to_driver_remaining),
+        "raw_cod_balance": float(raw_cod_balance),
+        "raw_owed_balance": float(raw_owed_balance),
+        "over_remitted_amount": float(over_remitted_amount),
+        "over_paid_amount": float(over_paid_amount),
+        "has_overpayment_anomaly": has_overpayment_anomaly,
+        "accounting_status": accounting_status,
+        "net_balance_to_admin": float(net_balance_to_admin),
         # Backward-compatible unsettled order fields + live handover amounts
         "unsettled_orders_count": int(o_row.get("unsettled_orders_count") or 0),
         "unsettled_cod_orders_count": int(o_row.get("unsettled_cod_orders_count") or 0),
         "unsettled_prepaid_orders_count": int(o_row.get("unsettled_prepaid_orders_count") or 0),
-        "unsettled_shipping_fees": round(float(o_row.get("unsettled_shipping_fees") or 0), 2),
-        "unsettled_driver_earnings": owed_to_driver_remaining,
-        "unsettled_prepaid_driver_earnings": round(float(o_row.get("unsettled_prepaid_driver_earnings") or 0), 2),
-        "unsettled_platform_share": round(float(o_row.get("unsettled_platform_share") or 0), 2),
-        "unsettled_cod_orders_total": round(float(o_row.get("unsettled_cod_orders_total") or 0), 2),
-        "unsettled_cod_cashbox": cashbox_remaining,
-        "net_handover_to_admin": net_balance_to_admin,
-        "gross_handover_to_admin": cashbox_remaining,
+        "unsettled_shipping_fees": float(_d(o_row.get("unsettled_shipping_fees"))),
+        "unsettled_driver_earnings": float(owed_to_driver_remaining),
+        "unsettled_prepaid_driver_earnings": float(_d(o_row.get("unsettled_prepaid_driver_earnings"))),
+        "unsettled_platform_share": float(_d(o_row.get("unsettled_platform_share"))),
+        "unsettled_cod_orders_total": float(_d(o_row.get("unsettled_cod_orders_total"))),
+        "unsettled_cod_cashbox": float(cashbox_remaining),
+        "net_handover_to_admin": float(net_balance_to_admin),
+        "gross_handover_to_admin": float(cashbox_remaining),
     }
 
 
@@ -453,6 +488,7 @@ def list_drivers(
             COALESCE(SUM(t.cash_to_driver), 0)::numeric(12,2) AS total_cash_paid_to_driver,
             COALESCE(SUM(t.earnings_offset), 0)::numeric(12,2) AS total_earnings_offset
           FROM public.driver_cashbox_transactions t
+          WHERE COALESCE(t.is_voided, false) = false
           GROUP BY t.driver_id
         ),
         active_stats AS (
@@ -494,6 +530,8 @@ def list_drivers(
           COALESCE(tx.total_earnings_offset, 0)::numeric(12,2) AS total_earnings_offset,
           GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS cashbox_remaining,
           GREATEST(0, COALESCE(cb.lifetime_total_earnings, 0) - COALESCE(tx.total_cash_paid_to_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS owed_to_driver_remaining,
+          GREATEST(0, (COALESCE(tx.total_cash_paid_by_driver, 0) + COALESCE(tx.total_earnings_offset, 0)) - COALESCE(cb.lifetime_cod_in, 0))::numeric(12,2) AS over_remitted_amount,
+          GREATEST(0, (COALESCE(tx.total_cash_paid_to_driver, 0) + COALESCE(tx.total_earnings_offset, 0)) - COALESCE(cb.lifetime_total_earnings, 0))::numeric(12,2) AS over_paid_amount,
           GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS unsettled_cod_cashbox,
           GREATEST(0, COALESCE(cb.lifetime_total_earnings, 0) - COALESCE(tx.total_cash_paid_to_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS unsettled_driver_earnings,
           COALESCE(cb.unsettled_platform_share, 0)::numeric(12,2) AS unsettled_platform_share,
@@ -894,9 +932,10 @@ def create_driver_cashbox_transaction(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="صيغة تاريخ الحركة غير صالحة (YYYY-MM-DD)") from exc
 
-    amt = round(float(payload.amount), 2)
-    if amt <= 0:
+    amt_dec = _d(payload.amount)
+    if amt_dec <= _ZERO:
         raise HTTPException(status_code=400, detail="المبلغ يجب أن يكون أكبر من صفر")
+    amt = float(amt_dec)
 
     method = (payload.payment_method or "cash").strip().lower() or "cash"
     with db.transaction(actor_id=staff.id) as conn:
@@ -906,6 +945,33 @@ def create_driver_cashbox_transaction(
         ).fetchone()
         if not driver:
             raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+        # Strict Zero-Error Accounting Guardrails: never allow remitting or paying more than actual open balance
+        live_before = _compute_live_driver_cashbox(driver_id, conn=conn, actor_id=staff.id)
+        if payload.tx_type == "driver_remittance":
+            allowed_remit = _d(live_before["cashbox_remaining"])
+            if allowed_remit <= _ZERO:
+                raise HTTPException(
+                    status_code=400,
+                    detail="صندوق هذا الكابتن مُصفّى بالكامل حالياً (0 ر.ي) — لا يمكن تسجيل تسديد كاش بدون رصيد متبقٍ في الصندوق.",
+                )
+            if amt_dec > allowed_remit:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"مبلغ التسديد ({amt_dec:,.2f} ر.ي) يتجاوز المبلغ المتبقي فعلياً في صندوق الكابتن ({allowed_remit:,.2f} ر.ي).",
+                )
+        elif payload.tx_type == "admin_payout":
+            allowed_payout = _d(live_before["owed_to_driver_remaining"])
+            if allowed_payout <= _ZERO:
+                raise HTTPException(
+                    status_code=400,
+                    detail="لا توجد مستحقات معلّقة لهذا الكابتن حالياً (0 ر.ي) — لا يمكن صرف مبلغ بدون رصيد مستحق.",
+                )
+            if amt_dec > allowed_payout:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"مبلغ الصرف ({amt_dec:,.2f} ر.ي) يتجاوز مستحقات الكابتن المعلّقة ({allowed_payout:,.2f} ر.ي).",
+                )
 
         cash_from = amt if payload.tx_type == "driver_remittance" else 0.0
         cash_to = amt if payload.tx_type == "admin_payout" else 0.0
@@ -943,6 +1009,71 @@ def create_driver_cashbox_transaction(
         f"driver_cashbox.{payload.tx_type}",
         "driver_cashbox_transaction",
         tx["id"],
+        new_data=out,
+    )
+    return {"success": True, "data": out, "cashbox": updated_cashbox}
+
+
+@router.post("/{driver_id}/cashbox/transactions/{tx_id}/reverse")
+def reverse_driver_cashbox_transaction(
+    driver_id: str,
+    tx_id: str,
+    payload: DriverCashboxReversePayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.settle")),
+) -> dict:
+    """Safely void/reverse an erroneous direct cashbox remittance or payout with full audit trail."""
+    db.ensure_drivers_schema()
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(status_code=400, detail="يرجى إدخال سبب عكس القيد المحاسبي (3 أحرف على الأقل)")
+
+    with db.transaction(actor_id=staff.id) as conn:
+        driver = conn.execute(
+            "SELECT id, full_name FROM public.delivery_drivers WHERE id = %s FOR UPDATE",
+            (driver_id,),
+        ).fetchone()
+        if not driver:
+            raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+        tx = conn.execute(
+            """
+            SELECT * FROM public.driver_cashbox_transactions
+            WHERE id = %s AND driver_id = %s
+            FOR UPDATE
+            """,
+            (tx_id, driver_id),
+        ).fetchone()
+        if not tx:
+            raise HTTPException(status_code=404, detail="حركة الصندوق غير موجودة")
+        if tx.get("is_voided"):
+            raise HTTPException(status_code=400, detail="تم عكس وإلغاء هذه الحركة مسبقاً")
+        if tx.get("settlement_id") is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="لا يمكن عكس قيد مرتبط بتصفية صندوق معتمدة مباشرة؛ يُعكس فقط الدفعات المباشرة (تسديد أو صرف).",
+            )
+
+        updated = conn.execute(
+            """
+            UPDATE public.driver_cashbox_transactions
+            SET is_voided = true,
+                voided_at = NOW(),
+                voided_by = %s,
+                void_reason = %s
+            WHERE id = %s
+            RETURNING *
+            """,
+            (staff.id, reason, tx_id),
+        ).fetchone()
+        updated_cashbox = _compute_live_driver_cashbox(driver_id, conn=conn, actor_id=staff.id)
+
+    out = serialize_row(updated) or {}
+    db.audit(
+        staff.id,
+        "driver_cashbox.reversed",
+        "driver_cashbox_transaction",
+        tx_id,
+        old_data=serialize_row(tx),
         new_data=out,
     )
     return {"success": True, "data": out, "cashbox": updated_cashbox}

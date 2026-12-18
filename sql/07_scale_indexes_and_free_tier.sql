@@ -79,6 +79,17 @@ CREATE INDEX IF NOT EXISTS idx_products_active_on_sale
 CREATE INDEX IF NOT EXISTS idx_in_app_messages_active_sort
   ON public.in_app_messages(status, trigger_event, updated_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_finance_journal_entries_date
+  ON public.finance_journal_entries(entry_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_finance_journal_lines_entry
+  ON public.finance_journal_lines(entry_id);
+CREATE INDEX IF NOT EXISTS idx_finance_journal_lines_account
+  ON public.finance_journal_lines(account_id);
+CREATE INDEX IF NOT EXISTS idx_finance_expenses_date
+  ON public.finance_expenses(expense_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_supplier_payouts_supplier_date
+  ON public.supplier_payouts(supplier_id, payout_date DESC);
+
 -- Optional Trigram GIN indexes for instant bilingual product ILIKE search
 DO $$
 BEGIN

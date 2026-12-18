@@ -605,4 +605,91 @@ CREATE TABLE IF NOT EXISTS public.in_app_messages (
 CREATE INDEX IF NOT EXISTS idx_in_app_messages_active_window ON public.in_app_messages(status, starts_at, ends_at);
 CREATE INDEX IF NOT EXISTS idx_in_app_messages_trigger ON public.in_app_messages(trigger_event);
 
+-- ==================== 16. DOUBLE-ENTRY FINANCE, ACCOUNTING & SUPPLIER PAYABLES ====================
+ALTER TABLE public.driver_cashbox_transactions
+  ADD COLUMN IF NOT EXISTS is_voided BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS voided_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS void_reason TEXT,
+  ADD COLUMN IF NOT EXISTS reverses_tx_id UUID REFERENCES public.driver_cashbox_transactions(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS public.finance_accounts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code TEXT UNIQUE NOT NULL,
+  name_ar TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  account_type TEXT NOT NULL CHECK (account_type IN ('asset', 'liability', 'equity', 'revenue', 'expense')),
+  normal_side TEXT NOT NULL CHECK (normal_side IN ('debit', 'credit')),
+  is_system BOOLEAN NOT NULL DEFAULT true,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.finance_journal_entries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entry_no TEXT UNIQUE NOT NULL,
+  entry_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  entry_type TEXT NOT NULL DEFAULT 'manual',
+  reference_type TEXT,
+  reference_id TEXT,
+  description TEXT NOT NULL,
+  total_debit NUMERIC(14,2) NOT NULL CHECK (total_debit > 0),
+  total_credit NUMERIC(14,2) NOT NULL CHECK (total_credit > 0),
+  is_reversed BOOLEAN NOT NULL DEFAULT false,
+  reversed_at TIMESTAMPTZ,
+  reversed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  reverses_entry_id UUID REFERENCES public.finance_journal_entries(id) ON DELETE SET NULL,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_finance_journal_balanced CHECK (total_debit = total_credit)
+);
+
+CREATE TABLE IF NOT EXISTS public.finance_journal_lines (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entry_id UUID NOT NULL REFERENCES public.finance_journal_entries(id) ON DELETE CASCADE,
+  account_id UUID NOT NULL REFERENCES public.finance_accounts(id) ON DELETE RESTRICT,
+  debit NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (debit >= 0),
+  credit NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (credit >= 0),
+  memo TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_finance_journal_line_side CHECK ((debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0))
+);
+
+CREATE TABLE IF NOT EXISTS public.finance_expenses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  voucher_no TEXT UNIQUE NOT NULL,
+  category TEXT NOT NULL DEFAULT 'operations',
+  title TEXT NOT NULL,
+  amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+  payment_method TEXT NOT NULL DEFAULT 'cash',
+  expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  reference_no TEXT,
+  notes TEXT,
+  journal_entry_id UUID REFERENCES public.finance_journal_entries(id) ON DELETE SET NULL,
+  is_voided BOOLEAN NOT NULL DEFAULT false,
+  voided_at TIMESTAMPTZ,
+  voided_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  void_reason TEXT,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.supplier_payouts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  voucher_no TEXT UNIQUE NOT NULL,
+  supplier_id UUID NOT NULL REFERENCES public.suppliers(id) ON DELETE RESTRICT,
+  amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+  payment_method TEXT NOT NULL DEFAULT 'cash',
+  payment_reference TEXT,
+  payout_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  notes TEXT,
+  journal_entry_id UUID REFERENCES public.finance_journal_entries(id) ON DELETE SET NULL,
+  is_voided BOOLEAN NOT NULL DEFAULT false,
+  voided_at TIMESTAMPTZ,
+  voided_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  void_reason TEXT,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 COMMIT;

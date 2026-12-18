@@ -27,6 +27,7 @@ from backend.routers import (
     customers,
     dashboard,
     drivers,
+    finance,
     in_app_messages,
     marketing,
     mobile_auth,
@@ -51,6 +52,7 @@ async def lifespan(_: FastAPI):
     db.ensure_suppliers_schema()
     db.ensure_brand_categories_schema()
     db.ensure_drivers_schema()
+    db.ensure_finance_schema()
     yield
     db.close()
 
@@ -204,6 +206,7 @@ for router in (
     support.router,
     notifications.router,
     reports.router,
+    finance.router,
     settings_router.router,
     mobile_auth.router,
     mobile_storefront.router,

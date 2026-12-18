@@ -78,6 +78,8 @@ RBAC_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "payments.read": STAFF_ROLES,
     "payments.verify": ("super_admin", "store_manager", "order_operator"),
     "payments.accounts_write": ("super_admin", "store_manager"),
+    "finance.read": ("super_admin", "store_manager"),
+    "finance.write": ("super_admin", "store_manager"),
     "shipping.read": STAFF_ROLES,
     "shipping.write": ("super_admin", "store_manager"),
     "drivers.read": STAFF_ROLES,

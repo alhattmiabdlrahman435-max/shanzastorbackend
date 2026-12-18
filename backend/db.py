@@ -73,6 +73,7 @@ class DatabaseManager:
         self._suppliers_schema_ensured: bool = False
         self._brand_categories_schema_ensured: bool = False
         self._drivers_schema_ensured: bool = False
+        self._finance_schema_ensured: bool = False
         self._schema_lock = threading.Lock()
 
     def ensure_suppliers_schema(self) -> None:
@@ -208,7 +209,11 @@ class DatabaseManager:
                           EXISTS (
                             SELECT 1 FROM information_schema.columns
                             WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'driver_settlement_id'
-                          ) AS has_order_cols
+                          ) AS has_order_cols,
+                          EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public' AND table_name = 'driver_cashbox_transactions' AND column_name = 'is_voided'
+                          ) AS has_tx_void_cols
                         """
                     ).fetchone()
                     if not (
@@ -218,6 +223,7 @@ class DatabaseManager:
                         and check.get("has_cashbox_tx")
                         and check.get("has_zone_split")
                         and check.get("has_order_cols")
+                        and check.get("has_tx_void_cols")
                     ):
                         conn.execute(
                             """
@@ -288,6 +294,13 @@ class DatabaseManager:
                             );
                             CREATE INDEX IF NOT EXISTS idx_driver_cashbox_tx_driver_date
                               ON public.driver_cashbox_transactions(driver_id, created_at DESC);
+
+                            ALTER TABLE public.driver_cashbox_transactions
+                              ADD COLUMN IF NOT EXISTS is_voided BOOLEAN NOT NULL DEFAULT false,
+                              ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ,
+                              ADD COLUMN IF NOT EXISTS voided_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              ADD COLUMN IF NOT EXISTS void_reason TEXT,
+                              ADD COLUMN IF NOT EXISTS reverses_tx_id UUID REFERENCES public.driver_cashbox_transactions(id) ON DELETE SET NULL;
 
                             ALTER TABLE public.shipping_zones
                               ADD COLUMN IF NOT EXISTS driver_share_type TEXT NOT NULL DEFAULT 'percentage',
@@ -383,6 +396,185 @@ class DatabaseManager:
                 self._drivers_schema_ensured = True
             except Exception:
                 logger.exception("Failed to auto-ensure drivers schema")
+
+    def ensure_finance_schema(self) -> None:
+        """Idempotently ensure Double-Entry Finance & Accounting tables, constraints, RLS, and Chart of Accounts exist."""
+        if self._finance_schema_ensured or self.mode != "postgres":
+            return
+        with self._schema_lock:
+            if self._finance_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                self.ensure_suppliers_schema()
+                self.ensure_drivers_schema()
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        """
+                        SELECT
+                          to_regclass('public.finance_accounts') IS NOT NULL AS has_accounts,
+                          to_regclass('public.finance_journal_entries') IS NOT NULL AS has_entries,
+                          to_regclass('public.finance_journal_lines') IS NOT NULL AS has_lines,
+                          to_regclass('public.finance_expenses') IS NOT NULL AS has_expenses,
+                          to_regclass('public.supplier_payouts') IS NOT NULL AS has_sup_payouts
+                        """
+                    ).fetchone()
+                    if not (
+                        check
+                        and check.get("has_accounts")
+                        and check.get("has_entries")
+                        and check.get("has_lines")
+                        and check.get("has_expenses")
+                        and check.get("has_sup_payouts")
+                    ):
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS public.finance_accounts (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              code TEXT UNIQUE NOT NULL,
+                              name_ar TEXT NOT NULL,
+                              name_en TEXT NOT NULL,
+                              account_type TEXT NOT NULL CHECK (account_type IN ('asset', 'liability', 'equity', 'revenue', 'expense')),
+                              normal_side TEXT NOT NULL CHECK (normal_side IN ('debit', 'credit')),
+                              is_system BOOLEAN NOT NULL DEFAULT true,
+                              is_active BOOLEAN NOT NULL DEFAULT true,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+
+                            CREATE TABLE IF NOT EXISTS public.finance_journal_entries (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              entry_no TEXT UNIQUE NOT NULL,
+                              entry_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                              entry_type TEXT NOT NULL DEFAULT 'manual',
+                              reference_type TEXT,
+                              reference_id TEXT,
+                              description TEXT NOT NULL,
+                              total_debit NUMERIC(14,2) NOT NULL CHECK (total_debit > 0),
+                              total_credit NUMERIC(14,2) NOT NULL CHECK (total_credit > 0),
+                              is_reversed BOOLEAN NOT NULL DEFAULT false,
+                              reversed_at TIMESTAMPTZ,
+                              reversed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              reverses_entry_id UUID REFERENCES public.finance_journal_entries(id) ON DELETE SET NULL,
+                              created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                              CONSTRAINT chk_finance_journal_balanced CHECK (total_debit = total_credit)
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_finance_journal_entries_date
+                              ON public.finance_journal_entries(entry_date DESC, created_at DESC);
+
+                            CREATE TABLE IF NOT EXISTS public.finance_journal_lines (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              entry_id UUID NOT NULL REFERENCES public.finance_journal_entries(id) ON DELETE CASCADE,
+                              account_id UUID NOT NULL REFERENCES public.finance_accounts(id) ON DELETE RESTRICT,
+                              debit NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (debit >= 0),
+                              credit NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (credit >= 0),
+                              memo TEXT,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                              CONSTRAINT chk_finance_journal_line_side CHECK ((debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0))
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_finance_journal_lines_entry
+                              ON public.finance_journal_lines(entry_id);
+                            CREATE INDEX IF NOT EXISTS idx_finance_journal_lines_account
+                              ON public.finance_journal_lines(account_id);
+
+                            CREATE TABLE IF NOT EXISTS public.finance_expenses (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              voucher_no TEXT UNIQUE NOT NULL,
+                              category TEXT NOT NULL DEFAULT 'operations',
+                              title TEXT NOT NULL,
+                              amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+                              payment_method TEXT NOT NULL DEFAULT 'cash',
+                              expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                              reference_no TEXT,
+                              notes TEXT,
+                              journal_entry_id UUID REFERENCES public.finance_journal_entries(id) ON DELETE SET NULL,
+                              is_voided BOOLEAN NOT NULL DEFAULT false,
+                              voided_at TIMESTAMPTZ,
+                              voided_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              void_reason TEXT,
+                              created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_finance_expenses_date
+                              ON public.finance_expenses(expense_date DESC, created_at DESC);
+
+                            CREATE TABLE IF NOT EXISTS public.supplier_payouts (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              voucher_no TEXT UNIQUE NOT NULL,
+                              supplier_id UUID NOT NULL REFERENCES public.suppliers(id) ON DELETE RESTRICT,
+                              amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+                              payment_method TEXT NOT NULL DEFAULT 'cash',
+                              payment_reference TEXT,
+                              payout_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                              notes TEXT,
+                              journal_entry_id UUID REFERENCES public.finance_journal_entries(id) ON DELETE SET NULL,
+                              is_voided BOOLEAN NOT NULL DEFAULT false,
+                              voided_at TIMESTAMPTZ,
+                              voided_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              void_reason TEXT,
+                              created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_supplier_payouts_supplier_date
+                              ON public.supplier_payouts(supplier_id, payout_date DESC);
+
+                            ALTER TABLE public.finance_accounts ENABLE ROW LEVEL SECURITY;
+                            ALTER TABLE public.finance_journal_entries ENABLE ROW LEVEL SECURITY;
+                            ALTER TABLE public.finance_journal_lines ENABLE ROW LEVEL SECURITY;
+                            ALTER TABLE public.finance_expenses ENABLE ROW LEVEL SECURITY;
+                            ALTER TABLE public.supplier_payouts ENABLE ROW LEVEL SECURITY;
+
+                            DO $$
+                            BEGIN
+                              IF to_regprocedure('public.has_role(text[])') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Managers manage finance accounts" ON public.finance_accounts;
+                                CREATE POLICY "Managers manage finance accounts" ON public.finance_accounts
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+                                DROP POLICY IF EXISTS "Managers manage finance journal entries" ON public.finance_journal_entries;
+                                CREATE POLICY "Managers manage finance journal entries" ON public.finance_journal_entries
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+                                DROP POLICY IF EXISTS "Managers manage finance journal lines" ON public.finance_journal_lines;
+                                CREATE POLICY "Managers manage finance journal lines" ON public.finance_journal_lines
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+                                DROP POLICY IF EXISTS "Managers manage finance expenses" ON public.finance_expenses;
+                                CREATE POLICY "Managers manage finance expenses" ON public.finance_expenses
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+                                DROP POLICY IF EXISTS "Managers manage supplier payouts" ON public.supplier_payouts;
+                                CREATE POLICY "Managers manage supplier payouts" ON public.supplier_payouts
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+                              END IF;
+                            END $$;
+
+                            INSERT INTO public.finance_accounts (code, name_ar, name_en, account_type, normal_side) VALUES
+                              ('1010', 'الخزينة النقدية (الصندوق الرئيسي)', 'Main Cash Treasury', 'asset', 'debit'),
+                              ('1020', 'البنوك والمحافظ الإلكترونية (الكريمي / المحافظ)', 'Banks & Electronic Wallets', 'asset', 'debit'),
+                              ('1110', 'عهدة الكباتن (تحصيل COD بيد الموصلين)', 'Drivers COD Cashboxes', 'asset', 'debit'),
+                              ('1120', 'ذمم العملاء (طلبات قيد التحصيل)', 'Accounts Receivable', 'asset', 'debit'),
+                              ('1200', 'المخزون السلعي (بالتكلفة)', 'Merchandise Inventory', 'asset', 'debit'),
+                              ('2010', 'ذمم الموردين (مستحقات الموردين)', 'Suppliers Accounts Payable', 'liability', 'credit'),
+                              ('2020', 'مستحقات الكباتن (أجور توصيل)', 'Drivers Earnings Payable', 'liability', 'credit'),
+                              ('3010', 'رأس المال والأرباح المحتجزة', 'Owner Equity & Retained Earnings', 'equity', 'credit'),
+                              ('4010', 'إيرادات مبيعات البضائع', 'Merchandise Sales Revenue', 'revenue', 'credit'),
+                              ('4020', 'إيرادات حصة الإدارة من التوصيل', 'Platform Delivery Fee Revenue', 'revenue', 'credit'),
+                              ('4090', 'خصومات وكوبونات المبيعات', 'Sales Discounts & Coupons', 'expense', 'debit'),
+                              ('5010', 'تكلفة البضاعة المباعة (COGS)', 'Cost of Goods Sold', 'expense', 'debit'),
+                              ('5100', 'مصروفات تشغيلية وإدارية', 'Operating & Admin Expenses', 'expense', 'debit'),
+                              ('5200', 'مصروفات تسويق وإعلانات', 'Marketing & Advertising Expenses', 'expense', 'debit'),
+                              ('5300', 'مصروفات تغليف وشحن وتوالف', 'Packaging, Logistics & Loss Expenses', 'expense', 'debit')
+                            ON CONFLICT (code) DO NOTHING;
+                            """
+                        )
+                self._finance_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure finance schema")
 
     @property
     def mode(self) -> str:
