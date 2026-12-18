@@ -17,12 +17,13 @@ function shanzaApp() {
             orders: Boolean(saved.orders),
             products: Boolean(saved.products),
             finance: Boolean(saved.finance),
+            drivers: Boolean(saved.drivers),
             marketing: Boolean(saved.marketing),
             crm: Boolean(saved.crm),
           };
         }
       } catch (_) {}
-      return { orders: true, products: false, finance: false, marketing: false, crm: false };
+      return { orders: true, products: false, finance: false, drivers: false, marketing: false, crm: false };
     })(),
     activeTab: 'overview',
     loadingAuth: true,
@@ -251,6 +252,7 @@ function shanzaApp() {
     driversGovernorateFilter: '',
     driversFromDate: '',
     driversToDate: '',
+    cashboxStatusFilter: 'all',
     driverSettlementsHistory: [],
     showDriverModal: false,
     driverForm: {},
@@ -698,6 +700,8 @@ function shanzaApp() {
         finance: 'finance',
         payments: 'finance',
         reports: 'finance',
+        drivers: 'drivers',
+        driver_cashboxes: 'drivers',
         banners: 'marketing',
         coupons: 'marketing',
         flash_sales: 'marketing',
@@ -747,7 +751,7 @@ function shanzaApp() {
         else if (tab === 'suppliers') await this.loadSuppliers();
         else if (tab === 'supplier_products') await this.loadSupplierProductsTab();
         else if (tab === 'shipping') await this.loadShippingZones();
-        else if (tab === 'drivers') await this.loadDriversTab();
+        else if (tab === 'drivers' || tab === 'driver_cashboxes') await this.loadDriversTab();
         else if (tab === 'banners') await this.loadBanners();
         else if (tab === 'coupons') await this.loadCoupons();
         else if (tab === 'flash_sales') await Promise.all([this.loadFlashSales(), this.loadProducts()]);
@@ -3838,6 +3842,22 @@ function shanzaApp() {
       if (this.driversToDate?.trim()) params.set('to_date', this.driversToDate.trim());
       const res = await this.api(`/api/drivers/settlements/history?${params.toString()}`);
       this.driverSettlementsHistory = res.data || [];
+    },
+
+    filteredCashboxDrivers() {
+      const list = this.drivers || [];
+      const mode = this.cashboxStatusFilter || 'all';
+      if (mode === 'all') return list;
+      return list.filter((d) => {
+        const cashRem = Number(d.cashbox_remaining ?? d.unsettled_cod_cashbox ?? 0);
+        const owedRem = Number(d.owed_to_driver_remaining ?? d.unsettled_driver_earnings ?? 0);
+        const anom = Boolean(d.has_overpayment_anomaly);
+        if (mode === 'has_cash') return cashRem > 0;
+        if (mode === 'owed') return owedRem > 0;
+        if (mode === 'anomaly') return anom;
+        if (mode === 'settled') return !anom && cashRem === 0 && owedRem === 0;
+        return true;
+      });
     },
 
     setDriversQuickRange(range) {

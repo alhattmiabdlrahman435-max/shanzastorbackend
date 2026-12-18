@@ -96,8 +96,11 @@ def test_drivers_ui_and_assets_contracts() -> None:
     root = client.get("/")
     assert root.status_code == 200
     html = root.text
-    assert "/static/js/app.js?v=20261218_7" in html
+    assert "/static/js/app.js?v=20261218_8" in html
     assert "setActiveTab('drivers')" in html
+    assert "setActiveTab('driver_cashboxes')" in html
+    assert 'id="driversDirectorySection"' in html
+    assert 'id="driverCashboxesSection"' in html
     assert "saveDeliverySplitPolicy()" in html
     assert "openDriverModal(" in html
     assert "openDriverReport(" in html
