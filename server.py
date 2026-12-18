@@ -53,6 +53,7 @@ async def lifespan(_: FastAPI):
     db.ensure_brand_categories_schema()
     db.ensure_drivers_schema()
     db.ensure_finance_schema()
+    db.ensure_staff_permissions_schema()
     yield
     db.close()
 

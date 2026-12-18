@@ -12,7 +12,7 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 
-from backend.config import RBAC_PERMISSIONS, STAFF_ROLES, settings
+from backend.config import ALL_PERMISSION_KEYS, RBAC_PERMISSIONS, STAFF_ROLES, default_permissions_for_role, settings
 from backend.db import DatabaseError, DatabaseUnavailableError, db
 
 SESSION_COOKIE_NAME = "shanza_session"
@@ -28,12 +28,21 @@ class StaffPrincipal:
     role: str
     is_blocked: bool
     sb_access_token: str | None = None
+    custom_permissions: tuple[str, ...] | None = None
+
+    @property
+    def is_custom_permissions(self) -> bool:
+        return self.custom_permissions is not None
 
     @property
     def permissions(self) -> list[str]:
-        return [perm for perm, roles in RBAC_PERMISSIONS.items() if self.role in roles]
+        if self.custom_permissions is not None:
+            return [p for p in self.custom_permissions if p in ALL_PERMISSION_KEYS]
+        return default_permissions_for_role(self.role)
 
     def can(self, permission: str) -> bool:
+        if self.custom_permissions is not None:
+            return permission in self.custom_permissions
         return self.role in RBAC_PERMISSIONS.get(permission, ())
 
 
@@ -92,11 +101,12 @@ def extract_token(request: Request) -> str | None:
 
 
 def load_staff_profile(user_id: str, sb_access_token: str | None = None) -> StaffPrincipal:
-    """Fetch fresh role and block status from profiles so role/block updates take effect immediately."""
+    """Fetch fresh role, custom per-page permissions, and block status from profiles so updates take effect immediately."""
     if db.mode == "postgres":
+        db.ensure_staff_permissions_schema()
         row = db.query_one(
             """
-            SELECT id::text, email, COALESCE(full_name, email) AS full_name, phone, avatar_url, role, is_blocked
+            SELECT id::text, email, COALESCE(full_name, email) AS full_name, phone, avatar_url, role, is_blocked, custom_permissions
             FROM public.profiles
             WHERE id = %s
             """,
@@ -128,6 +138,11 @@ def load_staff_profile(user_id: str, sb_access_token: str | None = None) -> Staf
             detail="حسابات العملاء محظورة من الدخول إلى لوحة التحكم",
         )
 
+    raw_custom = row.get("custom_permissions")
+    parsed_custom: tuple[str, ...] | None = None
+    if isinstance(raw_custom, list):
+        parsed_custom = tuple(str(p).strip() for p in raw_custom if str(p).strip() in ALL_PERMISSION_KEYS)
+
     return StaffPrincipal(
         id=str(row["id"]),
         email=row.get("email") or "",
@@ -137,6 +152,7 @@ def load_staff_profile(user_id: str, sb_access_token: str | None = None) -> Staf
         role=role,
         is_blocked=bool(row.get("is_blocked", False)),
         sb_access_token=sb_access_token,
+        custom_permissions=parsed_custom,
     )
 
 
@@ -168,13 +184,23 @@ def get_current_staff(request: Request) -> StaffPrincipal:
 
 
 def require_permission(permission: str) -> Callable[[StaffPrincipal], StaffPrincipal]:
-    allowed_roles = RBAC_PERMISSIONS.get(permission, ())
-
     def _dependency(staff: StaffPrincipal = Depends(get_current_staff)) -> StaffPrincipal:
-        if staff.role not in allowed_roles:
+        if not staff.can(permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"ليس لديك صلاحية تنفيذ هذا الإجراء ({permission})",
+            )
+        return staff
+
+    return _dependency
+
+
+def require_any_permission(*permissions: str) -> Callable[[StaffPrincipal], StaffPrincipal]:
+    def _dependency(staff: StaffPrincipal = Depends(get_current_staff)) -> StaffPrincipal:
+        if not any(staff.can(p) for p in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"ليس لديك صلاحية الوصول لهذا القسم ({', '.join(permissions)})",
             )
         return staff
 

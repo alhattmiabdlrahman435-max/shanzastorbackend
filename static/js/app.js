@@ -352,9 +352,27 @@ function shanzaApp() {
       ends_at: '',
     },
 
-    settingsSubTab: 'store',
+    settingsSubTab: 'staff',
     staffList: [],
+    permissionsCatalog: [],
+    rolePermissionDefaults: {},
+    totalPermissionsCount: 37,
     showStaffModal: false,
+    savingStaff: false,
+    staffFormError: '',
+    staffPermSearch: '',
+    staffForm: {
+      id: null,
+      full_name: '',
+      email: '',
+      phone: '',
+      password: '',
+      new_password: '',
+      role: 'order_operator',
+      is_blocked: false,
+      blocked_reason: '',
+      permissions: [],
+    },
     staffCreateForm: { email: '', password: '', full_name: '', phone: '', role: 'order_operator' },
     staffEditModal: { open: false, staff: null, role: '', is_blocked: false, blocked_reason: '' },
     storeSettings: [],
@@ -738,16 +756,39 @@ function shanzaApp() {
       this.loginForm.password = '';
     },
 
+    firstAllowedTab() {
+      const candidates = [
+        ['overview', () => this.can('dashboard.read')],
+        ['orders', () => this.can('orders.read')],
+        ['products', () => this.can('catalog.read')],
+        ['inventory', () => this.can('inventory.read')],
+        ['finance', () => this.can('finance.read')],
+        ['payments', () => this.can('payments.read')],
+        ['reports', () => this.can('reports.read')],
+        ['drivers', () => this.can('drivers.read')],
+        ['driver_cashboxes', () => this.can('driver_cashboxes.read')],
+        ['shipping', () => this.can('shipping.read')],
+        ['banners', () => this.can('marketing.read')],
+        ['notifications', () => this.can('notifications.read')],
+        ['customers', () => this.can('customers.read')],
+        ['reviews', () => this.can('reviews.read')],
+        ['support', () => this.can('support.read')],
+        ['settings', () => this.can('settings.read') || this.can('staff.read') || this.can('audit.read')],
+      ];
+      const match = candidates.find(([, ok]) => ok());
+      return match ? match[0] : 'overview';
+    },
+
     async loadInitialWorkspace() {
       await Promise.allSettled([
-        this.loadDashboard(),
-        this.loadCategoriesAndBrands(),
-        this.loadSuppliers(),
-        this.loadAvailableZones(),
-        this.loadDrivers().catch(() => {}),
-        this.api('/api/settings').then((r) => { this.storeSettings = r.data || []; }).catch(() => {}),
+        this.can('dashboard.read') ? this.loadDashboard() : Promise.resolve(),
+        this.can('catalog.read') ? this.loadCategoriesAndBrands() : Promise.resolve(),
+        this.can('catalog.read') ? this.loadSuppliers() : Promise.resolve(),
+        this.can('shipping.read') ? this.loadAvailableZones() : Promise.resolve(),
+        (this.can('drivers.read') || this.can('driver_cashboxes.read')) ? this.loadDrivers().catch(() => {}) : Promise.resolve(),
+        this.can('settings.read') ? this.api('/api/settings').then((r) => { this.storeSettings = r.data || []; }).catch(() => {}) : Promise.resolve(),
       ]);
-      this.setActiveTab('overview');
+      this.setActiveTab(this.firstAllowedTab());
     },
 
     sidebarGroupForTab(tab) {
@@ -5036,18 +5077,20 @@ function shanzaApp() {
       return (map[msg.target_audience] && map[msg.target_audience][this.lang]) || msg.target_audience;
     },
 
-    // ==================== 10. SETTINGS, STAFF, AUDIT ====================
+    // ==================== 10. SETTINGS, STAFF & PER-PAGE GRANULAR RBAC ====================
     async loadSettingsTab() {
       if (this.settingsSubTab === 'staff' && !this.can('staff.read')) {
-        this.settingsSubTab = 'store';
+        this.settingsSubTab = this.can('settings.read') ? 'store' : (this.can('audit.read') ? 'audit' : 'system');
       } else if (this.settingsSubTab === 'audit' && !this.can('audit.read')) {
-        this.settingsSubTab = 'store';
+        this.settingsSubTab = this.can('staff.read') ? 'staff' : 'store';
+      } else if ((this.settingsSubTab === 'store' || this.settingsSubTab === 'system') && !this.can('settings.read')) {
+        this.settingsSubTab = this.can('staff.read') ? 'staff' : (this.can('audit.read') ? 'audit' : 'store');
       }
 
       const tasks = {
-        settings: this.api('/api/settings'),
-        otpStatus: this.api('/api/settings/otp-channels/status'),
-        system: this.api('/api/system/status'),
+        settings: this.can('settings.read') ? this.api('/api/settings') : Promise.resolve(null),
+        otpStatus: this.can('settings.read') ? this.api('/api/settings/otp-channels/status') : Promise.resolve(null),
+        system: this.can('settings.read') ? this.api('/api/system/status') : Promise.resolve(null),
         staff: this.can('staff.read') ? this.api('/api/staff') : Promise.resolve(null),
         audit: this.can('audit.read') ? this.api(`/api/audit-logs?page=${this.auditPagination.page}`) : Promise.resolve(null),
       };
@@ -5063,7 +5106,18 @@ function shanzaApp() {
       if (otpRes.status === 'fulfilled' && otpRes.value) this.otpStatus = otpRes.value.data;
       this.syncOtpFormFromSettings();
       if (sysRes.status === 'fulfilled' && sysRes.value) this.systemStatus = sysRes.value.data;
-      if (staffRes.status === 'fulfilled' && staffRes.value) this.staffList = staffRes.value.data;
+      if (staffRes.status === 'fulfilled' && staffRes.value) {
+        this.staffList = staffRes.value.data || [];
+        if (Array.isArray(staffRes.value.permissions_catalog)) {
+          this.permissionsCatalog = staffRes.value.permissions_catalog;
+        }
+        if (staffRes.value.role_defaults) {
+          this.rolePermissionDefaults = staffRes.value.role_defaults;
+        }
+        if (staffRes.value.total_permissions) {
+          this.totalPermissionsCount = Number(staffRes.value.total_permissions);
+        }
+      }
       if (auditRes.status === 'fulfilled' && auditRes.value) {
         this.auditLogs = auditRes.value.data;
         this.auditPagination = auditRes.value.pagination;
@@ -5071,19 +5125,231 @@ function shanzaApp() {
       this.$nextTick(() => lucide.createIcons());
     },
 
-    async createStaffAccount() {
-      await this.api('/api/staff', {
-        method: 'POST',
-        body: JSON.stringify(this.staffCreateForm),
-      });
-      this.showStaffModal = false;
-      this.staffCreateForm = { email: '', password: '', full_name: '', phone: '', role: 'order_operator' };
-      this.showToast(this.lang === 'ar' ? 'تم إنشاء حساب الموظف بنجاح' : 'Staff account created');
-      await this.loadSettingsTab();
+    async openStaffUsersPage() {
+      this.settingsSubTab = 'staff';
+      await this.setActiveTab('settings');
     },
 
-    openEditStaffModal(s) {
-      this.staffEditModal = { open: true, staff: s, role: s.role, is_blocked: s.is_blocked, blocked_reason: s.blocked_reason || '' };
+    async ensurePermissionsCatalogLoaded() {
+      if (this.permissionsCatalog.length) return;
+      try {
+        const res = await this.api('/api/staff/permissions-catalog');
+        this.permissionsCatalog = res.catalog || [];
+        this.rolePermissionDefaults = res.role_defaults || {};
+        this.totalPermissionsCount = Number(res.total_permissions || 37);
+      } catch (_) {}
+    },
+
+    async openCreateStaffModal() {
+      await this.ensurePermissionsCatalogLoaded();
+      this.staffFormError = '';
+      this.staffPermSearch = '';
+      const defaultRole = 'order_operator';
+      const defaultPerms = [...(this.rolePermissionDefaults[defaultRole] || [])];
+      this.staffForm = {
+        id: null,
+        full_name: '',
+        email: '',
+        phone: '',
+        password: '',
+        new_password: '',
+        role: defaultRole,
+        is_blocked: false,
+        blocked_reason: '',
+        permissions: defaultPerms,
+      };
+      this.showStaffModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async openEditStaffModal(s) {
+      await this.ensurePermissionsCatalogLoaded();
+      this.staffFormError = '';
+      this.staffPermSearch = '';
+      const eff = Array.isArray(s.effective_permissions)
+        ? [...s.effective_permissions]
+        : [...(this.rolePermissionDefaults[s.role] || [])];
+      this.staffForm = {
+        id: s.id,
+        full_name: s.full_name || '',
+        email: s.email || '',
+        phone: s.phone || '',
+        password: '',
+        new_password: '',
+        role: s.role || 'order_operator',
+        is_blocked: Boolean(s.is_blocked),
+        blocked_reason: s.blocked_reason || '',
+        permissions: eff,
+      };
+      this.showStaffModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    onStaffRolePresetChange() {
+      const role = this.staffForm.role;
+      if (role === 'customer') {
+        this.staffForm.permissions = [];
+        return;
+      }
+      this.staffForm.permissions = [...(this.rolePermissionDefaults[role] || [])];
+    },
+
+    staffHasPerm(key) {
+      return (this.staffForm.permissions || []).includes(key);
+    },
+
+    toggleStaffPerm(page, permKey) {
+      const list = new Set(this.staffForm.permissions || []);
+      if (list.has(permKey)) {
+        list.delete(permKey);
+        // Unchecking a page's read permission also unchecks its write/delete permissions
+        if (page && permKey === page.read_key) {
+          for (const p of (page.permissions || [])) {
+            list.delete(p.key);
+          }
+        }
+      } else {
+        list.add(permKey);
+        // Checking any write/sensitive/danger permission automatically enables the page's read permission
+        if (page && page.read_key && permKey !== page.read_key) {
+          list.add(page.read_key);
+        }
+      }
+      this.staffForm.permissions = Array.from(list);
+    },
+
+    isStaffPageFullyChecked(page) {
+      const perms = page?.permissions || [];
+      return perms.length > 0 && perms.every((p) => this.staffHasPerm(p.key));
+    },
+
+    toggleStaffPageAll(page) {
+      const list = new Set(this.staffForm.permissions || []);
+      const allChecked = this.isStaffPageFullyChecked(page);
+      for (const p of (page.permissions || [])) {
+        if (allChecked) list.delete(p.key);
+        else list.add(p.key);
+      }
+      this.staffForm.permissions = Array.from(list);
+    },
+
+    selectAllStaffPerms() {
+      const all = [];
+      for (const page of (this.permissionsCatalog || [])) {
+        for (const p of (page.permissions || [])) {
+          if (!all.includes(p.key)) all.push(p.key);
+        }
+      }
+      this.staffForm.permissions = all;
+    },
+
+    selectReadOnlyStaffPerms() {
+      const reads = [];
+      for (const page of (this.permissionsCatalog || [])) {
+        for (const p of (page.permissions || [])) {
+          if (p.kind === 'read' && !reads.includes(p.key)) reads.push(p.key);
+        }
+      }
+      this.staffForm.permissions = reads;
+    },
+
+    clearAllStaffPerms() {
+      this.staffForm.permissions = [];
+    },
+
+    isStaffPermsCustomized() {
+      const role = this.staffForm.role;
+      const def = this.rolePermissionDefaults[role] || [];
+      const cur = this.staffForm.permissions || [];
+      if (def.length !== cur.length) return true;
+      const setDef = new Set(def);
+      return cur.some((p) => !setDef.has(p));
+    },
+
+    filteredPermissionsCatalog() {
+      const q = String(this.staffPermSearch || '').trim().toLowerCase();
+      const cat = this.permissionsCatalog || [];
+      if (!q) return cat;
+      return cat.filter((page) => {
+        const pageHay = `${page.department_ar || ''} ${page.department_en || ''} ${page.title_ar || ''} ${page.title_en || ''}`.toLowerCase();
+        if (pageHay.includes(q)) return true;
+        return (page.permissions || []).some((p) =>
+          `${p.label_ar || ''} ${p.label_en || ''} ${p.key || ''}`.toLowerCase().includes(q)
+        );
+      });
+    },
+
+    async saveStaffForm() {
+      const f = this.staffForm;
+      this.staffFormError = '';
+      const isEdit = Boolean(f.id);
+      if (!String(f.full_name || '').trim() || String(f.full_name || '').trim().length < 2) {
+        this.staffFormError = 'يرجى إدخال الاسم الكامل للمستخدم (حرفين على الأقل)';
+        return;
+      }
+      if (!isEdit) {
+        if (!String(f.email || '').trim() || !String(f.email).includes('@')) {
+          this.staffFormError = 'يرجى إدخال بريد إلكتروني صحيح';
+          return;
+        }
+        if (!String(f.password || '').trim() || String(f.password).trim().length < 8) {
+          this.staffFormError = 'كلمة المرور يجب أن تكون 8 أحرف على الأقل';
+          return;
+        }
+      } else if (String(f.new_password || '').trim() && String(f.new_password).trim().length < 8) {
+        this.staffFormError = 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل';
+        return;
+      }
+      if (f.role !== 'customer' && !(f.permissions || []).length) {
+        this.staffFormError = 'يرجى تحديد صلاحية واحدة على الأقل لهذا المستخدم';
+        return;
+      }
+
+      this.savingStaff = true;
+      try {
+        if (!isEdit) {
+          await this.api('/api/staff', {
+            method: 'POST',
+            body: JSON.stringify({
+              full_name: String(f.full_name).trim(),
+              email: String(f.email).trim().toLowerCase(),
+              phone: String(f.phone || '').trim() || null,
+              password: String(f.password),
+              role: f.role,
+              custom_permissions: f.permissions || [],
+            }),
+          });
+          this.showToast(this.lang === 'ar' ? 'تم إنشاء حساب المستخدم وصلاحياته بنجاح' : 'Staff user created');
+        } else {
+          await this.api(`/api/staff/${f.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              full_name: String(f.full_name).trim(),
+              phone: String(f.phone || '').trim() || null,
+              role: f.role,
+              is_blocked: Boolean(f.is_blocked),
+              blocked_reason: String(f.blocked_reason || '').trim() || null,
+              new_password: String(f.new_password || '').trim() || null,
+              custom_permissions: f.role === 'customer' ? [] : (f.permissions || []),
+            }),
+          });
+          this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات وصلاحيات المستخدم بنجاح' : 'Staff permissions updated');
+        }
+        this.showStaffModal = false;
+        await this.loadSettingsTab();
+      } catch (e) {
+        this.staffFormError = e.message || 'تعذر حفظ بيانات المستخدم';
+      } finally {
+        this.savingStaff = false;
+      }
+    },
+
+    async createStaffAccount() {
+      await this.saveStaffForm();
+    },
+
+    async saveStaffEdit() {
+      await this.saveStaffForm();
     },
 
     async refreshSystemStatus(probeR2 = false) {
@@ -5124,17 +5390,6 @@ function shanzaApp() {
       } finally {
         this.systemActionBusy = false;
       }
-    },
-
-    async saveStaffEdit() {
-      const m = this.staffEditModal;
-      await this.api(`/api/staff/${m.staff.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ role: m.role, is_blocked: m.is_blocked, blocked_reason: m.blocked_reason }),
-      });
-      m.open = false;
-      this.showToast(this.lang === 'ar' ? 'تم تحديث صلاحيات الموظف' : 'Staff updated');
-      await this.loadSettingsTab();
     },
 
     syncOtpFormFromSettings() {

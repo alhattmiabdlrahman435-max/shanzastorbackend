@@ -18,7 +18,7 @@ from backend.helpers import (
     serialize_row,
     serialize_rows,
 )
-from backend.security import StaffPrincipal, require_permission
+from backend.security import StaffPrincipal, require_any_permission, require_permission
 
 router = APIRouter(prefix="/api/drivers", tags=["Delivery Drivers & Cash Box"])
 
@@ -332,7 +332,7 @@ def _effective_order_cod_sql(alias: str = "o") -> str:
 # ==================== GLOBAL DELIVERY SPLIT POLICY ====================
 @router.get("/pricing-split")
 def get_delivery_pricing_split(
-    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
 ) -> dict:
     db.ensure_drivers_schema()
     split = load_default_delivery_split(db, actor_id=staff.id)
@@ -374,7 +374,7 @@ def list_all_driver_settlements(
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
     limit: int = Query(default=50, ge=1, le=200),
-    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
 ) -> dict:
     db.ensure_drivers_schema()
     dt_from, dt_to = _parse_optional_dates(from_date, to_date)
@@ -419,7 +419,7 @@ def list_drivers(
     governorate: Optional[str] = None,
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
-    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
 ) -> dict:
     db.ensure_drivers_schema()
     dt_from, dt_to = _parse_optional_dates(from_date, to_date)
@@ -738,7 +738,7 @@ def get_driver_report(
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
     settlement_status: str = Query(default="all"),
-    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
 ) -> dict:
     db.ensure_drivers_schema()
     driver = db.query_one(
@@ -894,7 +894,7 @@ def get_driver_report(
 def list_driver_cashbox_transactions(
     driver_id: str,
     limit: int = Query(default=100, ge=1, le=200),
-    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
 ) -> dict:
     db.ensure_drivers_schema()
     rows = db.query(

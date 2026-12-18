@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_10">
-  <script src="/static/js/i18n.js?v=20261218_10"></script>
-  <script src="/static/js/app.js?v=20261218_10"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_11">
+  <script src="/static/js/i18n.js?v=20261218_11"></script>
+  <script src="/static/js/app.js?v=20261218_11"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -453,7 +453,7 @@
         </div>
 
         <!-- 4. المالية والمحاسبة (قائمة منسدلة) -->
-        <div class="ts-nav-group">
+        <div x-show="can('finance.read') || can('payments.read') || can('reports.read')" class="ts-nav-group">
           <button type="button" @click="toggleSidebarGroup('finance')"
             :aria-expanded="sidebarGroups.finance"
             :class="isSidebarGroupActive('finance') ? 'ts-nav-group-has-active' : ''"
@@ -483,7 +483,7 @@
                 class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
                 x-text="dashboardData.badges?.awaiting_verification"></span>
             </button>
-            <button @click="setActiveTab('reports')"
+            <button x-show="can('reports.read')" @click="setActiveTab('reports')"
               :class="activeTab === 'reports' ? 'ts-nav-pill-active' : ''"
               class="ts-nav-subitem">
               <i data-lucide="file-bar-chart-2" class="w-3.5 h-3.5 shrink-0"></i>
@@ -495,7 +495,7 @@
         </div>
 
         <!-- 5. الكباتن والتوصيل (قائمة منسدلة: المناديب • إدارة الصناديق) -->
-        <div x-show="can('drivers.read')" class="ts-nav-group">
+        <div x-show="can('drivers.read') || can('driver_cashboxes.read')" class="ts-nav-group">
           <button type="button" @click="toggleSidebarGroup('drivers')"
             :aria-expanded="sidebarGroups.drivers"
             :class="isSidebarGroupActive('drivers') ? 'ts-nav-group-has-active' : ''"
@@ -514,7 +514,7 @@
               <i data-lucide="user-check" class="w-3.5 h-3.5 shrink-0"></i>
               <span class="flex-1 text-start" x-text="lang === 'ar' ? 'إدارة المناديب' : 'Drivers Directory'"></span>
             </button>
-            <button x-show="can('drivers.read')" @click="setActiveTab('driver_cashboxes')"
+            <button x-show="can('driver_cashboxes.read')" @click="setActiveTab('driver_cashboxes')"
               :class="activeTab === 'driver_cashboxes' ? 'ts-nav-pill-active' : ''"
               class="ts-nav-subitem">
               <i data-lucide="vault" class="w-3.5 h-3.5 shrink-0"></i>
@@ -608,13 +608,19 @@
           </div>
         </div>
 
-        <!-- 8. إعدادات النظام -->
-        <div class="pt-1.5 mt-1.5 border-t border-[var(--ts-border)]">
-          <button x-show="can('settings.read')" @click="setActiveTab('settings')"
-            :class="activeTab === 'settings' ? 'ts-nav-group-has-active' : ''"
+        <!-- 8. الإدارة والنظام (المستخدمون والصلاحيات • إعدادات النظام) -->
+        <div x-show="can('staff.read') || can('settings.read') || can('audit.read')" class="pt-1.5 mt-1.5 border-t border-[var(--ts-border)] space-y-1">
+          <button x-show="can('staff.read')" @click="openStaffUsersPage()"
+            :class="activeTab === 'settings' && settingsSubTab === 'staff' ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="user-cog" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'المستخدمون والصلاحيات' : 'Users & Permissions'"></span>
+          </button>
+          <button x-show="can('settings.read') || can('audit.read')" @click="settingsSubTab = can('settings.read') ? 'store' : 'audit'; setActiveTab('settings')"
+            :class="activeTab === 'settings' && settingsSubTab !== 'staff' ? 'ts-nav-group-has-active' : ''"
             class="ts-nav-group-btn">
             <span class="ts-nav-group-icon"><i data-lucide="shield-check" class="w-4 h-4"></i></span>
-            <span class="flex-1 text-start" x-text="t('settings')"></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'إعدادات المتجر والنظام' : 'Store & System'"></span>
           </button>
         </div>
 
@@ -6091,19 +6097,26 @@
           </div>
 
           <!-- Staff Sub-tab -->
-          <div x-show="settingsSubTab === 'staff' && can('staff.read')" class="ts-card p-6 space-y-4 text-xs">
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">طاقم لوحة التحكم والصلاحيات</h3>
-              <button x-show="can('staff.manage')" @click="showStaffModal = true" class="ts-btn-primary">+ إضافة
-                موظف</button>
+          <div id="staffManagementPanel" x-show="settingsSubTab === 'staff' && can('staff.read')" class="ts-card p-6 space-y-4 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-0.5">
+                <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">مستخدمو لوحة التحكم والصلاحيات التفصيلية لكل صفحة</h3>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                  تحكّم كامل بصلاحيات كل مستخدم على مستوى كل صفحة وإجراء (عرض، إضافة، تعديل، حذف، اعتماد، تصفية) وتُطبّق فورياً على الواجهة والـ API.
+                </p>
+              </div>
+              <button id="openAddStaffBtn" type="button" x-show="can('staff.manage')" @click="openCreateStaffModal()" class="ts-btn-primary">
+                + إضافة مستخدم جديد بصلاحيات
+              </button>
             </div>
             <div class="overflow-x-auto rounded-[18px] border border-[var(--ts-border)]">
               <table class="w-full text-start">
                 <thead class="ts-table-head font-bold">
                   <tr>
-                    <th class="px-4 py-3 text-start">الاسم</th>
-                    <th class="px-4 py-3 text-start">البريد</th>
-                    <th class="px-4 py-3 text-start">الدور</th>
+                    <th class="px-4 py-3 text-start">المستخدم</th>
+                    <th class="px-4 py-3 text-start">البريد / الهاتف</th>
+                    <th class="px-4 py-3 text-start">الدور الأساسي</th>
+                    <th class="px-4 py-3 text-start">نطاق الصلاحيات</th>
                     <th class="px-4 py-3 text-start">الحالة</th>
                     <th class="px-4 py-3 text-center">إدارة</th>
                   </tr>
@@ -6111,35 +6124,42 @@
                 <tbody>
                   <template x-for="st in staffList" :key="st.id">
                     <tr class="ts-table-row">
-                      <td class="px-4 py-3 font-bold text-[var(--ts-text-primary)]" x-text="st.full_name"></td>
-                      <td class="px-4 py-3 font-latin" x-text="st.email"></td>
-                      <td class="px-4 py-3"><span class="ts-badge ts-badge-primary" x-text="roleLabel(st.role)"></span>
+                      <td class="px-4 py-3">
+                        <p class="font-extrabold text-[var(--ts-text-primary)]" x-text="st.full_name"></p>
+                        <p x-show="st.last_seen_at" class="text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`آخر دخول: ${formatDate(st.last_seen_at)}`"></p>
                       </td>
-                      <td class="px-4 py-3"><span
-                          :class="st.is_blocked ? 'ts-badge ts-badge-error' : 'ts-badge ts-badge-success'"
-                          x-text="st.is_blocked ? 'موقوف' : 'نشط'"></span></td>
+                      <td class="px-4 py-3 font-latin">
+                        <p class="font-semibold text-[var(--ts-text-primary)]" x-text="st.email"></p>
+                        <p x-show="st.phone" dir="ltr" class="text-[10px] text-[var(--ts-text-secondary)]" x-text="st.phone"></p>
+                      </td>
+                      <td class="px-4 py-3">
+                        <span class="ts-badge ts-badge-primary" x-text="roleLabel(st.role)"></span>
+                      </td>
+                      <td class="px-4 py-3">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="font-latin font-extrabold text-[var(--ts-text-primary)]"
+                            x-text="`${st.permissions_count ?? (st.effective_permissions || []).length} / ${st.total_permissions_count ?? totalPermissionsCount}`"></span>
+                          <span :class="st.is_custom_permissions ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'"
+                            class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                            x-text="st.is_custom_permissions ? 'صلاحيات مخصصة' : 'افتراضي الدور'"></span>
+                        </div>
+                      </td>
+                      <td class="px-4 py-3">
+                        <span :class="st.is_blocked ? 'ts-badge ts-badge-error' : 'ts-badge ts-badge-success'"
+                          x-text="st.is_blocked ? 'موقوف' : 'نشط'"></span>
+                      </td>
                       <td class="px-4 py-3 text-center">
-                        <button x-show="can('staff.manage') && st.id !== user?.id" @click="openEditStaffModal(st)"
-                          class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">تعديل الدور /
-                          الحظر</button>
+                        <button type="button" x-show="can('staff.manage') && st.id !== user?.id" @click="openEditStaffModal(st)"
+                          class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">
+                          تعديل البيانات والصلاحيات
+                        </button>
+                        <span x-show="st.id === user?.id" class="text-[10px] font-bold text-[var(--ts-text-tertiary)]">حسابك الحالي</span>
                       </td>
                     </tr>
                   </template>
                 </tbody>
               </table>
-            </div>
-            <div x-show="auditPagination.total_pages > 1"
-              class="px-4 py-3 border-t border-[var(--ts-border)] flex items-center justify-between text-xs">
-              <span class="text-[var(--ts-text-secondary)]"
-                x-text="`صفحة ${auditPagination.page} من ${auditPagination.total_pages} (إجمالي ${auditPagination.total})`"></span>
-              <div class="flex gap-2">
-                <button :disabled="auditPagination.page <= 1"
-                  @click="loadAuditLogs(auditPagination.page - 1)"
-                  class="ts-btn-secondary py-1 px-3 disabled:opacity-40">السابق</button>
-                <button :disabled="auditPagination.page >= auditPagination.total_pages"
-                  @click="loadAuditLogs(auditPagination.page + 1)"
-                  class="ts-btn-secondary py-1 px-3 disabled:opacity-40">التالي</button>
-              </div>
             </div>
           </div>
 
@@ -8953,68 +8973,152 @@
     </div>
   </div>
 
-  <!-- Staff Modals -->
-  <div x-show="showStaffModal" x-cloak
-    class="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
-      <h3 class="text-base font-extrabold">إضافة موظف جديد</h3>
-      <div class="md-field">
-        <input type="text" x-model="staffCreateForm.full_name" placeholder=" " class="md-input">
-        <label class="md-label">الاسم الكامل *</label>
+  <!-- Unified Granular Staff & Per-Page Permissions Modal (Create & Edit) -->
+  <div id="staffPermissionsModal" x-show="showStaffModal" x-cloak @click.self="showStaffModal = false"
+    class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+    <div class="ts-card max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden text-xs">
+      <!-- Modal Header -->
+      <div class="px-6 py-4 border-b border-[var(--ts-border)] flex items-center justify-between gap-3 shrink-0 bg-[var(--ts-surface)]">
+        <div>
+          <h3 class="text-base font-extrabold text-[var(--ts-text-primary)]"
+            x-text="staffForm.id ? `تعديل المستخدم والصلاحيات: ${staffForm.full_name}` : 'إضافة مستخدم جديد للوحة التحكم مع الصلاحيات'"></h3>
+          <p class="text-[11px] text-[var(--ts-text-secondary)]">
+            اختر قالب دور جاهز أو خصّص صلاحيات كل صفحة وإجراء بشكل مستقل — تُطبّق الصلاحيات فورياً على القوائم والـ API.
+          </p>
+        </div>
+        <button type="button" @click="showStaffModal = false" class="ts-icon-btn shrink-0">×</button>
       </div>
-      <div class="md-field">
-        <input type="email" x-model="staffCreateForm.email" placeholder=" " class="md-input font-latin">
-        <label class="md-label">البريد الإلكتروني *</label>
-      </div>
-      <div class="md-field">
-        <input type="text" x-model="staffCreateForm.phone" placeholder=" " class="md-input font-latin">
-        <label class="md-label">رقم الهاتف</label>
-      </div>
-      <div class="md-field">
-        <input type="password" x-model="staffCreateForm.password" placeholder=" " class="md-input font-latin">
-        <label class="md-label">كلمة المرور (8 أحرف على الأقل) *</label>
-      </div>
-      <div class="md-field md-field--static">
-        <select x-model="staffCreateForm.role" class="md-input">
-          <option value="store_manager">مدير المتجر (store_manager)</option>
-          <option value="order_operator">منسق الطلبات (order_operator)</option>
-          <option value="warehouse_staff">أمين المستودع (warehouse_staff)</option>
-          <option value="support_agent">خدمة العملاء (support_agent)</option>
-          <option value="super_admin">مدير النظام العام (super_admin)</option>
-        </select>
-        <label class="md-label">الدور الوظيفي</label>
-      </div>
-      <div class="flex justify-end gap-2">
-        <button @click="showStaffModal = false" class="ts-btn-secondary">إلغاء</button>
-        <button @click="createStaffAccount()" class="ts-btn-primary">إنشاء الحساب</button>
-      </div>
-    </div>
-  </div>
 
-  <div x-show="staffEditModal.open" x-cloak
-    class="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
-      <h3 class="text-base font-extrabold" x-text="`تعديل صلاحيات ${staffEditModal.staff?.full_name || ''}`"></h3>
-      <div class="md-field md-field--static">
-        <select x-model="staffEditModal.role" class="md-input">
-          <option value="super_admin">مدير النظام العام</option>
-          <option value="store_manager">مدير المتجر</option>
-          <option value="order_operator">منسق الطلبات</option>
-          <option value="warehouse_staff">أمين المستودع</option>
-          <option value="support_agent">خدمة العملاء</option>
-          <option value="customer">سحب الصلاحية (تحويل لعميل)</option>
-        </select>
-        <label class="md-label">الدور الوظيفي</label>
+      <!-- Scrollable Body -->
+      <div class="flex-1 overflow-y-auto p-6 space-y-5">
+        <div x-show="staffFormError"
+          class="p-3.5 rounded-2xl bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/35 text-[var(--ts-error)] font-bold"
+          x-text="staffFormError"></div>
+
+        <!-- Account Information Card -->
+        <div class="p-4 rounded-[20px] bg-[var(--ts-surface-secondary)]/70 border border-[var(--ts-border)] space-y-3.5">
+          <p class="font-extrabold text-[var(--ts-text-primary)]">1. بيانات حساب المستخدم</p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div class="md-field">
+              <input type="text" x-model="staffForm.full_name" placeholder=" " class="md-input">
+              <label class="md-label">الاسم الكامل *</label>
+            </div>
+            <div class="md-field">
+              <input type="email" x-model="staffForm.email" :disabled="Boolean(staffForm.id)" placeholder=" "
+                class="md-input font-latin disabled:opacity-60" dir="ltr">
+              <label class="md-label">البريد الإلكتروني *</label>
+            </div>
+            <div class="md-field">
+              <input type="text" x-model="staffForm.phone" placeholder=" " class="md-input font-latin" dir="ltr">
+              <label class="md-label">رقم الهاتف (اختياري)</label>
+            </div>
+            <div class="md-field" x-show="!staffForm.id">
+              <input type="password" x-model="staffForm.password" placeholder=" " class="md-input font-latin" dir="ltr">
+              <label class="md-label">كلمة المرور (8 أحرف على الأقل) *</label>
+            </div>
+            <div class="md-field" x-show="Boolean(staffForm.id)">
+              <input type="password" x-model="staffForm.new_password" placeholder=" " class="md-input font-latin" dir="ltr">
+              <label class="md-label">تعيين كلمة مرور جديدة (اختياري)</label>
+            </div>
+            <div class="md-field md-field--static">
+              <select x-model="staffForm.role" @change="onStaffRolePresetChange()" class="md-input">
+                <option value="store_manager">مدير المتجر (store_manager)</option>
+                <option value="order_operator">منسق الطلبات والمدفوعات (order_operator)</option>
+                <option value="warehouse_staff">أمين المستودع (warehouse_staff)</option>
+                <option value="support_agent">موظف خدمة العملاء (support_agent)</option>
+                <option value="super_admin">مدير النظام العام (super_admin)</option>
+                <option x-show="Boolean(staffForm.id)" value="customer">سحب صلاحية اللوحة (تحويل لعميل)</option>
+              </select>
+              <label class="md-label">قالب الدور الوظيفي (يملأ الصلاحيات تلقائياً)</label>
+            </div>
+            <div x-show="Boolean(staffForm.id)" class="flex flex-col justify-center gap-1.5 px-2">
+              <label class="flex items-center gap-2 font-bold text-[var(--ts-error)] cursor-pointer">
+                <input type="checkbox" x-model="staffForm.is_blocked" class="w-4 h-4 accent-[#D64545]">
+                <span>تعليق / حظر الحساب مؤقتاً</span>
+              </label>
+              <input x-show="staffForm.is_blocked" type="text" x-model="staffForm.blocked_reason"
+                placeholder="سبب التعليق (اختياري)..." class="ts-filter-input !h-9 !min-h-9 text-[11px]">
+            </div>
+          </div>
+        </div>
+
+        <!-- Granular Per-Page Permissions Matrix -->
+        <div x-show="staffForm.role !== 'customer'" class="space-y-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2.5 p-3.5 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-extrabold text-[var(--ts-text-primary)]">2. الصلاحيات التفصيلية لكل صفحة</span>
+              <span class="px-2.5 py-0.5 rounded-full font-latin font-extrabold text-[11px] bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]"
+                x-text="`${(staffForm.permissions || []).length} / ${totalPermissionsCount} صلاحية`"></span>
+              <span :class="isStaffPermsCustomized() ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'"
+                class="px-2.5 py-0.5 rounded-full text-[10px] font-bold"
+                x-text="isStaffPermsCustomized() ? 'صلاحيات مخصصة' : 'مطابق لافتراضي الدور'"></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <input type="text" x-model="staffPermSearch" placeholder="بحث باسم الصفحة أو الصلاحية..."
+                class="ts-filter-input !h-8 !min-h-8 w-48 text-[11px]">
+              <button type="button" @click="selectAllStaffPerms()"
+                class="px-2.5 py-1.5 rounded-full border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-bold hover:border-[var(--ts-primary)]">تحديد الكل</button>
+              <button type="button" @click="selectReadOnlyStaffPerms()"
+                class="px-2.5 py-1.5 rounded-full border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-bold hover:border-[var(--ts-primary)]">عرض فقط</button>
+              <button type="button" @click="onStaffRolePresetChange()"
+                class="px-2.5 py-1.5 rounded-full border border-[var(--ts-border-strong)] bg-[var(--ts-surface)] font-bold hover:border-[var(--ts-primary)]">افتراضي الدور</button>
+              <button type="button" @click="clearAllStaffPerms()"
+                class="px-2.5 py-1.5 rounded-full border border-red-300 bg-red-500/10 text-red-700 font-bold">إلغاء الكل</button>
+            </div>
+          </div>
+
+          <!-- 16 Per-Page Permission Cards Grid -->
+          <div id="staffPermissionsMatrixGrid" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <template x-for="page in filteredPermissionsCatalog()" :key="page.page_key">
+              <div class="p-3.5 rounded-[18px] border transition space-y-2.5"
+                :class="page.permissions.some((p) => staffHasPerm(p.key)) ? 'border-[var(--ts-primary)]/40 bg-[var(--ts-surface)] shadow-xs' : 'border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]/45'">
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--ts-border)]">
+                  <div class="min-w-0">
+                    <span class="inline-block px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-[var(--ts-surface-secondary)] text-[var(--ts-text-tertiary)] mb-0.5"
+                      x-text="lang === 'ar' ? page.department_ar : page.department_en"></span>
+                    <h4 class="font-extrabold text-[var(--ts-text-primary)] truncate"
+                      x-text="lang === 'ar' ? page.title_ar : page.title_en"></h4>
+                  </div>
+                  <button type="button" @click="toggleStaffPageAll(page)"
+                    :class="isStaffPageFullyChecked(page) ? 'bg-[var(--ts-primary)] text-white border-[var(--ts-primary)]' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)] border-[var(--ts-border)]'"
+                    class="px-2.5 py-1 rounded-full border text-[10px] font-bold shrink-0 transition"
+                    x-text="isStaffPageFullyChecked(page) ? 'مفعل بالكامل ✓' : 'تحديد الصفحة'"></button>
+                </div>
+
+                <div class="flex flex-wrap gap-1.5">
+                  <template x-for="perm in page.permissions" :key="perm.key">
+                    <label
+                      class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border cursor-pointer select-none transition text-[11px] font-semibold"
+                      :class="staffHasPerm(perm.key)
+                        ? (perm.kind === 'danger' ? 'bg-red-500/12 border-red-400 text-red-700 dark:text-red-300 font-bold'
+                          : (perm.kind === 'sensitive' ? 'bg-amber-500/15 border-amber-400 text-amber-800 dark:text-amber-300 font-bold'
+                            : 'bg-[var(--ts-primary-soft)] border-[var(--ts-primary)]/50 text-[var(--ts-primary)] font-bold'))
+                        : 'bg-[var(--ts-surface)] border-[var(--ts-border)] text-[var(--ts-text-secondary)] hover:border-[var(--ts-border-strong)]'">
+                      <input type="checkbox"
+                        :checked="staffHasPerm(perm.key)"
+                        @change="toggleStaffPerm(page, perm.key)"
+                        class="w-3.5 h-3.5 rounded accent-[#654321]">
+                      <span x-text="lang === 'ar' ? perm.label_ar : perm.label_en"></span>
+                    </label>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
       </div>
-      <label class="flex items-center gap-2 font-bold text-[var(--ts-error)]"><input type="checkbox"
-          x-model="staffEditModal.is_blocked" class="accent-[#D64545]"> تعليق / حظر الحساب</label>
-      <div class="md-field">
-        <input type="text" x-model="staffEditModal.blocked_reason" placeholder=" " class="md-input">
-        <label class="md-label">سبب التعليق (اختياري)</label>
-      </div>
-      <div class="flex justify-end gap-2">
-        <button @click="staffEditModal.open = false" class="ts-btn-secondary">إلغاء</button>
-        <button @click="saveStaffEdit()" class="ts-btn-primary">حفظ</button>
+
+      <!-- Modal Footer -->
+      <div class="px-6 py-3.5 border-t border-[var(--ts-border)] flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[var(--ts-surface)]">
+        <span class="text-[11px] text-[var(--ts-text-secondary)]"
+          x-text="staffForm.role === 'customer' ? 'سيتم سحب صلاحيات لوحة التحكم من هذا الحساب' : `إجمالي الصلاحيات الممنوحة: ${(staffForm.permissions || []).length} من ${totalPermissionsCount}`"></span>
+        <div class="flex items-center gap-2">
+          <button type="button" @click="showStaffModal = false" class="ts-btn-secondary">إلغاء</button>
+          <button type="button" @click="saveStaffForm()" :disabled="savingStaff" class="ts-btn-primary">
+            <span x-show="!savingStaff" x-text="staffForm.id ? 'حفظ التعديلات والصلاحيات' : 'إنشاء المستخدم بالصلاحيات'"></span>
+            <span x-show="savingStaff">جاري الحفظ...</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>

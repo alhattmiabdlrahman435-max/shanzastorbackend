@@ -13,7 +13,7 @@ from backend.config import ORDER_STATUSES
 from backend.db import db
 from backend.helpers import serialize_row, serialize_rows, serialize_value
 from backend.routers.settings import _collect_storage_and_cache_telemetry
-from backend.security import StaffPrincipal, get_current_staff
+from backend.security import StaffPrincipal, get_current_staff, require_permission
 
 router = APIRouter(prefix="/api/reports", tags=["Executive Reports"])
 
@@ -1475,7 +1475,7 @@ def _build_filtered_detail_section(
 def get_report_filter_options(
     response: Response,
     q: Optional[str] = Query(default=None),
-    staff: StaffPrincipal = Depends(get_current_staff),
+    staff: StaffPrincipal = Depends(require_permission("reports.read")),
 ) -> dict[str, Any]:
     """Provide lightweight filter lists (categories, products, suppliers, customers, orders) for the Reports bar."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -1619,7 +1619,7 @@ def get_comprehensive_report(
     order_status: Optional[str] = Query(default=None),
     order_query: Optional[str] = Query(default=None),
     q: Optional[str] = Query(default=None),
-    staff: StaffPrincipal = Depends(get_current_staff),
+    staff: StaffPrincipal = Depends(require_permission("reports.read")),
 ) -> dict[str, Any]:
     """Single-endpoint comprehensive executive report spanning all dashboard modules & multi-dimension filters."""
     response.headers["Cache-Control"] = "private, no-store"

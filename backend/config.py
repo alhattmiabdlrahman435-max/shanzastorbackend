@@ -60,7 +60,7 @@ INVENTORY_REASONS: tuple[str, ...] = (
     "order_refunded",
 )
 
-# Role-Based Access Control Matrix (SRS Section 2.2)
+# Role-Based Access Control Matrix (SRS Section 2.2 + Per-Page Granular Permissions)
 RBAC_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "dashboard.read": STAFF_ROLES,
     "dashboard.profit": ("super_admin", "store_manager"),
@@ -80,10 +80,12 @@ RBAC_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "payments.accounts_write": ("super_admin", "store_manager"),
     "finance.read": ("super_admin", "store_manager"),
     "finance.write": ("super_admin", "store_manager"),
+    "reports.read": STAFF_ROLES,
     "shipping.read": STAFF_ROLES,
     "shipping.write": ("super_admin", "store_manager"),
     "drivers.read": STAFF_ROLES,
     "drivers.write": ("super_admin", "store_manager"),
+    "driver_cashboxes.read": STAFF_ROLES,
     "drivers.settle": ("super_admin", "store_manager", "order_operator"),
     "marketing.read": ("super_admin", "store_manager", "order_operator", "support_agent"),
     "marketing.write": ("super_admin", "store_manager"),
@@ -101,6 +103,217 @@ RBAC_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "settings.write": ("super_admin", "store_manager"),
     "audit.read": ("super_admin", "store_manager"),
 }
+
+ALL_PERMISSION_KEYS: frozenset[str] = frozenset(RBAC_PERMISSIONS.keys())
+
+
+def default_permissions_for_role(role: str) -> list[str]:
+    return [perm for perm, roles in RBAC_PERMISSIONS.items() if role in roles]
+
+
+# Structured Per-Page Permission Catalog (Single source of truth for UI & API)
+PERMISSION_CATALOG: list[dict] = [
+    {
+        "page_key": "overview",
+        "department_ar": "الرئيسية",
+        "department_en": "Home",
+        "title_ar": "المؤشرات والتحليلات",
+        "title_en": "Overview & KPIs",
+        "read_key": "dashboard.read",
+        "permissions": [
+            {"key": "dashboard.read", "label_ar": "عرض الصفحة والمؤشرات", "label_en": "View Overview", "kind": "read"},
+            {"key": "dashboard.profit", "label_ar": "عرض الأرباح والهوامش", "label_en": "View Profits & Margins", "kind": "sensitive"},
+        ],
+    },
+    {
+        "page_key": "orders",
+        "department_ar": "الطلبات",
+        "department_en": "Orders",
+        "title_ar": "الطلبات وسير العمل",
+        "title_en": "Orders & Workflow",
+        "read_key": "orders.read",
+        "permissions": [
+            {"key": "orders.read", "label_ar": "عرض الطلبات", "label_en": "View Orders", "kind": "read"},
+            {"key": "orders.create", "label_ar": "إنشاء طلب يدوي", "label_en": "Create Manual Order", "kind": "write"},
+            {"key": "orders.update_status", "label_ar": "تغيير الحالة وتعيين مندوب", "label_en": "Update Status & Assign Driver", "kind": "write"},
+            {"key": "orders.update_notes", "label_ar": "تعديل الملاحظات", "label_en": "Update Notes", "kind": "write"},
+            {"key": "orders.delete", "label_ar": "حذف الطلبات", "label_en": "Delete Orders", "kind": "danger"},
+        ],
+    },
+    {
+        "page_key": "shipping",
+        "department_ar": "الطلبات",
+        "department_en": "Orders",
+        "title_ar": "مناطق الشحن اليمنية",
+        "title_en": "Yemen Shipping Zones",
+        "read_key": "shipping.read",
+        "permissions": [
+            {"key": "shipping.read", "label_ar": "عرض مناطق الشحن", "label_en": "View Zones", "kind": "read"},
+            {"key": "shipping.write", "label_ar": "إضافة وتعديل وحذف المناطق", "label_en": "Manage Zones", "kind": "write"},
+        ],
+    },
+    {
+        "page_key": "catalog",
+        "department_ar": "المنتجات",
+        "department_en": "Catalog",
+        "title_ar": "المنتجات والتصنيفات والماركات والموردون",
+        "title_en": "Products, Categories, Brands & Suppliers",
+        "read_key": "catalog.read",
+        "permissions": [
+            {"key": "catalog.read", "label_ar": "عرض الكتالوج والموردين", "label_en": "View Catalog & Suppliers", "kind": "read"},
+            {"key": "catalog.write", "label_ar": "إضافة وتعديل وحذف المنتجات والأصناف", "label_en": "Manage Catalog & Suppliers", "kind": "write"},
+        ],
+    },
+    {
+        "page_key": "inventory",
+        "department_ar": "المنتجات",
+        "department_en": "Catalog",
+        "title_ar": "دفتر حركات المخزون",
+        "title_en": "Inventory Ledger",
+        "read_key": "inventory.read",
+        "permissions": [
+            {"key": "inventory.read", "label_ar": "عرض المخزون والنواقص", "label_en": "View Inventory", "kind": "read"},
+            {"key": "inventory.write", "label_ar": "تعديل وتسوية الكميات", "label_en": "Adjust Stock", "kind": "write"},
+        ],
+    },
+    {
+        "page_key": "finance",
+        "department_ar": "المالية والمحاسبة",
+        "department_en": "Finance",
+        "title_ar": "الإدارة المالية والمحاسبة (القيد المزدوج)",
+        "title_en": "Finance & Double-Entry Accounting",
+        "read_key": "finance.read",
+        "permissions": [
+            {"key": "finance.read", "label_ar": "عرض القوائم والخزينة وذمم الموردين", "label_en": "View Finance & Trial Balance", "kind": "read"},
+            {"key": "finance.write", "label_ar": "تسجيل وعكس القيود والمصروفات وسداد الموردين", "label_en": "Post/Reverse Journals, Expenses & Payouts", "kind": "sensitive"},
+        ],
+    },
+    {
+        "page_key": "payments",
+        "department_ar": "المالية والمحاسبة",
+        "department_en": "Finance",
+        "title_ar": "الحوالات ووسائل الدفع",
+        "title_en": "Transfers & Payment Accounts",
+        "read_key": "payments.read",
+        "permissions": [
+            {"key": "payments.read", "label_ar": "عرض الحوالات وحسابات الدفع", "label_en": "View Transfers & Accounts", "kind": "read"},
+            {"key": "payments.verify", "label_ar": "اعتماد أو رفض الحوالات", "label_en": "Verify / Reject Transfers", "kind": "write"},
+            {"key": "payments.accounts_write", "label_ar": "تعديل الحسابات وسياسة COD", "label_en": "Manage Payment Accounts & Policy", "kind": "sensitive"},
+        ],
+    },
+    {
+        "page_key": "reports",
+        "department_ar": "المالية والمحاسبة",
+        "department_en": "Finance",
+        "title_ar": "التقارير الشاملة",
+        "title_en": "Comprehensive Reports",
+        "read_key": "reports.read",
+        "permissions": [
+            {"key": "reports.read", "label_ar": "عرض وطباعة وتصدير التقارير", "label_en": "View, Print & Export Reports", "kind": "read"},
+        ],
+    },
+    {
+        "page_key": "drivers",
+        "department_ar": "الكباتن والتوصيل",
+        "department_en": "Captains",
+        "title_ar": "إدارة المناديب (الكباتن)",
+        "title_en": "Drivers Directory",
+        "read_key": "drivers.read",
+        "permissions": [
+            {"key": "drivers.read", "label_ar": "عرض دليل المناديب", "label_en": "View Drivers", "kind": "read"},
+            {"key": "drivers.write", "label_ar": "إضافة وتعديل وحذف المناديب والعمولة", "label_en": "Manage Drivers & Split", "kind": "write"},
+        ],
+    },
+    {
+        "page_key": "driver_cashboxes",
+        "department_ar": "الكباتن والتوصيل",
+        "department_en": "Captains",
+        "title_ar": "إدارة الصناديق والتصفيات",
+        "title_en": "Driver Cashboxes & Settlements",
+        "read_key": "driver_cashboxes.read",
+        "permissions": [
+            {"key": "driver_cashboxes.read", "label_ar": "عرض الصناديق وكشوف الحساب", "label_en": "View Cashboxes & Statements", "kind": "read"},
+            {"key": "drivers.settle", "label_ar": "تسجيل التسديد والصرف والتصفية وعكس القيد", "label_en": "Remit, Payout, Settle & Reverse", "kind": "sensitive"},
+        ],
+    },
+    {
+        "page_key": "marketing",
+        "department_ar": "التسويق والإشعارات",
+        "department_en": "Marketing",
+        "title_ar": "البانرات والكوبونات والعروض والرسائل",
+        "title_en": "Banners, Coupons, Flash Sales & In-App",
+        "read_key": "marketing.read",
+        "permissions": [
+            {"key": "marketing.read", "label_ar": "عرض الحملات والعروض", "label_en": "View Marketing", "kind": "read"},
+            {"key": "marketing.write", "label_ar": "إنشاء وتعديل وحذف العروض", "label_en": "Manage Marketing", "kind": "write"},
+        ],
+    },
+    {
+        "page_key": "notifications",
+        "department_ar": "التسويق والإشعارات",
+        "department_en": "Marketing",
+        "title_ar": "حملات الإشعارات",
+        "title_en": "Push Notifications",
+        "read_key": "notifications.read",
+        "permissions": [
+            {"key": "notifications.read", "label_ar": "عرض سجل الإشعارات", "label_en": "View Campaigns", "kind": "read"},
+            {"key": "notifications.single", "label_ar": "إرسال إشعار لعميل محدد", "label_en": "Send Single Notification", "kind": "write"},
+            {"key": "notifications.broadcast", "label_ar": "إرسال إشعار جماعي للكل/محافظة", "label_en": "Broadcast to All / Governorate", "kind": "sensitive"},
+        ],
+    },
+    {
+        "page_key": "customers",
+        "department_ar": "العملاء والـ CRM",
+        "department_en": "CRM",
+        "title_ar": "بيانات العملاء (CRM)",
+        "title_en": "Customers CRM",
+        "read_key": "customers.read",
+        "permissions": [
+            {"key": "customers.read", "label_ar": "عرض بيانات وطلبات العملاء", "label_en": "View Customers", "kind": "read"},
+            {"key": "customers.block", "label_ar": "حظر وفك حظر العملاء", "label_en": "Block / Unblock Customers", "kind": "danger"},
+        ],
+    },
+    {
+        "page_key": "reviews",
+        "department_ar": "العملاء والـ CRM",
+        "department_en": "CRM",
+        "title_ar": "التقييمات والردود",
+        "title_en": "Reviews & Replies",
+        "read_key": "reviews.read",
+        "permissions": [
+            {"key": "reviews.read", "label_ar": "عرض التقييمات", "label_en": "View Reviews", "kind": "read"},
+            {"key": "reviews.reply", "label_ar": "الرد وإخفاء/اعتماد التقييمات", "label_en": "Reply & Moderate", "kind": "write"},
+            {"key": "reviews.delete", "label_ar": "حذف التقييمات", "label_en": "Delete Reviews", "kind": "danger"},
+        ],
+    },
+    {
+        "page_key": "support",
+        "department_ar": "العملاء والـ CRM",
+        "department_en": "CRM",
+        "title_ar": "صندوق الدعم المباشر",
+        "title_en": "Live Support Inbox",
+        "read_key": "support.read",
+        "permissions": [
+            {"key": "support.read", "label_ar": "عرض محادثات الدعم", "label_en": "View Support Tickets", "kind": "read"},
+            {"key": "support.write", "label_ar": "الرد وإدارة المحادثات", "label_en": "Reply & Manage Tickets", "kind": "write"},
+        ],
+    },
+    {
+        "page_key": "settings",
+        "department_ar": "الإدارة والنظام",
+        "department_en": "System",
+        "title_ar": "الإعدادات والطاقم وسجل التدقيق",
+        "title_en": "Settings, Staff RBAC & Audit Logs",
+        "read_key": "settings.read",
+        "permissions": [
+            {"key": "settings.read", "label_ar": "عرض إعدادات المتجر والنظام", "label_en": "View Settings & Health", "kind": "read"},
+            {"key": "settings.write", "label_ar": "تعديل الإعدادات والـ OTP والكاش", "label_en": "Edit Settings & Cache", "kind": "sensitive"},
+            {"key": "staff.read", "label_ar": "عرض مستخدمي لوحة التحكم", "label_en": "View Staff Accounts", "kind": "read"},
+            {"key": "staff.manage", "label_ar": "إضافة وتعديل وحظر المستخدمين وصلاحياتهم", "label_en": "Manage Staff & Permissions", "kind": "danger"},
+            {"key": "audit.read", "label_ar": "عرض سجل التدقيق الأمني", "label_en": "View Audit Logs", "kind": "read"},
+        ],
+    },
+]
 
 
 DEFAULT_DEV_AUTH_SECRET = "shanza-dev-secret-change-in-production-2026"

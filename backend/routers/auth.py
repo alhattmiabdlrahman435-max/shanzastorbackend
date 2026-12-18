@@ -8,7 +8,14 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 
-from backend.config import ROLE_LABELS, STAFF_ROLES, settings
+from backend.config import (
+    ALL_PERMISSION_KEYS,
+    PERMISSION_CATALOG,
+    ROLE_LABELS,
+    STAFF_ROLES,
+    default_permissions_for_role,
+    settings,
+)
 from backend.db import DatabaseError, DatabaseUnavailableError, adapt_jsonb, db
 from backend.helpers import serialize_row, serialize_rows
 from backend.rate_limit import rate_limit
@@ -48,6 +55,7 @@ class StaffCreateRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=120)
     phone: Optional[str] = None
     role: str = Field(...)
+    custom_permissions: Optional[list[str]] = None
 
 
 class StaffUpdateRequest(BaseModel):
@@ -56,6 +64,54 @@ class StaffUpdateRequest(BaseModel):
     blocked_reason: Optional[str] = None
     full_name: Optional[str] = None
     phone: Optional[str] = None
+    new_password: Optional[str] = None
+    custom_permissions: Optional[list[str]] = None
+    reset_to_role_defaults: bool = False
+
+
+def _validate_custom_permissions(raw: Optional[list[str]]) -> list[str] | None:
+    if raw is None:
+        return None
+    cleaned: list[str] = []
+    invalid: list[str] = []
+    for item in raw:
+        key = str(item or "").strip()
+        if not key:
+            continue
+        if key not in ALL_PERMISSION_KEYS:
+            invalid.append(key)
+        elif key not in cleaned:
+            cleaned.append(key)
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"صلاحيات غير صالحة: {', '.join(invalid)}",
+        )
+    return cleaned
+
+
+def _decorate_staff_row(row: dict | None) -> dict | None:
+    if not row:
+        return None
+    out = serialize_row(row) or {}
+    role = str(out.get("role") or "customer")
+    raw_custom = out.get("custom_permissions")
+    if isinstance(raw_custom, list):
+        valid_custom = [str(p) for p in raw_custom if str(p) in ALL_PERMISSION_KEYS]
+        out["custom_permissions"] = valid_custom
+        out["effective_permissions"] = valid_custom
+        out["is_custom_permissions"] = True
+    else:
+        out["custom_permissions"] = None
+        out["effective_permissions"] = default_permissions_for_role(role)
+        out["is_custom_permissions"] = False
+    out["permissions_count"] = len(out["effective_permissions"])
+    out["total_permissions_count"] = len(ALL_PERMISSION_KEYS)
+    return out
+
+
+def _role_defaults_map() -> dict[str, list[str]]:
+    return {role: default_permissions_for_role(role) for role in STAFF_ROLES}
 
 
 def _principal_payload(principal: StaffPrincipal) -> dict:
@@ -68,6 +124,7 @@ def _principal_payload(principal: StaffPrincipal) -> dict:
         "role": principal.role,
         "role_label": ROLE_LABELS.get(principal.role, {"ar": principal.role, "en": principal.role}),
         "permissions": principal.permissions,
+        "is_custom_permissions": principal.is_custom_permissions,
     }
 
 
@@ -185,11 +242,24 @@ def change_own_password(
     return {"success": True, "message": "تم تحديث كلمة المرور بنجاح"}
 
 
+@router.get("/staff/permissions-catalog")
+def get_permissions_catalog(staff: StaffPrincipal = Depends(require_permission("staff.read"))) -> dict:
+    return {
+        "success": True,
+        "catalog": PERMISSION_CATALOG,
+        "roles": ROLE_LABELS,
+        "role_defaults": _role_defaults_map(),
+        "total_permissions": len(ALL_PERMISSION_KEYS),
+    }
+
+
 @router.get("/staff")
 def list_staff(staff: StaffPrincipal = Depends(require_permission("staff.read"))) -> dict:
+    db.ensure_staff_permissions_schema()
     rows = db.query(
         """
-        SELECT id, email, full_name, phone, avatar_url, role, is_blocked, blocked_reason, last_seen_at, created_at
+        SELECT id, email, full_name, phone, avatar_url, role, is_blocked, blocked_reason,
+               custom_permissions, last_seen_at, created_at
         FROM public.profiles
         WHERE role <> 'customer'
         ORDER BY
@@ -205,7 +275,14 @@ def list_staff(staff: StaffPrincipal = Depends(require_permission("staff.read"))
         """,
         actor_id=staff.id,
     )
-    return {"success": True, "data": serialize_rows(rows), "roles": ROLE_LABELS}
+    return {
+        "success": True,
+        "data": [_decorate_staff_row(r) for r in rows],
+        "roles": ROLE_LABELS,
+        "permissions_catalog": PERMISSION_CATALOG,
+        "role_defaults": _role_defaults_map(),
+        "total_permissions": len(ALL_PERMISSION_KEYS),
+    }
 
 
 @router.post("/staff")
@@ -213,8 +290,16 @@ def create_staff(
     payload: StaffCreateRequest,
     staff: StaffPrincipal = Depends(require_permission("staff.manage")),
 ) -> dict:
+    db.ensure_staff_permissions_schema()
     if payload.role not in STAFF_ROLES:
         raise HTTPException(status_code=400, detail=f"الدور غير صالح: {payload.role}")
+
+    custom_perms = _validate_custom_permissions(payload.custom_permissions)
+    # If custom_permissions matches the exact default set of the chosen role, store NULL unless explicitly customized
+    if custom_perms is not None and set(custom_perms) == set(default_permissions_for_role(payload.role)):
+        stored_custom = None
+    else:
+        stored_custom = custom_perms
 
     email = payload.email.strip().lower()
     if db.mode != "postgres":
@@ -242,15 +327,23 @@ def create_staff(
         )
         conn.execute(
             """
-            INSERT INTO public.profiles (id, email, full_name, phone, role, is_blocked)
-            VALUES (%s, %s, %s, %s, %s, false)
+            INSERT INTO public.profiles (id, email, full_name, phone, role, is_blocked, custom_permissions)
+            VALUES (%s, %s, %s, %s, %s, false, %s)
             ON CONFLICT (id) DO UPDATE SET
               role = EXCLUDED.role,
               full_name = EXCLUDED.full_name,
               phone = EXCLUDED.phone,
+              custom_permissions = EXCLUDED.custom_permissions,
               is_blocked = false
             """,
-            (new_id, email, payload.full_name.strip(), payload.phone, payload.role),
+            (
+                new_id,
+                email,
+                payload.full_name.strip(),
+                payload.phone,
+                payload.role,
+                adapt_jsonb(stored_custom) if stored_custom is not None else None,
+            ),
         )
 
     db.audit(
@@ -258,14 +351,22 @@ def create_staff(
         "staff.created",
         "profile",
         new_id,
-        new_data={"email": email, "role": payload.role, "full_name": payload.full_name},
+        new_data={
+            "email": email,
+            "role": payload.role,
+            "full_name": payload.full_name,
+            "custom_permissions": stored_custom,
+        },
     )
     created = db.query_one(
-        "SELECT id, email, full_name, phone, role, is_blocked, created_at FROM public.profiles WHERE id = %s",
+        """
+        SELECT id, email, full_name, phone, role, is_blocked, custom_permissions, created_at
+        FROM public.profiles WHERE id = %s
+        """,
         (new_id,),
         actor_id=staff.id,
     )
-    return {"success": True, "data": serialize_row(created)}
+    return {"success": True, "data": _decorate_staff_row(created)}
 
 
 @router.put("/staff/{staff_id}")
@@ -274,8 +375,12 @@ def update_staff(
     payload: StaffUpdateRequest,
     staff: StaffPrincipal = Depends(require_permission("staff.manage")),
 ) -> dict:
+    db.ensure_staff_permissions_schema()
     current = db.query_one(
-        "SELECT id::text, email, full_name, phone, role, is_blocked, blocked_reason FROM public.profiles WHERE id = %s",
+        """
+        SELECT id::text, email, full_name, phone, role, is_blocked, blocked_reason, custom_permissions
+        FROM public.profiles WHERE id = %s
+        """,
         (staff_id,),
         actor_id=staff.id,
     )
@@ -287,9 +392,15 @@ def update_staff(
             raise HTTPException(status_code=400, detail="لا يمكنك حظر حسابك الشخصي")
         if payload.role and payload.role != staff.role:
             raise HTTPException(status_code=400, detail="لا يمكنك تغيير صلاحية حسابك الشخصي")
+        if payload.custom_permissions is not None and "staff.manage" not in payload.custom_permissions:
+            raise HTTPException(status_code=400, detail="لا يمكنك سحب صلاحية إدارة المستخدمين من حسابك الشخصي")
 
     if payload.role is not None and payload.role not in (*STAFF_ROLES, "customer"):
         raise HTTPException(status_code=400, detail="الدور الوظيفي غير صالح")
+
+    if payload.new_password is not None and payload.new_password.strip():
+        if len(payload.new_password.strip()) < 8:
+            raise HTTPException(status_code=400, detail="كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل")
 
     new_role = payload.role if payload.role is not None else current["role"]
     new_blocked = payload.is_blocked if payload.is_blocked is not None else current["is_blocked"]
@@ -297,14 +408,39 @@ def update_staff(
     new_name = payload.full_name.strip() if payload.full_name else current["full_name"]
     new_phone = payload.phone if payload.phone is not None else current.get("phone")
 
+    if new_role == "customer" or payload.reset_to_role_defaults:
+        new_custom = None
+    elif payload.custom_permissions is not None:
+        validated = _validate_custom_permissions(payload.custom_permissions)
+        if validated is not None and set(validated) == set(default_permissions_for_role(new_role)):
+            new_custom = None
+        else:
+            new_custom = validated
+    else:
+        new_custom = current.get("custom_permissions")
+
     updated = db.query_one(
         """
         UPDATE public.profiles
-        SET role = %s, is_blocked = %s, blocked_reason = %s, full_name = %s, phone = %s, updated_at = NOW()
+        SET role = %s,
+            is_blocked = %s,
+            blocked_reason = %s,
+            full_name = %s,
+            phone = %s,
+            custom_permissions = %s,
+            updated_at = NOW()
         WHERE id = %s
-        RETURNING id, email, full_name, phone, role, is_blocked, blocked_reason, updated_at
+        RETURNING id, email, full_name, phone, role, is_blocked, blocked_reason, custom_permissions, updated_at
         """,
-        (new_role, new_blocked, new_reason, new_name, new_phone, staff_id),
+        (
+            new_role,
+            new_blocked,
+            new_reason,
+            new_name,
+            new_phone,
+            adapt_jsonb(new_custom) if new_custom is not None else None,
+            staff_id,
+        ),
         actor_id=staff.id,
     )
 
@@ -318,12 +454,31 @@ def update_staff(
         actor_id=staff.id,
     )
 
+    password_changed = False
+    if payload.new_password is not None and payload.new_password.strip():
+        db.execute(
+            "UPDATE auth.users SET encrypted_password = %s, updated_at = NOW() WHERE id = %s",
+            (hash_password(payload.new_password.strip()), staff_id),
+            actor_id=staff.id,
+        )
+        password_changed = True
+
     db.audit(
         staff.id,
         "staff.updated",
         "profile",
         staff_id,
-        old_data={"role": current["role"], "is_blocked": current["is_blocked"]},
-        new_data={"role": new_role, "is_blocked": new_blocked, "blocked_reason": new_reason},
+        old_data={
+            "role": current["role"],
+            "is_blocked": current["is_blocked"],
+            "custom_permissions": current.get("custom_permissions"),
+        },
+        new_data={
+            "role": new_role,
+            "is_blocked": new_blocked,
+            "blocked_reason": new_reason,
+            "custom_permissions": new_custom,
+            "password_reset": password_changed,
+        },
     )
-    return {"success": True, "data": serialize_row(updated)}
+    return {"success": True, "data": _decorate_staff_row(updated)}

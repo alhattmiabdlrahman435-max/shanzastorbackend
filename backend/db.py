@@ -74,6 +74,7 @@ class DatabaseManager:
         self._brand_categories_schema_ensured: bool = False
         self._drivers_schema_ensured: bool = False
         self._finance_schema_ensured: bool = False
+        self._staff_perms_schema_ensured: bool = False
         self._schema_lock = threading.Lock()
 
     def ensure_suppliers_schema(self) -> None:
@@ -575,6 +576,36 @@ class DatabaseManager:
                 self._finance_schema_ensured = True
             except Exception:
                 logger.exception("Failed to auto-ensure finance schema")
+
+    def ensure_staff_permissions_schema(self) -> None:
+        """Idempotently ensure public.profiles.custom_permissions JSONB column exists."""
+        if self._staff_perms_schema_ensured or self.mode != "postgres":
+            return
+        with self._schema_lock:
+            if self._staff_perms_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        """
+                        SELECT EXISTS (
+                          SELECT 1 FROM information_schema.columns
+                          WHERE table_schema = 'public'
+                            AND table_name = 'profiles'
+                            AND column_name = 'custom_permissions'
+                        ) AS has_col
+                        """
+                    ).fetchone()
+                    if not (check and check.get("has_col")):
+                        conn.execute(
+                            """
+                            ALTER TABLE public.profiles
+                              ADD COLUMN IF NOT EXISTS custom_permissions JSONB DEFAULT NULL;
+                            """
+                        )
+                self._staff_perms_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure staff custom_permissions schema")
 
     @property
     def mode(self) -> str:

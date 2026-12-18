@@ -692,4 +692,8 @@ CREATE TABLE IF NOT EXISTS public.supplier_payouts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- ==================== 17. GRANULAR PER-PAGE STAFF PERMISSIONS ====================
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS custom_permissions JSONB DEFAULT NULL;
+
 COMMIT;
