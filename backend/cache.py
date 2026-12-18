@@ -72,15 +72,45 @@ class CatalogEdgeCache:
         *,
         ttl_seconds: float = 20.0,
         swr_seconds: float = 40.0,
+        bypass: bool = False,
     ) -> tuple[Any, bytes, str, str]:
         """Return (payload, json_bytes, etag, cache_tier) with singleflight protection.
 
         - Within `ttl_seconds`: immediate memory HIT (0 SQL queries).
+        - When `bypass=True` (explicit pull-to-refresh): skips stale memory cache,
+          queries live data, refreshes the cached entry, and returns tier `BYPASS`.
         - Errors in `compute_fn` are never cached and propagate cleanly to waiters.
         - Serialized JSON + SHA256 ETag are computed once per miss and reused across all HITs.
         """
         cache_key = f"{namespace}:{key_suffix}"
         now = time.monotonic()
+
+        if bypass:
+            with self._lock:
+                version_snapshot = self._version
+                self._misses += 1
+            payload = compute_fn()
+            raw_bytes, etag = _encode_json_with_etag(payload, version_snapshot)
+            size_bytes = len(raw_bytes) + 256
+            if size_bytes <= self._max_total_bytes // 4:
+                with self._lock:
+                    if self._version == version_snapshot:
+                        prev = self._entries.pop(cache_key, None)
+                        if prev:
+                            self._total_bytes = max(0, self._total_bytes - int(prev.get("size_bytes", 0)))
+                        done_at = time.monotonic()
+                        self._entries[cache_key] = {
+                            "namespace": namespace,
+                            "payload": payload,
+                            "raw_bytes": raw_bytes,
+                            "etag": etag,
+                            "size_bytes": size_bytes,
+                            "fresh_until": done_at + max(1.0, ttl_seconds),
+                            "stale_until": done_at + max(1.0, ttl_seconds + swr_seconds),
+                        }
+                        self._total_bytes += size_bytes
+                        self._evict_if_needed()
+            return payload, raw_bytes, etag, "BYPASS"
 
         with self._lock:
             cached = self._entries.get(cache_key)
@@ -267,6 +297,27 @@ def build_cached_json_response(
     inm = request.headers.get("if-none-match") if request is not None else None
     if _etag_matches(inm, etag):
         return Response(status_code=304, headers=headers)
+    return Response(content=raw_bytes, media_type="application/json", headers=headers)
+
+
+def build_uncached_json_response(
+    raw_bytes: bytes,
+    etag: str,
+    *,
+    origin_cache_tier: str = "BYPASS",
+    catalog_version: int | None = None,
+) -> Response:
+    """Return fresh JSON with explicit no-store headers so pull-to-refresh never gets stuck in Edge CDN."""
+    ver = catalog_version if catalog_version is not None else catalog_cache.version
+    headers = {
+        "Cache-Control": "private, no-store, max-age=0",
+        "CDN-Cache-Control": "no-store",
+        "Cloudflare-CDN-Cache-Control": "no-store",
+        "Vercel-CDN-Cache-Control": "no-store",
+        "ETag": etag,
+        "X-Catalog-Version": str(ver),
+        "X-Origin-Cache": origin_cache_tier,
+    }
     return Response(content=raw_bytes, media_type="application/json", headers=headers)
 
 

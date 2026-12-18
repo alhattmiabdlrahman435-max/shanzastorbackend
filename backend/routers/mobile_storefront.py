@@ -7,7 +7,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from backend.cache import build_cached_json_response, catalog_cache
+from backend.cache import build_cached_json_response, build_uncached_json_response, catalog_cache
 from backend.db import db
 from backend.helpers import (
     hydrate_product_color_and_attributes,
@@ -19,6 +19,14 @@ from backend.security import CustomerPrincipal, get_optional_customer
 
 router = APIRouter(prefix="/api/mobile", tags=["Mobile Storefront"])
 
+def _is_force_refresh(request: Request) -> bool:
+    qp = request.query_params
+    if qp.get("_r") or str(qp.get("refresh") or "").lower() in ("1", "true", "yes"):
+        return True
+    cc = (request.headers.get("cache-control") or "").lower()
+    return "no-cache" in cc or "no-store" in cc
+
+
 def _cached_storefront_response(
     request: Request,
     *,
@@ -28,21 +36,30 @@ def _cached_storefront_response(
     origin_ttl: float,
     client_seconds: int,
     edge_seconds: int,
+    swr_seconds: int | None = None,
 ) -> Response:
+    bypass = _is_force_refresh(request)
     _, raw_bytes, etag, tier = catalog_cache.get_or_compute(
         namespace,
         cache_key,
         compute_fn,
         ttl_seconds=origin_ttl,
         swr_seconds=origin_ttl * 2,
+        bypass=bypass,
     )
+    if bypass:
+        return build_uncached_json_response(
+            raw_bytes,
+            etag,
+            origin_cache_tier=tier,
+        )
     return build_cached_json_response(
         request,
         raw_bytes,
         etag,
         client_seconds=client_seconds,
         edge_seconds=edge_seconds,
-        swr_seconds=edge_seconds * 2,
+        swr_seconds=swr_seconds if swr_seconds is not None else edge_seconds * 2,
         origin_cache_tier=tier,
     )
 
@@ -150,9 +167,10 @@ def list_categories(request: Request, parent_id: Optional[str] = None) -> Respon
         namespace="categories",
         cache_key=f"parent={parent_id or 'all'}",
         compute_fn=_compute,
-        origin_ttl=45.0,
-        client_seconds=60,
-        edge_seconds=300,
+        origin_ttl=15.0,
+        client_seconds=15,
+        edge_seconds=30,
+        swr_seconds=30,
     )
 
 
@@ -182,9 +200,10 @@ def list_brands(request: Request, featured: Optional[bool] = None) -> Response:
         namespace="brands",
         cache_key=f"featured={featured}",
         compute_fn=_compute,
-        origin_ttl=45.0,
-        client_seconds=60,
-        edge_seconds=300,
+        origin_ttl=15.0,
+        client_seconds=15,
+        edge_seconds=30,
+        swr_seconds=30,
     )
 
 
@@ -208,9 +227,10 @@ def list_banners(request: Request) -> Response:
         namespace="banners",
         cache_key="active",
         compute_fn=_compute,
-        origin_ttl=30.0,
-        client_seconds=60,
-        edge_seconds=180,
+        origin_ttl=15.0,
+        client_seconds=15,
+        edge_seconds=30,
+        swr_seconds=30,
     )
 
 
@@ -396,9 +416,10 @@ def get_active_payment_accounts(request: Request) -> Response:
         namespace="payment_accounts",
         cache_key="active",
         compute_fn=_compute,
-        origin_ttl=60.0,
-        client_seconds=120,
-        edge_seconds=600,
+        origin_ttl=30.0,
+        client_seconds=30,
+        edge_seconds=60,
+        swr_seconds=60,
     )
 
 
@@ -419,9 +440,10 @@ def get_active_shipping_zones(request: Request) -> Response:
         namespace="shipping_zones",
         cache_key="active",
         compute_fn=_compute,
-        origin_ttl=60.0,
-        client_seconds=120,
-        edge_seconds=600,
+        origin_ttl=30.0,
+        client_seconds=30,
+        edge_seconds=60,
+        swr_seconds=60,
     )
 
 
@@ -518,9 +540,10 @@ def get_store_settings(request: Request) -> Response:
         namespace="settings",
         cache_key="public",
         compute_fn=_compute,
-        origin_ttl=30.0,
-        client_seconds=30,
-        edge_seconds=120,
+        origin_ttl=20.0,
+        client_seconds=20,
+        edge_seconds=45,
+        swr_seconds=45,
     )
 
 

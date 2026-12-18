@@ -380,3 +380,42 @@ def test_r2_migration_url_rewriter_and_color_meta_support() -> None:
     assert changed is True
     assert rewritten["__color_meta"]["أحمر"]["images"] == ["https://pub-demo.r2.dev/product-images/a.webp"]
     assert rewritten["__color_meta"]["أسود"]["images"] == ["https://pub-demo.r2.dev/product-images/b.webp"]
+
+
+def test_categories_short_edge_ttl_and_force_refresh_bypass() -> None:
+    catalog_cache.invalidate()
+    db_rows = [
+        {"id": "cat-1", "name": "ملابس نسائي", "name_ar": "ملابس نسائي", "is_active": True},
+        {"id": "cat-2", "name": "نقالق", "name_ar": "نقالق", "is_active": True},
+    ]
+
+    with patch("backend.routers.mobile_storefront.db.query", side_effect=lambda *a, **k: list(db_rows)):
+        r1 = client.get("/api/mobile/categories")
+        assert r1.status_code == 200
+        assert r1.headers.get("x-origin-cache") == "MISS"
+        cc = r1.headers.get("cache-control") or ""
+        assert "s-maxage=30" in cc
+        assert "stale-while-revalidate=30" in cc
+        assert len(r1.json()["data"]) == 2
+
+        # Second passive request hits in-memory origin cache
+        r2 = client.get("/api/mobile/categories")
+        assert r2.status_code == 200
+        assert r2.headers.get("x-origin-cache") == "HIT"
+
+        # Simulate category deleted on another serverless instance without local RAM invalidation
+        db_rows.pop()
+
+        # Pull-to-refresh with ?_r=<nonce> MUST bypass both Edge CDN and origin RAM cache
+        r_fresh = client.get("/api/mobile/categories?_r=1797555000000")
+        assert r_fresh.status_code == 200
+        assert r_fresh.headers.get("x-origin-cache") == "BYPASS"
+        assert "no-store" in (r_fresh.headers.get("cache-control") or "")
+        assert "no-store" in (r_fresh.headers.get("cdn-cache-control") or "")
+        assert [c["name"] for c in r_fresh.json()["data"]] == ["ملابس نسائي"]
+
+        # Subsequent normal request also receives the refreshed origin RAM cache entry
+        r3 = client.get("/api/mobile/categories")
+        assert r3.status_code == 200
+        assert [c["name"] for c in r3.json()["data"]] == ["ملابس نسائي"]
+
