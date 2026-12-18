@@ -96,13 +96,18 @@ def test_drivers_ui_and_assets_contracts() -> None:
     root = client.get("/")
     assert root.status_code == 200
     html = root.text
-    assert "/static/js/app.js?v=20261218_2" in html
+    assert "/static/js/app.js?v=20261218_3" in html
     assert "setActiveTab('drivers')" in html
     assert "saveDeliverySplitPolicy()" in html
     assert "openDriverModal(" in html
     assert "openDriverReport(" in html
     assert "openSettlementModal(" in html
     assert "submitDriverSettlement()" in html
+    assert "transfersFilter.search" in html
+    assert "transfersFilter.driver_id" in html
+    assert "paymentsDriversSearch" in html
+    assert "openCashboxTxModal(" in html
+    assert "submitCashboxTx()" in html
     assert "rep-drivers" in html
 
 
@@ -324,7 +329,356 @@ def test_drivers_split_cod_cashbox_and_eod_settlement_e2e() -> None:
             db.execute("UPDATE public.orders SET driver_settlement_id = NULL, driver_id = NULL WHERE id = %s", (oid,))
             db.execute("DELETE FROM public.orders WHERE id = %s", (oid,))
         if driver_id:
+            db.execute("DELETE FROM public.driver_cashbox_transactions WHERE driver_id = %s", (driver_id,))
             db.execute("DELETE FROM public.driver_settlements WHERE driver_id = %s", (driver_id,))
             db.execute("DELETE FROM public.delivery_drivers WHERE id = %s", (driver_id,))
+        if zone_id:
+            db.execute("DELETE FROM public.shipping_zones WHERE id = %s", (zone_id,))
+
+
+@pytest.mark.skipif(db.mode != "postgres", reason="Requires live PostgreSQL connection")
+def test_payments_search_and_driver_filter_e2e() -> None:
+    admin_headers = _headers_for_role("super_admin")
+    suffix = uuid.uuid4().hex[:6]
+    test_gov = f"محافظة-بحث-{suffix}"
+    zone_id: str | None = None
+    driver_id: str | None = None
+    created_order_ids: list[str] = []
+
+    try:
+        z_resp = client.post(
+            "/api/shipping/zones",
+            headers=admin_headers,
+            json={
+                "governorate": test_gov,
+                "district": "المركز",
+                "shipping_fee": 500,
+                "driver_share_type": "fixed",
+                "driver_share_value": 400,
+                "is_active": True,
+            },
+        )
+        assert z_resp.status_code == 200, z_resp.text
+        zone_id = z_resp.json()["data"]["id"]
+
+        driver_name = f"كابتن بحث {suffix}"
+        d_resp = client.post(
+            "/api/drivers",
+            headers=admin_headers,
+            json={
+                "full_name": driver_name,
+                "phone": f"772{suffix[:6]}",
+                "vehicle_type": "motorcycle",
+                "governorate": test_gov,
+                "commission_mode": "inherit",
+                "is_active": True,
+            },
+        )
+        assert d_resp.status_code == 200, d_resp.text
+        driver_id = d_resp.json()["data"]["id"]
+
+        unique_ref = f"KRM-REF-{suffix.upper()}"
+        unique_phone = f"7799{suffix[:5]}"
+        o1 = client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={
+                "customer_name": f"عميل كاش {suffix}",
+                "customer_phone": unique_phone,
+                "governorate": test_gov,
+                "district": "المركز",
+                "address_line1": "شارع الزبيري",
+                "payment_method": "cash",
+                "source": "whatsapp",
+                "items": [{"product_name": "منتج بحث 1", "price": 8000, "quantity": 1}],
+            },
+        )
+        assert o1.status_code == 200, o1.text
+        o1_id = o1.json()["data"]["order_id"]
+        o1_num = o1.json()["data"]["order_number"]
+        created_order_ids.append(o1_id)
+
+        o2 = client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={
+                "customer_name": f"عميل كريمي {suffix}",
+                "customer_phone": "771112233",
+                "governorate": test_gov,
+                "district": "المركز",
+                "address_line1": "شارع حدة",
+                "payment_method": "kuraimi",
+                "payment_reference": unique_ref,
+                "source": "whatsapp",
+                "items": [{"product_name": "منتج بحث 2", "price": 5000, "quantity": 1}],
+            },
+        )
+        assert o2.status_code == 200, o2.text
+        o2_id = o2.json()["data"]["order_id"]
+        created_order_ids.append(o2_id)
+
+        for oid in created_order_ids:
+            assert client.put(
+                f"/api/orders/{oid}/delivery",
+                headers=admin_headers,
+                json={"driver_id": driver_id},
+            ).status_code == 200
+
+        # Search by order number
+        r_num = client.get(f"/api/payments/transfers?search={o1_num}", headers=admin_headers)
+        assert r_num.status_code == 200, r_num.text
+        rows_num = r_num.json()["data"]
+        assert len(rows_num) == 1
+        assert rows_num[0]["id"] == o1_id
+        assert rows_num[0]["driver_id"] == driver_id
+        assert rows_num[0]["driver_full_name"] == driver_name
+        assert float(rows_num[0]["driver_delivery_fee"]) == 400.0
+
+        # Search by Kuraimi payment reference
+        r_ref = client.get(f"/api/payments/transfers?search={unique_ref}", headers=admin_headers)
+        assert r_ref.status_code == 200, r_ref.text
+        rows_ref = r_ref.json()["data"]
+        assert len(rows_ref) == 1
+        assert rows_ref[0]["id"] == o2_id
+
+        # Search by driver name
+        r_drv = client.get(f"/api/payments/transfers?search={driver_name}", headers=admin_headers)
+        assert r_drv.status_code == 200, r_drv.text
+        assert {row["id"] for row in r_drv.json()["data"]} == {o1_id, o2_id}
+
+        # Filter by driver_id
+        r_filter = client.get(f"/api/payments/transfers?driver_id={driver_id}", headers=admin_headers)
+        assert r_filter.status_code == 200, r_filter.text
+        assert {row["id"] for row in r_filter.json()["data"]} == {o1_id, o2_id}
+    finally:
+        for oid in created_order_ids:
+            db.execute("UPDATE public.orders SET driver_settlement_id = NULL, driver_id = NULL WHERE id = %s", (oid,))
+            db.execute("DELETE FROM public.orders WHERE id = %s", (oid,))
+        if driver_id:
+            db.execute("DELETE FROM public.driver_cashbox_transactions WHERE driver_id = %s", (driver_id,))
+            db.execute("DELETE FROM public.driver_settlements WHERE driver_id = %s", (driver_id,))
+            db.execute("DELETE FROM public.delivery_drivers WHERE id = %s", (driver_id,))
+        if zone_id:
+            db.execute("DELETE FROM public.shipping_zones WHERE id = %s", (zone_id,))
+
+
+@pytest.mark.skipif(db.mode != "postgres", reason="Requires live PostgreSQL connection")
+def test_driver_cashbox_partial_remittance_kuraimi_owed_and_payouts_e2e() -> None:
+    admin_headers = _headers_for_role("super_admin")
+    suffix = uuid.uuid4().hex[:6]
+    test_gov = f"محافظة-صندوق-{suffix}"
+    zone_id: str | None = None
+    driver_ids: list[str] = []
+    created_order_ids: list[str] = []
+
+    def make_delivered_order(drv_id: str, method: str, price: float) -> str:
+        resp = client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={
+                "customer_name": f"عميل صندوق {suffix}",
+                "customer_phone": "770123456",
+                "governorate": test_gov,
+                "district": "المركز",
+                "address_line1": "شارع تعز",
+                "payment_method": method,
+                "source": "whatsapp",
+                "items": [{"product_name": "منتج صندوق", "price": price, "quantity": 1}],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        oid = resp.json()["data"]["order_id"]
+        created_order_ids.append(oid)
+        assert client.put(
+            f"/api/orders/{oid}/delivery",
+            headers=admin_headers,
+            json={"driver_id": drv_id},
+        ).status_code == 200
+        for st in ("confirmed", "processing", "shipped", "delivered"):
+            assert client.put(
+                f"/api/orders/{oid}/status",
+                headers=admin_headers,
+                json={"status": st},
+            ).status_code == 200
+        return oid
+
+    try:
+        z_resp = client.post(
+            "/api/shipping/zones",
+            headers=admin_headers,
+            json={
+                "governorate": test_gov,
+                "district": "المركز",
+                "shipping_fee": 500,
+                "driver_share_type": "fixed",
+                "driver_share_value": 400,
+                "is_active": True,
+            },
+        )
+        assert z_resp.status_code == 200, z_resp.text
+        zone_id = z_resp.json()["data"]["id"]
+
+        def create_driver(label: str) -> str:
+            r = client.post(
+                "/api/drivers",
+                headers=admin_headers,
+                json={
+                    "full_name": f"{label} {suffix}",
+                    "phone": f"773{uuid.uuid4().hex[:6]}",
+                    "vehicle_type": "motorcycle",
+                    "governorate": test_gov,
+                    "commission_mode": "inherit",
+                    "is_active": True,
+                },
+            )
+            assert r.status_code == 200, r.text
+            did = r.json()["data"]["id"]
+            driver_ids.append(did)
+            return did
+
+        # --- Scenario A: Mixed Cash + Kuraimi with partial remittance before EOD ---
+        drv_a = create_driver("كابتن أ")
+        make_delivered_order(drv_a, "cash", 10000)     # Total 10,500 COD, earn 400
+        make_delivered_order(drv_a, "kuraimi", 6000)   # Total 6,500 Kuraimi (0 COD), earn 400
+
+        rep_a1 = client.get(f"/api/drivers/{drv_a}/report", headers=admin_headers).json()
+        cb_a1 = rep_a1["cashbox"]
+        assert cb_a1["lifetime_cod_in"] == 10500.0
+        assert cb_a1["lifetime_cod_earnings"] == 400.0
+        assert cb_a1["lifetime_prepaid_earnings"] == 400.0
+        assert cb_a1["lifetime_total_earnings"] == 800.0
+        assert cb_a1["total_cash_paid_by_driver"] == 0.0
+        assert cb_a1["cashbox_remaining"] == 10500.0
+        assert cb_a1["owed_to_driver_remaining"] == 800.0
+        assert cb_a1["net_balance_to_admin"] == 9700.0
+
+        # Captain remits 5,000 partial cash mid-day
+        rem_a = client.post(
+            f"/api/drivers/{drv_a}/cashbox/transactions",
+            headers=admin_headers,
+            json={
+                "tx_type": "driver_remittance",
+                "amount": 5000,
+                "payment_method": "cash",
+                "notes": "تسديد دفعة أولى من الكاش",
+            },
+        )
+        assert rem_a.status_code == 200, rem_a.text
+        assert rem_a.json()["data"]["reference_no"].startswith("REM-")
+        cb_a2 = rem_a.json()["cashbox"]
+        assert cb_a2["total_cash_paid_by_driver"] == 5000.0
+        assert cb_a2["cashbox_remaining"] == 5500.0
+        assert cb_a2["owed_to_driver_remaining"] == 800.0
+        assert cb_a2["net_balance_to_admin"] == 4700.0
+
+        # Drivers list matches live cashbox balances
+        list_a = client.get(f"/api/drivers?search={suffix}", headers=admin_headers).json()["data"]
+        row_a = next(r for r in list_a if r["id"] == drv_a)
+        assert float(row_a["lifetime_cod_in"]) == 10500.0
+        assert float(row_a["total_cash_paid_by_driver"]) == 5000.0
+        assert float(row_a["cashbox_remaining"]) == 5500.0
+        assert float(row_a["owed_to_driver_remaining"]) == 800.0
+        assert float(row_a["net_balance_to_admin"]) == 4700.0
+
+        # EOD net_deduct settlement respects the 5,000 already paid (expects 4,700 not 9,700!)
+        stl_a = client.post(
+            f"/api/drivers/{drv_a}/settlements",
+            headers=admin_headers,
+            json={"settlement_mode": "net_deduct", "actual_cash_received": 4700},
+        )
+        assert stl_a.status_code == 200, stl_a.text
+        stl_a_data = stl_a.json()["data"]
+        assert float(stl_a_data["net_handover_to_admin"]) == 4700.0
+        assert float(stl_a_data["variance_amount"]) == 0.0
+        cb_a3 = stl_a_data["cashbox_after"]
+        assert cb_a3["cashbox_remaining"] == 0.0
+        assert cb_a3["owed_to_driver_remaining"] == 0.0
+        assert cb_a3["net_balance_to_admin"] == 0.0
+        assert cb_a3["total_cash_paid_by_driver"] == 9700.0
+        assert cb_a3["total_earnings_offset"] == 800.0
+
+        # --- Scenario B: Kuraimi/Wallet-only captain owed by Management ---
+        drv_b = create_driver("كابتن ب")
+        make_delivered_order(drv_b, "kuraimi", 7000)   # 0 COD, earn 400
+        make_delivered_order(drv_b, "one_cash", 9000)  # 0 COD, earn 400
+
+        cb_b1 = client.get(f"/api/drivers/{drv_b}/report", headers=admin_headers).json()["cashbox"]
+        assert cb_b1["lifetime_cod_in"] == 0.0
+        assert cb_b1["cashbox_remaining"] == 0.0
+        assert cb_b1["lifetime_prepaid_earnings"] == 800.0
+        assert cb_b1["owed_to_driver_remaining"] == 800.0
+        assert cb_b1["net_balance_to_admin"] == -800.0
+
+        # Admin pays 500 via Kuraimi transfer
+        pay_b1 = client.post(
+            f"/api/drivers/{drv_b}/cashbox/transactions",
+            headers=admin_headers,
+            json={
+                "tx_type": "admin_payout",
+                "amount": 500,
+                "payment_method": "kuraimi",
+                "payment_reference": "KRM-PAY-001",
+                "notes": "صرف جزء من مستحقات الكريمي",
+            },
+        )
+        assert pay_b1.status_code == 200, pay_b1.text
+        assert pay_b1.json()["data"]["reference_no"].startswith("PAY-")
+        assert pay_b1.json()["cashbox"]["total_cash_paid_to_driver"] == 500.0
+        assert pay_b1.json()["cashbox"]["owed_to_driver_remaining"] == 300.0
+        assert pay_b1.json()["cashbox"]["net_balance_to_admin"] == -300.0
+
+        # Admin pays remaining 300 cash
+        pay_b2 = client.post(
+            f"/api/drivers/{drv_b}/cashbox/transactions",
+            headers=admin_headers,
+            json={"tx_type": "admin_payout", "amount": 300, "payment_method": "cash"},
+        )
+        assert pay_b2.status_code == 200, pay_b2.text
+        assert pay_b2.json()["cashbox"]["total_cash_paid_to_driver"] == 800.0
+        assert pay_b2.json()["cashbox"]["owed_to_driver_remaining"] == 0.0
+        assert pay_b2.json()["cashbox"]["net_balance_to_admin"] == 0.0
+
+        tx_list_b = client.get(f"/api/drivers/{drv_b}/cashbox/transactions", headers=admin_headers)
+        assert tx_list_b.status_code == 200
+        assert len(tx_list_b.json()["data"]) == 2
+        assert any(t["payment_reference"] == "KRM-PAY-001" for t in tx_list_b.json()["data"])
+
+        # --- Scenario C: Gross handover with deferred driver earnings ---
+        drv_c = create_driver("كابتن ج")
+        make_delivered_order(drv_c, "cash", 10000)  # 10,500 COD, earn 400
+
+        stl_c = client.post(
+            f"/api/drivers/{drv_c}/settlements",
+            headers=admin_headers,
+            json={
+                "settlement_mode": "gross_handover",
+                "pay_driver_earnings_now": False,
+                "actual_cash_received": 10500,
+            },
+        )
+        assert stl_c.status_code == 200, stl_c.text
+        cb_c1 = stl_c.json()["data"]["cashbox_after"]
+        assert cb_c1["cashbox_remaining"] == 0.0
+        assert cb_c1["total_cash_paid_by_driver"] == 10500.0
+        assert cb_c1["owed_to_driver_remaining"] == 400.0
+        assert cb_c1["net_balance_to_admin"] == -400.0
+
+        pay_c = client.post(
+            f"/api/drivers/{drv_c}/cashbox/transactions",
+            headers=admin_headers,
+            json={"tx_type": "admin_payout", "amount": 400, "payment_method": "cash"},
+        )
+        assert pay_c.status_code == 200, pay_c.text
+        assert pay_c.json()["cashbox"]["cashbox_remaining"] == 0.0
+        assert pay_c.json()["cashbox"]["owed_to_driver_remaining"] == 0.0
+        assert pay_c.json()["cashbox"]["net_balance_to_admin"] == 0.0
+    finally:
+        for oid in created_order_ids:
+            db.execute("UPDATE public.orders SET driver_settlement_id = NULL, driver_id = NULL WHERE id = %s", (oid,))
+            db.execute("DELETE FROM public.orders WHERE id = %s", (oid,))
+        for did in driver_ids:
+            db.execute("DELETE FROM public.driver_cashbox_transactions WHERE driver_id = %s", (did,))
+            db.execute("DELETE FROM public.driver_settlements WHERE driver_id = %s", (did,))
+            db.execute("DELETE FROM public.delivery_drivers WHERE id = %s", (did,))
         if zone_id:
             db.execute("DELETE FROM public.shipping_zones WHERE id = %s", (zone_id,))

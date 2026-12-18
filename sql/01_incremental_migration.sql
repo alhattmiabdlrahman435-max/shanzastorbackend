@@ -293,6 +293,26 @@ CREATE TABLE IF NOT EXISTS public.driver_settlements (
 CREATE INDEX IF NOT EXISTS idx_driver_settlements_driver_date
   ON public.driver_settlements(driver_id, settled_at DESC);
 
+CREATE TABLE IF NOT EXISTS public.driver_cashbox_transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_no TEXT UNIQUE NOT NULL,
+  driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE RESTRICT,
+  settlement_id UUID REFERENCES public.driver_settlements(id) ON DELETE SET NULL,
+  tx_type TEXT NOT NULL CHECK (tx_type IN ('driver_remittance', 'admin_payout', 'settlement_net_deduct', 'settlement_gross_handover')),
+  cash_from_driver NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cash_to_driver NUMERIC(12,2) NOT NULL DEFAULT 0,
+  earnings_offset NUMERIC(12,2) NOT NULL DEFAULT 0,
+  payment_method TEXT NOT NULL DEFAULT 'cash',
+  payment_reference TEXT,
+  tx_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  notes TEXT,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_driver_cashbox_tx_driver_date
+  ON public.driver_cashbox_transactions(driver_id, created_at DESC);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_shipping_zones_gov_district
   ON public.shipping_zones(governorate, COALESCE(district, ''));
 CREATE INDEX IF NOT EXISTS idx_shipping_zones_active ON public.shipping_zones(is_active) WHERE is_active = true;

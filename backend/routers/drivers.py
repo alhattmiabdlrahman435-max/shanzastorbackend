@@ -53,7 +53,17 @@ class DriverSettlementCreatePayload(BaseModel):
     order_ids: Optional[list[str]] = None
     settlement_mode: str = Field(default="net_deduct")
     actual_cash_received: Optional[float] = None
+    pay_driver_earnings_now: bool = Field(default=False)
     settlement_date: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class DriverCashboxTxPayload(BaseModel):
+    tx_type: str = Field(..., pattern="^(driver_remittance|admin_payout)$")
+    amount: float = Field(..., gt=0)
+    payment_method: str = Field(default="cash")
+    payment_reference: Optional[str] = None
+    tx_date: Optional[str] = None
     notes: Optional[str] = None
 
 
@@ -166,6 +176,118 @@ def _parse_optional_dates(
     if dt_from and dt_to and dt_from > dt_to:
         raise HTTPException(status_code=400, detail="تاريخ البداية يجب أن يكون أقدم من تاريخ النهاية")
     return dt_from, dt_to
+
+
+def _generate_cashbox_tx_ref(conn: Any, tx_type: str, tx_dt: date) -> str:
+    tag = "REM" if tx_type == "driver_remittance" else ("PAY" if tx_type == "admin_payout" else "CBX")
+    prefix = f"{tag}-{tx_dt.strftime('%Y%m%d')}-"
+    row = conn.execute(
+        "SELECT COUNT(*)::int AS cnt FROM public.driver_cashbox_transactions WHERE reference_no LIKE %s",
+        (f"{prefix}%",),
+    ).fetchone()
+    seq = int((row or {}).get("cnt") or 0) + 1
+    for attempt in range(50):
+        candidate = f"{prefix}{seq + attempt:04d}"
+        exists = conn.execute(
+            "SELECT 1 FROM public.driver_cashbox_transactions WHERE reference_no = %s",
+            (candidate,),
+        ).fetchone()
+        if not exists:
+            return candidate
+    return f"{prefix}{uuid.uuid4().hex[:4].upper()}"
+
+
+def _compute_live_driver_cashbox(
+    driver_id: str,
+    *,
+    conn: Any | None = None,
+    actor_id: str | None = None,
+) -> dict[str, Any]:
+    cod_expr = _effective_order_cod_sql("o")
+    sql_orders = f"""
+        SELECT
+          COUNT(*)::int AS total_delivered_count,
+          COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS total_cod_orders_count,
+          COUNT(*) FILTER (WHERE o.payment_method <> 'cash')::int AS total_prepaid_orders_count,
+          COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS lifetime_cod_in,
+          COALESCE(SUM(o.driver_delivery_fee) FILTER (WHERE o.payment_method = 'cash'), 0)::numeric(12,2) AS lifetime_cod_earnings,
+          COALESCE(SUM(o.driver_delivery_fee) FILTER (WHERE o.payment_method <> 'cash'), 0)::numeric(12,2) AS lifetime_prepaid_earnings,
+          COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS lifetime_total_earnings,
+          COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS lifetime_platform_share,
+          COUNT(*) FILTER (WHERE COALESCE(o.driver_settled, false) = false)::int AS unsettled_orders_count,
+          COUNT(*) FILTER (WHERE COALESCE(o.driver_settled, false) = false AND o.payment_method = 'cash')::int AS unsettled_cod_orders_count,
+          COUNT(*) FILTER (WHERE COALESCE(o.driver_settled, false) = false AND o.payment_method <> 'cash')::int AS unsettled_prepaid_orders_count,
+          COALESCE(SUM(o.shipping_cost) FILTER (WHERE COALESCE(o.driver_settled, false) = false), 0)::numeric(12,2) AS unsettled_shipping_fees,
+          COALESCE(SUM(o.driver_delivery_fee) FILTER (WHERE COALESCE(o.driver_settled, false) = false), 0)::numeric(12,2) AS unsettled_driver_earnings,
+          COALESCE(SUM(o.driver_delivery_fee) FILTER (WHERE COALESCE(o.driver_settled, false) = false AND o.payment_method <> 'cash'), 0)::numeric(12,2) AS unsettled_prepaid_driver_earnings,
+          COALESCE(SUM(o.platform_delivery_fee) FILTER (WHERE COALESCE(o.driver_settled, false) = false), 0)::numeric(12,2) AS unsettled_platform_share,
+          COALESCE(SUM({cod_expr}) FILTER (WHERE COALESCE(o.driver_settled, false) = false), 0)::numeric(12,2) AS unsettled_cod_orders_total
+        FROM public.orders o
+        WHERE o.driver_id = %s AND o.status = 'delivered'
+    """
+    sql_tx = """
+        SELECT
+          COUNT(*)::int AS tx_count,
+          COALESCE(SUM(cash_from_driver), 0)::numeric(12,2) AS total_cash_paid_by_driver,
+          COALESCE(SUM(cash_to_driver), 0)::numeric(12,2) AS total_cash_paid_to_driver,
+          COALESCE(SUM(earnings_offset), 0)::numeric(12,2) AS total_earnings_offset,
+          COALESCE(SUM(cash_from_driver) FILTER (WHERE tx_type = 'driver_remittance'), 0)::numeric(12,2) AS direct_remittances_total,
+          COALESCE(SUM(cash_to_driver) FILTER (WHERE tx_type = 'admin_payout'), 0)::numeric(12,2) AS direct_payouts_total
+        FROM public.driver_cashbox_transactions
+        WHERE driver_id = %s
+    """
+    if conn is not None:
+        o_row = conn.execute(sql_orders, (driver_id,)).fetchone() or {}
+        t_row = conn.execute(sql_tx, (driver_id,)).fetchone() or {}
+    else:
+        o_row = db.query_one(sql_orders, (driver_id,), actor_id=actor_id) or {}
+        t_row = db.query_one(sql_tx, (driver_id,), actor_id=actor_id) or {}
+
+    lifetime_cod_in = round(float(o_row.get("lifetime_cod_in") or 0), 2)
+    lifetime_cod_earnings = round(float(o_row.get("lifetime_cod_earnings") or 0), 2)
+    lifetime_prepaid_earnings = round(float(o_row.get("lifetime_prepaid_earnings") or 0), 2)
+    lifetime_total_earnings = round(float(o_row.get("lifetime_total_earnings") or 0), 2)
+    lifetime_platform_share = round(float(o_row.get("lifetime_platform_share") or 0), 2)
+
+    paid_by_driver = round(float(t_row.get("total_cash_paid_by_driver") or 0), 2)
+    paid_to_driver = round(float(t_row.get("total_cash_paid_to_driver") or 0), 2)
+    earnings_offset = round(float(t_row.get("total_earnings_offset") or 0), 2)
+
+    cashbox_remaining = round(max(0.0, lifetime_cod_in - paid_by_driver - earnings_offset), 2)
+    owed_to_driver_remaining = round(max(0.0, lifetime_total_earnings - paid_to_driver - earnings_offset), 2)
+    net_balance_to_admin = round(cashbox_remaining - owed_to_driver_remaining, 2)
+
+    return {
+        "total_delivered_count": int(o_row.get("total_delivered_count") or 0),
+        "total_cod_orders_count": int(o_row.get("total_cod_orders_count") or 0),
+        "total_prepaid_orders_count": int(o_row.get("total_prepaid_orders_count") or 0),
+        "lifetime_cod_in": lifetime_cod_in,
+        "lifetime_cod_earnings": lifetime_cod_earnings,
+        "lifetime_prepaid_earnings": lifetime_prepaid_earnings,
+        "lifetime_total_earnings": lifetime_total_earnings,
+        "lifetime_platform_share": lifetime_platform_share,
+        "total_cash_paid_by_driver": paid_by_driver,
+        "total_cash_paid_to_driver": paid_to_driver,
+        "total_earnings_offset": earnings_offset,
+        "direct_remittances_total": round(float(t_row.get("direct_remittances_total") or 0), 2),
+        "direct_payouts_total": round(float(t_row.get("direct_payouts_total") or 0), 2),
+        "tx_count": int(t_row.get("tx_count") or 0),
+        "cashbox_remaining": cashbox_remaining,
+        "owed_to_driver_remaining": owed_to_driver_remaining,
+        "net_balance_to_admin": net_balance_to_admin,
+        # Backward-compatible unsettled order fields + live handover amounts
+        "unsettled_orders_count": int(o_row.get("unsettled_orders_count") or 0),
+        "unsettled_cod_orders_count": int(o_row.get("unsettled_cod_orders_count") or 0),
+        "unsettled_prepaid_orders_count": int(o_row.get("unsettled_prepaid_orders_count") or 0),
+        "unsettled_shipping_fees": round(float(o_row.get("unsettled_shipping_fees") or 0), 2),
+        "unsettled_driver_earnings": owed_to_driver_remaining,
+        "unsettled_prepaid_driver_earnings": round(float(o_row.get("unsettled_prepaid_driver_earnings") or 0), 2),
+        "unsettled_platform_share": round(float(o_row.get("unsettled_platform_share") or 0), 2),
+        "unsettled_cod_orders_total": round(float(o_row.get("unsettled_cod_orders_total") or 0), 2),
+        "unsettled_cod_cashbox": cashbox_remaining,
+        "net_handover_to_admin": net_balance_to_admin,
+        "gross_handover_to_admin": cashbox_remaining,
+    }
 
 
 def _effective_order_cod_sql(alias: str = "o") -> str:
@@ -312,16 +434,26 @@ def list_drivers(
         cashbox_stats AS (
           SELECT
             o.driver_id,
-            COUNT(*)::int AS unsettled_orders_count,
-            COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS unsettled_cod_orders_count,
-            COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS unsettled_cod_cashbox,
-            COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS unsettled_driver_earnings,
-            COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS unsettled_platform_share
+            COUNT(*) FILTER (WHERE COALESCE(o.driver_settled, false) = false)::int AS unsettled_orders_count,
+            COUNT(*) FILTER (WHERE COALESCE(o.driver_settled, false) = false AND o.payment_method = 'cash')::int AS unsettled_cod_orders_count,
+            COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS lifetime_cod_in,
+            COALESCE(SUM(o.driver_delivery_fee) FILTER (WHERE o.payment_method = 'cash'), 0)::numeric(12,2) AS lifetime_cod_earnings,
+            COALESCE(SUM(o.driver_delivery_fee) FILTER (WHERE o.payment_method <> 'cash'), 0)::numeric(12,2) AS lifetime_prepaid_earnings,
+            COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS lifetime_total_earnings,
+            COALESCE(SUM(o.platform_delivery_fee) FILTER (WHERE COALESCE(o.driver_settled, false) = false), 0)::numeric(12,2) AS unsettled_platform_share
           FROM public.orders o
           WHERE o.driver_id IS NOT NULL
             AND o.status = 'delivered'
-            AND COALESCE(o.driver_settled, false) = false
           GROUP BY o.driver_id
+        ),
+        tx_stats AS (
+          SELECT
+            t.driver_id,
+            COALESCE(SUM(t.cash_from_driver), 0)::numeric(12,2) AS total_cash_paid_by_driver,
+            COALESCE(SUM(t.cash_to_driver), 0)::numeric(12,2) AS total_cash_paid_to_driver,
+            COALESCE(SUM(t.earnings_offset), 0)::numeric(12,2) AS total_earnings_offset
+          FROM public.driver_cashbox_transactions t
+          GROUP BY t.driver_id
         ),
         active_stats AS (
           SELECT
@@ -353,10 +485,26 @@ def list_drivers(
           COALESCE(ps.period_cod_total, 0)::numeric(12,2) AS period_cod_total,
           COALESCE(cb.unsettled_orders_count, 0)::int AS unsettled_orders_count,
           COALESCE(cb.unsettled_cod_orders_count, 0)::int AS unsettled_cod_orders_count,
-          COALESCE(cb.unsettled_cod_cashbox, 0)::numeric(12,2) AS unsettled_cod_cashbox,
-          COALESCE(cb.unsettled_driver_earnings, 0)::numeric(12,2) AS unsettled_driver_earnings,
+          COALESCE(cb.lifetime_cod_in, 0)::numeric(12,2) AS lifetime_cod_in,
+          COALESCE(cb.lifetime_cod_earnings, 0)::numeric(12,2) AS lifetime_cod_earnings,
+          COALESCE(cb.lifetime_prepaid_earnings, 0)::numeric(12,2) AS lifetime_prepaid_earnings,
+          COALESCE(cb.lifetime_total_earnings, 0)::numeric(12,2) AS lifetime_total_earnings,
+          COALESCE(tx.total_cash_paid_by_driver, 0)::numeric(12,2) AS total_cash_paid_by_driver,
+          COALESCE(tx.total_cash_paid_to_driver, 0)::numeric(12,2) AS total_cash_paid_to_driver,
+          COALESCE(tx.total_earnings_offset, 0)::numeric(12,2) AS total_earnings_offset,
+          GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS cashbox_remaining,
+          GREATEST(0, COALESCE(cb.lifetime_total_earnings, 0) - COALESCE(tx.total_cash_paid_to_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS owed_to_driver_remaining,
+          GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS unsettled_cod_cashbox,
+          GREATEST(0, COALESCE(cb.lifetime_total_earnings, 0) - COALESCE(tx.total_cash_paid_to_driver, 0) - COALESCE(tx.total_earnings_offset, 0))::numeric(12,2) AS unsettled_driver_earnings,
           COALESCE(cb.unsettled_platform_share, 0)::numeric(12,2) AS unsettled_platform_share,
-          (COALESCE(cb.unsettled_cod_cashbox, 0) - COALESCE(cb.unsettled_driver_earnings, 0))::numeric(12,2) AS unsettled_net_to_admin,
+          (
+            GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0))
+            - GREATEST(0, COALESCE(cb.lifetime_total_earnings, 0) - COALESCE(tx.total_cash_paid_to_driver, 0) - COALESCE(tx.total_earnings_offset, 0))
+          )::numeric(12,2) AS unsettled_net_to_admin,
+          (
+            GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0))
+            - GREATEST(0, COALESCE(cb.lifetime_total_earnings, 0) - COALESCE(tx.total_cash_paid_to_driver, 0) - COALESCE(tx.total_earnings_offset, 0))
+          )::numeric(12,2) AS net_balance_to_admin,
           COALESCE(act.active_orders_count, 0)::int AS active_orders_count,
           COALESCE(st.settlements_count, 0)::int AS settlements_count,
           COALESCE(st.settled_cod_total, 0)::numeric(12,2) AS settled_cod_total,
@@ -366,10 +514,11 @@ def list_drivers(
         FROM public.delivery_drivers d
         LEFT JOIN period_stats ps ON ps.driver_id = d.id
         LEFT JOIN cashbox_stats cb ON cb.driver_id = d.id
+        LEFT JOIN tx_stats tx ON tx.driver_id = d.id
         LEFT JOIN active_stats act ON act.driver_id = d.id
         LEFT JOIN settlement_stats st ON st.driver_id = d.id
         WHERE {' AND '.join(driver_conds)}
-        ORDER BY d.is_active DESC, COALESCE(cb.unsettled_cod_cashbox, 0) DESC, d.created_at DESC
+        ORDER BY d.is_active DESC, GREATEST(0, COALESCE(cb.lifetime_cod_in, 0) - COALESCE(tx.total_cash_paid_by_driver, 0) - COALESCE(tx.total_earnings_offset, 0)) DESC, d.created_at DESC
         """,
         (*period_params, *driver_params),
         actor_id=staff.id,
@@ -384,6 +533,11 @@ def list_drivers(
         "total_shipping_fees": round(sum(float(r.get("total_shipping_fees") or 0) for r in items), 2),
         "total_driver_earnings": round(sum(float(r.get("total_driver_earnings") or 0) for r in items), 2),
         "total_platform_share": round(sum(float(r.get("total_platform_share") or 0) for r in items), 2),
+        "lifetime_cod_in": round(sum(float(r.get("lifetime_cod_in") or 0) for r in items), 2),
+        "total_cash_paid_by_driver": round(sum(float(r.get("total_cash_paid_by_driver") or 0) for r in items), 2),
+        "total_cash_paid_to_driver": round(sum(float(r.get("total_cash_paid_to_driver") or 0) for r in items), 2),
+        "cashbox_remaining": round(sum(float(r.get("cashbox_remaining") or 0) for r in items), 2),
+        "owed_to_driver_remaining": round(sum(float(r.get("owed_to_driver_remaining") or 0) for r in items), 2),
         "unsettled_orders_count": sum(int(r.get("unsettled_orders_count") or 0) for r in items),
         "unsettled_cod_cashbox": round(sum(float(r.get("unsettled_cod_cashbox") or 0) for r in items), 2),
         "unsettled_driver_earnings": round(sum(float(r.get("unsettled_driver_earnings") or 0) for r in items), 2),
@@ -500,8 +654,13 @@ def delete_driver(
 ) -> dict:
     db.ensure_drivers_schema()
     has_settlements = db.query_one(
-        "SELECT 1 FROM public.driver_settlements WHERE driver_id = %s LIMIT 1",
-        (driver_id,),
+        """
+        SELECT 1 FROM public.driver_settlements WHERE driver_id = %s
+        UNION ALL
+        SELECT 1 FROM public.driver_cashbox_transactions WHERE driver_id = %s
+        LIMIT 1
+        """,
+        (driver_id, driver_id),
         actor_id=staff.id,
     )
     if has_settlements:
@@ -560,38 +719,8 @@ def get_driver_report(
     default_split = load_default_delivery_split(db, actor_id=staff.id)
     cod_expr = _effective_order_cod_sql("o")
 
-    # 1. Live Unsettled Cash Box across ALL unsettled delivered orders (never misses prior day cash)
-    cashbox_row = db.query_one(
-        f"""
-        SELECT
-          COUNT(*)::int AS unsettled_orders_count,
-          COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS unsettled_cod_orders_count,
-          COUNT(*) FILTER (WHERE o.payment_method <> 'cash')::int AS unsettled_prepaid_orders_count,
-          COALESCE(SUM(o.shipping_cost), 0)::numeric(12,2) AS unsettled_shipping_fees,
-          COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS unsettled_driver_earnings,
-          COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS unsettled_platform_share,
-          COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS unsettled_cod_cashbox
-        FROM public.orders o
-        WHERE o.driver_id = %s
-          AND o.status = 'delivered'
-          AND COALESCE(o.driver_settled, false) = false
-        """,
-        (driver_id,),
-        actor_id=staff.id,
-    ) or {}
-    cb_cod = float(cashbox_row.get("unsettled_cod_cashbox") or 0)
-    cb_drv = float(cashbox_row.get("unsettled_driver_earnings") or 0)
-    cashbox = {
-        "unsettled_orders_count": int(cashbox_row.get("unsettled_orders_count") or 0),
-        "unsettled_cod_orders_count": int(cashbox_row.get("unsettled_cod_orders_count") or 0),
-        "unsettled_prepaid_orders_count": int(cashbox_row.get("unsettled_prepaid_orders_count") or 0),
-        "unsettled_shipping_fees": round(float(cashbox_row.get("unsettled_shipping_fees") or 0), 2),
-        "unsettled_driver_earnings": round(cb_drv, 2),
-        "unsettled_platform_share": round(float(cashbox_row.get("unsettled_platform_share") or 0), 2),
-        "unsettled_cod_cashbox": round(cb_cod, 2),
-        "net_handover_to_admin": round(cb_cod - cb_drv, 2),
-        "gross_handover_to_admin": round(cb_cod, 2),
-    }
+    # 1. Live Running Cash Box & Owed-to-Driver Ledger (never misses prior day cash or partial remittances)
+    cashbox = _compute_live_driver_cashbox(driver_id, actor_id=staff.id)
 
     # 2. Filtered Delivered Orders Ledger
     order_conds = ["o.driver_id = %s", "o.status = 'delivered'"]
@@ -679,7 +808,7 @@ def get_driver_report(
         actor_id=staff.id,
     )
 
-    # 4. Historical Settlements for this driver
+    # 4. Historical Settlements & Cashbox Ledger Transactions for this driver
     settlements = db.query(
         """
         SELECT ds.*, pr.full_name AS settled_by_name
@@ -688,6 +817,22 @@ def get_driver_report(
         WHERE ds.driver_id = %s
         ORDER BY ds.settled_at DESC
         LIMIT 50
+        """,
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    transactions = db.query(
+        """
+        SELECT
+          t.*,
+          pr.full_name AS created_by_name,
+          ds.reference_no AS settlement_reference_no
+        FROM public.driver_cashbox_transactions t
+        LEFT JOIN public.profiles pr ON pr.id = t.created_by
+        LEFT JOIN public.driver_settlements ds ON ds.id = t.settlement_id
+        WHERE t.driver_id = %s
+        ORDER BY t.created_at DESC
+        LIMIT 100
         """,
         (driver_id,),
         actor_id=staff.id,
@@ -702,7 +847,105 @@ def get_driver_report(
         "orders": orders_out,
         "active_orders": serialize_rows(active_orders),
         "settlements": serialize_rows(settlements),
+        "transactions": serialize_rows(transactions),
     }
+
+
+# ==================== DIRECT CASH BOX REMITTANCES & ADMIN PAYOUTS ====================
+@router.get("/{driver_id}/cashbox/transactions")
+def list_driver_cashbox_transactions(
+    driver_id: str,
+    limit: int = Query(default=100, ge=1, le=200),
+    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+) -> dict:
+    db.ensure_drivers_schema()
+    rows = db.query(
+        """
+        SELECT
+          t.*,
+          pr.full_name AS created_by_name,
+          ds.reference_no AS settlement_reference_no
+        FROM public.driver_cashbox_transactions t
+        LEFT JOIN public.profiles pr ON pr.id = t.created_by
+        LEFT JOIN public.driver_settlements ds ON ds.id = t.settlement_id
+        WHERE t.driver_id = %s
+        ORDER BY t.created_at DESC
+        LIMIT %s
+        """,
+        (driver_id, limit),
+        actor_id=staff.id,
+    )
+    cashbox = _compute_live_driver_cashbox(driver_id, actor_id=staff.id)
+    return {"success": True, "data": serialize_rows(rows), "cashbox": cashbox}
+
+
+@router.post("/{driver_id}/cashbox/transactions")
+def create_driver_cashbox_transaction(
+    driver_id: str,
+    payload: DriverCashboxTxPayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.settle")),
+) -> dict:
+    """Record a direct cash remittance from captain to admin OR a delivery-fee payout from admin to captain."""
+    db.ensure_drivers_schema()
+    tx_dt = date.today()
+    if payload.tx_date and payload.tx_date.strip():
+        try:
+            tx_dt = date.fromisoformat(payload.tx_date.strip()[:10])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="صيغة تاريخ الحركة غير صالحة (YYYY-MM-DD)") from exc
+
+    amt = round(float(payload.amount), 2)
+    if amt <= 0:
+        raise HTTPException(status_code=400, detail="المبلغ يجب أن يكون أكبر من صفر")
+
+    method = (payload.payment_method or "cash").strip().lower() or "cash"
+    with db.transaction(actor_id=staff.id) as conn:
+        driver = conn.execute(
+            "SELECT id, code, full_name FROM public.delivery_drivers WHERE id = %s FOR UPDATE",
+            (driver_id,),
+        ).fetchone()
+        if not driver:
+            raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+        cash_from = amt if payload.tx_type == "driver_remittance" else 0.0
+        cash_to = amt if payload.tx_type == "admin_payout" else 0.0
+        ref_no = _generate_cashbox_tx_ref(conn, payload.tx_type, tx_dt)
+        tx = conn.execute(
+            """
+            INSERT INTO public.driver_cashbox_transactions (
+              reference_no, driver_id, settlement_id, tx_type,
+              cash_from_driver, cash_to_driver, earnings_offset,
+              payment_method, payment_reference, tx_date, notes, created_by
+            )
+            VALUES (%s, %s, NULL, %s, %s, %s, 0, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                ref_no,
+                driver_id,
+                payload.tx_type,
+                cash_from,
+                cash_to,
+                method,
+                _clean_text(payload.payment_reference),
+                tx_dt,
+                _clean_text(payload.notes),
+                staff.id,
+            ),
+        ).fetchone()
+        updated_cashbox = _compute_live_driver_cashbox(driver_id, conn=conn, actor_id=staff.id)
+
+    out = serialize_row(tx) or {}
+    out["driver_name"] = driver["full_name"]
+    out["created_by_name"] = staff.full_name
+    db.audit(
+        staff.id,
+        f"driver_cashbox.{payload.tx_type}",
+        "driver_cashbox_transaction",
+        tx["id"],
+        new_data=out,
+    )
+    return {"success": True, "data": out, "cashbox": updated_cashbox}
 
 
 # ==================== END-OF-DAY CASH BOX SETTLEMENT ====================
@@ -778,10 +1021,12 @@ def create_driver_settlement(
                 (driver_id,),
             ).fetchall()
 
-        if not orders:
+        live_before = _compute_live_driver_cashbox(driver_id, conn=conn, actor_id=staff.id)
+
+        if not orders and live_before["cashbox_remaining"] <= 0 and live_before["owed_to_driver_remaining"] <= 0:
             raise HTTPException(
                 status_code=400,
-                detail="لا توجد طلبات موصلة غير مصفّاة في صندوق هذا الموصل",
+                detail="لا توجد طلبات موصلة غير مصفّاة أو أرصدة مفتوحة في صندوق هذا الموصل",
             )
 
         orders_count = len(orders)
@@ -791,11 +1036,27 @@ def create_driver_settlement(
         platform_share_total = round(sum(float(o.get("platform_delivery_fee") or 0) for o in orders), 2)
         cod_collected_total = round(sum(float(o.get("cod_box_amount") or 0) for o in orders), 2)
 
-        expected_handover = (
-            round(cod_collected_total - driver_earnings_total, 2)
-            if mode == "net_deduct"
-            else round(cod_collected_total, 2)
-        )
+        # Respect any partial cash remittances or payouts already recorded in the ledger
+        live_cod_rem = live_before["cashbox_remaining"]
+        live_owed_rem = live_before["owed_to_driver_remaining"]
+        if clean_order_ids:
+            # Specific subset of orders selected
+            expected_handover = (
+                round(cod_collected_total - driver_earnings_total, 2)
+                if mode == "net_deduct"
+                else round(cod_collected_total, 2)
+            )
+            effective_cod_scope = cod_collected_total
+            effective_earn_scope = driver_earnings_total
+        else:
+            expected_handover = (
+                round(live_cod_rem - live_owed_rem, 2)
+                if mode == "net_deduct"
+                else round(live_cod_rem, 2)
+            )
+            effective_cod_scope = live_cod_rem
+            effective_earn_scope = live_owed_rem
+
         actual_received = (
             round(float(payload.actual_cash_received), 2)
             if payload.actual_cash_received is not None
@@ -835,36 +1096,74 @@ def create_driver_settlement(
             ),
         ).fetchone()
 
-        settled_ids = [o["id"] for o in orders]
+        # Record corresponding double-entry transaction in driver_cashbox_transactions
+        if mode == "net_deduct":
+            tx_type = "settlement_net_deduct"
+            offset_amt = round(min(effective_cod_scope, effective_earn_scope), 2)
+            cash_from = round(actual_received, 2) if actual_received > 0 else 0.0
+            cash_to = round(abs(actual_received), 2) if actual_received < 0 else 0.0
+        else:
+            tx_type = "settlement_gross_handover"
+            offset_amt = 0.0
+            cash_from = round(max(0.0, actual_received), 2)
+            cash_to = round(effective_earn_scope, 2) if payload.pay_driver_earnings_now else 0.0
+
         conn.execute(
             """
-            UPDATE public.orders
-            SET
-              driver_settled = true,
-              driver_settlement_id = %s,
-              payment_status = CASE
-                WHEN payment_method = 'cash' AND payment_status = 'pending' THEN 'paid'
-                ELSE payment_status
-              END,
-              payment_verified_at = CASE
-                WHEN payment_method = 'cash' AND payment_verified_at IS NULL THEN NOW()
-                ELSE payment_verified_at
-              END,
-              payment_verified_by = CASE
-                WHEN payment_method = 'cash' AND payment_verified_by IS NULL THEN %s
-                ELSE payment_verified_by
-              END,
-              updated_at = NOW()
-            WHERE id = ANY(%s::uuid[])
+            INSERT INTO public.driver_cashbox_transactions (
+              reference_no, driver_id, settlement_id, tx_type,
+              cash_from_driver, cash_to_driver, earnings_offset,
+              payment_method, tx_date, notes, created_by
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'cash', %s, %s, %s)
             """,
-            (settlement["id"], staff.id, settled_ids),
+            (
+                f"CBX-{ref_no}",
+                driver_id,
+                settlement["id"],
+                tx_type,
+                cash_from,
+                cash_to,
+                offset_amt,
+                settle_date,
+                _clean_text(payload.notes),
+                staff.id,
+            ),
         )
+
+        settled_ids = [o["id"] for o in orders]
+        if settled_ids:
+            conn.execute(
+                """
+                UPDATE public.orders
+                SET
+                  driver_settled = true,
+                  driver_settlement_id = %s,
+                  payment_status = CASE
+                    WHEN payment_method = 'cash' AND payment_status = 'pending' THEN 'paid'
+                    ELSE payment_status
+                  END,
+                  payment_verified_at = CASE
+                    WHEN payment_method = 'cash' AND payment_verified_at IS NULL THEN NOW()
+                    ELSE payment_verified_at
+                  END,
+                  payment_verified_by = CASE
+                    WHEN payment_method = 'cash' AND payment_verified_by IS NULL THEN %s
+                    ELSE payment_verified_by
+                  END,
+                  updated_at = NOW()
+                WHERE id = ANY(%s::uuid[])
+                """,
+                (settlement["id"], staff.id, settled_ids),
+            )
+        live_after = _compute_live_driver_cashbox(driver_id, conn=conn, actor_id=staff.id)
 
     out = serialize_row(settlement) or {}
     out["driver_name"] = driver["full_name"]
     out["driver_code"] = driver.get("code")
     out["settled_by_name"] = staff.full_name
     out["order_numbers"] = [o.get("order_number") for o in orders]
+    out["cashbox_after"] = live_after
     db.audit(
         staff.id,
         "driver.settlement_created",

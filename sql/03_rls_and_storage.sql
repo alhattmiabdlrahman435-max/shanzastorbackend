@@ -21,6 +21,7 @@ ALTER TABLE public.cart_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shipping_zones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.delivery_drivers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.driver_settlements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.driver_cashbox_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coupons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coupon_usages ENABLE ROW LEVEL SECURITY;
@@ -145,6 +146,15 @@ CREATE POLICY "Staff read driver settlements" ON public.driver_settlements
 
 DROP POLICY IF EXISTS "Operators settle driver cashbox" ON public.driver_settlements;
 CREATE POLICY "Operators settle driver cashbox" ON public.driver_settlements
+  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']))
+  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']));
+
+DROP POLICY IF EXISTS "Staff read driver cashbox transactions" ON public.driver_cashbox_transactions;
+CREATE POLICY "Staff read driver cashbox transactions" ON public.driver_cashbox_transactions
+  FOR SELECT USING (public.is_staff());
+
+DROP POLICY IF EXISTS "Operators write driver cashbox transactions" ON public.driver_cashbox_transactions;
+CREATE POLICY "Operators write driver cashbox transactions" ON public.driver_cashbox_transactions
   FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']))
   WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']));
 

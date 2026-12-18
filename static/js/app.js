@@ -118,7 +118,7 @@ function shanzaApp() {
     },
 
     transfers: [],
-    transfersFilter: { payment_status: 'needs_action', payment_method: '' },
+    transfersFilter: { search: '', driver_id: '', payment_status: 'needs_action', payment_method: '' },
     paymentAccounts: [],
     showPaymentAccountModal: false,
     paymentAccountForm: {},
@@ -222,6 +222,10 @@ function shanzaApp() {
     showSettlementModal: false,
     settlementForm: {},
     savingSettlement: false,
+    paymentsDriversSearch: '',
+    showCashboxTxModal: false,
+    cashboxTxForm: {},
+    savingCashboxTx: false,
 
     banners: [],
     showBannerModal: false,
@@ -648,7 +652,7 @@ function shanzaApp() {
         if (tab === 'overview') await this.loadDashboard();
         else if (tab === 'reports') await this.loadComprehensiveReport();
         else if (tab === 'orders') await Promise.all([this.loadOrders(), this.loadDrivers().catch(() => {})]);
-        else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts()]);
+        else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts(), this.loadDrivers().catch(() => {})]);
         else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands(), this.loadSuppliers()]);
         else if (tab === 'inventory') await Promise.all([this.loadMovements(), this.loadProducts()]);
         else if (tab === 'categories') await this.loadCategoriesAndBrands();
@@ -1765,9 +1769,17 @@ function shanzaApp() {
       const qs = new URLSearchParams({ page, page_size: 20 });
       if (this.transfersFilter.payment_status) qs.set('payment_status', this.transfersFilter.payment_status);
       if (this.transfersFilter.payment_method) qs.set('payment_method', this.transfersFilter.payment_method);
+      if (this.transfersFilter.search?.trim()) qs.set('search', this.transfersFilter.search.trim());
+      if (this.transfersFilter.driver_id) qs.set('driver_id', this.transfersFilter.driver_id);
       const res = await this.api(`/api/payments/transfers?${qs.toString()}`);
       this.transfers = res.data;
       if (res.pagination) this.transfersPagination = res.pagination;
+    },
+
+    clearTransfersSearch() {
+      this.transfersFilter.search = '';
+      this.transfersFilter.driver_id = '';
+      this.loadTransfers(1);
     },
 
     async deletePaymentAccount(acc) {
@@ -1799,7 +1811,7 @@ function shanzaApp() {
             body: JSON.stringify({ payment_status: 'paid', note: 'تم استلام المبلغ نقداً عند التسليم' }),
           });
           this.showToast('تم تأكيد استلام الدفع عند الاستلام بنجاح');
-          const tasks = [this.loadTransfers(), this.loadOrders(), this.loadDashboard()];
+          const tasks = [this.loadTransfers(), this.loadOrders(), this.loadDashboard(), this.loadDrivers().catch(() => {})];
           if (this.showOrderDrawer && this.selectedOrderDetail?.data?.id === order.id) {
             tasks.push(this.openOrderDrawer(order.id));
           }
@@ -1816,7 +1828,7 @@ function shanzaApp() {
       });
       m.open = false;
       this.showToast(this.lang === 'ar' ? 'تم توثيق قرار مراجعة الدفع' : 'Payment decision saved');
-      const tasks = [this.loadTransfers(), this.loadOrders(), this.loadDashboard()];
+      const tasks = [this.loadTransfers(), this.loadOrders(), this.loadDashboard(), this.loadDrivers().catch(() => {})];
       if (this.showOrderDrawer && this.selectedOrderDetail?.data?.id === m.order.id) {
         tasks.push(this.openOrderDrawer(m.order.id));
       }
@@ -3486,14 +3498,112 @@ function shanzaApp() {
       }
     },
 
+    filteredPaymentDrivers() {
+      const q = String(this.paymentsDriversSearch || '').trim().toLowerCase();
+      const list = this.drivers || [];
+      if (!q) return list;
+      return list.filter((d) => {
+        const hay = `${d.full_name || ''} ${d.phone || ''} ${d.code || ''} ${d.governorate || ''} ${d.district || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    },
+
+    cashboxTxTypeLabel(txType) {
+      const map = {
+        driver_remittance: this.lang === 'ar' ? 'تسديد كاش من الكابتن للإدارة' : 'Cash Remittance (Driver -> Admin)',
+        admin_payout: this.lang === 'ar' ? 'صرف مستحقات من الإدارة للكابتن' : 'Earnings Payout (Admin -> Driver)',
+        settlement_net_deduct: this.lang === 'ar' ? 'تصفية صندوق (مقاصة صافية)' : 'EOD Settlement (Net Deduct)',
+        settlement_gross_handover: this.lang === 'ar' ? 'تصفية صندوق (تسليم كامل الكاش)' : 'EOD Settlement (Gross Handover)',
+      };
+      return map[txType] || txType || '—';
+    },
+
+    async openCashboxTxModal(drv, defaultType = 'driver_remittance') {
+      if (!drv || !drv.id) return;
+      try {
+        const res = await this.api(`/api/drivers/${drv.id}/report`);
+        const cb = res.cashbox || {};
+        const txType = defaultType === 'admin_payout' ? 'admin_payout' : 'driver_remittance';
+        const suggested = txType === 'driver_remittance'
+          ? Number(cb.cashbox_remaining || 0)
+          : Number(cb.owed_to_driver_remaining || 0);
+        this.cashboxTxForm = {
+          driver_id: drv.id,
+          driver_name: res.driver?.full_name || drv.full_name,
+          driver_code: res.driver?.code || drv.code || '',
+          cashbox: cb,
+          tx_type: txType,
+          amount: suggested > 0 ? suggested : '',
+          payment_method: 'cash',
+          payment_reference: '',
+          tx_date: new Date().toISOString().slice(0, 10),
+          notes: '',
+        };
+        this.showCashboxTxModal = true;
+        this.$nextTick(() => lucide.createIcons());
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
+    onCashboxTxTypeChanged() {
+      const cb = this.cashboxTxForm?.cashbox || {};
+      const suggested = this.cashboxTxForm.tx_type === 'driver_remittance'
+        ? Number(cb.cashbox_remaining || 0)
+        : Number(cb.owed_to_driver_remaining || 0);
+      this.cashboxTxForm.amount = suggested > 0 ? suggested : '';
+    },
+
+    async submitCashboxTx() {
+      const f = this.cashboxTxForm;
+      if (!f || !f.driver_id) return;
+      const amt = Number(f.amount || 0);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        this.showToast(this.lang === 'ar' ? 'يرجى إدخال مبلغ صحيح أكبر من صفر' : 'Enter a valid amount greater than 0', 'error');
+        return;
+      }
+      this.savingCashboxTx = true;
+      try {
+        const res = await this.api(`/api/drivers/${f.driver_id}/cashbox/transactions`, {
+          method: 'POST',
+          body: JSON.stringify({
+            tx_type: f.tx_type,
+            amount: amt,
+            payment_method: f.payment_method || 'cash',
+            payment_reference: (f.payment_reference || '').trim() || null,
+            tx_date: f.tx_date || null,
+            notes: (f.notes || '').trim() || null,
+          }),
+        });
+        this.showCashboxTxModal = false;
+        const label = f.tx_type === 'driver_remittance'
+          ? 'تم تسجيل تسديد الكابتن في الصندوق بنجاح'
+          : 'تم تسجيل صرف مستحقات الكابتن بنجاح';
+        this.showToast(`${label} • سند ${res?.data?.reference_no || ''}`);
+        await Promise.all([
+          this.loadDrivers(),
+          this.loadDriverSettlementsHistory().catch(() => {}),
+          this.showDriverReportModal && this.activeDriverReport?.driver?.id === f.driver_id
+            ? this.fetchDriverReport(f.driver_id)
+            : Promise.resolve(),
+        ]);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingCashboxTx = false;
+      }
+    },
+
     async openSettlementModal(drv) {
       if (!drv || !drv.id) return;
       // Fetch fresh live cashbox state before settling
       const res = await this.api(`/api/drivers/${drv.id}/report?settlement_status=unsettled`);
       this.activeDriverReport = res;
       const cb = res.cashbox || {};
-      if (!cb.unsettled_orders_count) {
-        this.showToast(this.lang === 'ar' ? 'لا توجد طلبات موصلة غير مصفّاة في صندوق هذا الموصل حالياً' : 'No unsettled delivered orders', 'warning');
+      const hasOpenOrders = (cb.unsettled_orders_count || 0) > 0;
+      const hasOpenBalance = Number(cb.cashbox_remaining || 0) > 0 || Number(cb.owed_to_driver_remaining || 0) > 0;
+      if (!hasOpenOrders && !hasOpenBalance) {
+        this.showToast(this.lang === 'ar' ? 'لا توجد طلبات غير مصفّاة أو أرصدة مفتوحة في صندوق هذا الكابتن حالياً' : 'No unsettled orders or open cashbox balance', 'warning');
         return;
       }
       const mode = 'net_deduct';
@@ -3504,6 +3614,7 @@ function shanzaApp() {
         driver_code: res.driver?.code || drv.code || '',
         cashbox: cb,
         settlement_mode: mode,
+        pay_driver_earnings_now: false,
         actual_cash_received: expected,
         settlement_date: new Date().toISOString().slice(0, 10),
         notes: '',
@@ -3532,6 +3643,7 @@ function shanzaApp() {
           method: 'POST',
           body: JSON.stringify({
             settlement_mode: f.settlement_mode || 'net_deduct',
+            pay_driver_earnings_now: Boolean(f.pay_driver_earnings_now),
             actual_cash_received: f.actual_cash_received === '' || f.actual_cash_received === null ? null : Number(f.actual_cash_received),
             settlement_date: f.settlement_date || null,
             notes: (f.notes || '').trim() || null,
@@ -3541,7 +3653,8 @@ function shanzaApp() {
         this.showToast(`تمت تصفية الصندوق بنجاح • سند رقم ${res?.data?.reference_no || ''}`);
         await Promise.all([
           this.loadDrivers(),
-          this.loadDriverSettlementsHistory(),
+          this.loadDriverSettlementsHistory().catch(() => {}),
+          this.activeTab === 'payments' ? this.loadTransfers() : Promise.resolve(),
           this.showDriverReportModal ? this.fetchDriverReport(f.driver_id) : Promise.resolve(),
         ]);
       } catch (e) {

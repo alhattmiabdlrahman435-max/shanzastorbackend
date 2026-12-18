@@ -147,6 +147,23 @@ CREATE TABLE IF NOT EXISTS public.driver_settlements (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS public.driver_cashbox_transactions (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  reference_no TEXT UNIQUE NOT NULL,
+  driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE RESTRICT,
+  settlement_id UUID REFERENCES public.driver_settlements(id) ON DELETE SET NULL,
+  tx_type TEXT NOT NULL CHECK (tx_type IN ('driver_remittance', 'admin_payout', 'settlement_net_deduct', 'settlement_gross_handover')),
+  cash_from_driver NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cash_to_driver NUMERIC(12,2) NOT NULL DEFAULT 0,
+  earnings_offset NUMERIC(12,2) NOT NULL DEFAULT 0,
+  payment_method TEXT NOT NULL DEFAULT 'cash',
+  payment_reference TEXT,
+  tx_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  notes TEXT,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS public.products (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   name TEXT NOT NULL,

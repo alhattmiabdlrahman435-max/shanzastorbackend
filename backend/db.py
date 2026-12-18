@@ -200,6 +200,7 @@ class DatabaseManager:
                         SELECT
                           to_regclass('public.delivery_drivers') IS NOT NULL AS has_drivers,
                           to_regclass('public.driver_settlements') IS NOT NULL AS has_settlements,
+                          to_regclass('public.driver_cashbox_transactions') IS NOT NULL AS has_cashbox_tx,
                           EXISTS (
                             SELECT 1 FROM information_schema.columns
                             WHERE table_schema = 'public' AND table_name = 'shipping_zones' AND column_name = 'driver_share_value'
@@ -214,6 +215,7 @@ class DatabaseManager:
                         check
                         and check.get("has_drivers")
                         and check.get("has_settlements")
+                        and check.get("has_cashbox_tx")
                         and check.get("has_zone_split")
                         and check.get("has_order_cols")
                     ):
@@ -268,6 +270,25 @@ class DatabaseManager:
                             CREATE INDEX IF NOT EXISTS idx_driver_settlements_driver_date
                               ON public.driver_settlements(driver_id, settled_at DESC);
 
+                            CREATE TABLE IF NOT EXISTS public.driver_cashbox_transactions (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              reference_no TEXT UNIQUE NOT NULL,
+                              driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE RESTRICT,
+                              settlement_id UUID REFERENCES public.driver_settlements(id) ON DELETE SET NULL,
+                              tx_type TEXT NOT NULL CHECK (tx_type IN ('driver_remittance', 'admin_payout', 'settlement_net_deduct', 'settlement_gross_handover')),
+                              cash_from_driver NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              cash_to_driver NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              earnings_offset NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              payment_method TEXT NOT NULL DEFAULT 'cash',
+                              payment_reference TEXT,
+                              tx_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                              notes TEXT,
+                              created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_driver_cashbox_tx_driver_date
+                              ON public.driver_cashbox_transactions(driver_id, created_at DESC);
+
                             ALTER TABLE public.shipping_zones
                               ADD COLUMN IF NOT EXISTS driver_share_type TEXT NOT NULL DEFAULT 'percentage',
                               ADD COLUMN IF NOT EXISTS driver_share_value NUMERIC(12,2);
@@ -292,6 +313,7 @@ class DatabaseManager:
 
                             ALTER TABLE public.delivery_drivers ENABLE ROW LEVEL SECURITY;
                             ALTER TABLE public.driver_settlements ENABLE ROW LEVEL SECURITY;
+                            ALTER TABLE public.driver_cashbox_transactions ENABLE ROW LEVEL SECURITY;
 
                             DO $$
                             BEGIN
@@ -301,6 +323,9 @@ class DatabaseManager:
                                   FOR SELECT USING (public.is_staff() OR user_id = public.current_actor_id());
                                 DROP POLICY IF EXISTS "Staff read driver settlements" ON public.driver_settlements;
                                 CREATE POLICY "Staff read driver settlements" ON public.driver_settlements
+                                  FOR SELECT USING (public.is_staff());
+                                DROP POLICY IF EXISTS "Staff read driver cashbox transactions" ON public.driver_cashbox_transactions;
+                                CREATE POLICY "Staff read driver cashbox transactions" ON public.driver_cashbox_transactions
                                   FOR SELECT USING (public.is_staff());
                               END IF;
                               IF to_regprocedure('public.has_role(text[])') IS NOT NULL THEN
@@ -312,8 +337,40 @@ class DatabaseManager:
                                 CREATE POLICY "Operators settle driver cashbox" ON public.driver_settlements
                                   FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']))
                                   WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']));
+                                DROP POLICY IF EXISTS "Operators write driver cashbox transactions" ON public.driver_cashbox_transactions;
+                                CREATE POLICY "Operators write driver cashbox transactions" ON public.driver_cashbox_transactions
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']));
                               END IF;
                             END $$;
+
+                            -- Backfill any pre-existing settlements into driver_cashbox_transactions once
+                            INSERT INTO public.driver_cashbox_transactions (
+                              reference_no, driver_id, settlement_id, tx_type,
+                              cash_from_driver, cash_to_driver, earnings_offset,
+                              payment_method, tx_date, notes, created_by, created_at
+                            )
+                            SELECT
+                              'CBX-' || ds.reference_no,
+                              ds.driver_id,
+                              ds.id,
+                              CASE WHEN ds.settlement_mode = 'gross_handover' THEN 'settlement_gross_handover' ELSE 'settlement_net_deduct' END,
+                              CASE WHEN ds.actual_cash_received > 0 THEN ds.actual_cash_received ELSE 0 END,
+                              CASE WHEN ds.actual_cash_received < 0 THEN ABS(ds.actual_cash_received) ELSE 0 END,
+                              CASE
+                                WHEN ds.settlement_mode = 'gross_handover' THEN 0
+                                ELSE LEAST(ds.cod_collected_total, ds.driver_earnings_total)
+                              END,
+                              'cash',
+                              ds.settlement_date,
+                              ds.notes,
+                              ds.settled_by,
+                              ds.settled_at
+                            FROM public.driver_settlements ds
+                            WHERE NOT EXISTS (
+                              SELECT 1 FROM public.driver_cashbox_transactions t WHERE t.settlement_id = ds.id
+                            )
+                            ON CONFLICT (reference_no) DO NOTHING;
 
                             INSERT INTO public.store_settings (key, value)
                             VALUES (
@@ -483,6 +540,7 @@ class DatabaseManager:
             "shipping_zones",
             "delivery_drivers",
             "driver_settlements",
+            "driver_cashbox_transactions",
             "payment_accounts",
             "coupons",
             "coupon_usages",

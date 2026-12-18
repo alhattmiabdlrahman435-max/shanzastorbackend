@@ -30,6 +30,9 @@ CREATE INDEX IF NOT EXISTS idx_orders_driver_unsettled
 CREATE INDEX IF NOT EXISTS idx_driver_settlements_driver_date
   ON public.driver_settlements(driver_id, settled_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_driver_cashbox_tx_driver_date
+  ON public.driver_cashbox_transactions(driver_id, created_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_order_items_order_id
   ON public.order_items(order_id);
 

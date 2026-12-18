@@ -289,7 +289,7 @@ def test_sql_migration_files_completeness_and_integrity() -> None:
     required_tables = [
         "profiles", "addresses", "categories", "brands", "brand_categories", "suppliers", "products",
         "product_variations", "inventory_movements", "wishlist", "cart_items",
-        "shipping_zones", "delivery_drivers", "driver_settlements", "payment_accounts", "coupons", "coupon_usages",
+        "shipping_zones", "delivery_drivers", "driver_settlements", "driver_cashbox_transactions", "payment_accounts", "coupons", "coupon_usages",
         "orders", "order_items", "order_status_history", "reviews", "banners",
         "flash_sales", "flash_sale_items", "support_conversations",
         "chat_messages", "notification_campaigns", "notifications",

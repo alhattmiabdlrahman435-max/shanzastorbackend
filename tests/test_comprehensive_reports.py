@@ -197,7 +197,7 @@ def test_reports_ui_letterhead_print_css_and_csv_export_contracts() -> None:
     assert 'id="printableReportArea"' in html
     assert 'id="reportTrendChart"' in html
     assert "shanza-splash-logo.png" in html
-    assert "20261218_2" in html
+    assert "20261218_3" in html
     assert 'x-show="reportShowSuppliers" class="px-3 py-2 text-start">بيانات المورد</th>' in html
     assert 'id="rep-custom"' in html
     assert 'id="reportUniversalSearchInput"' in html

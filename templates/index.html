@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_2">
-  <script src="/static/js/i18n.js?v=20261218_2"></script>
-  <script src="/static/js/app.js?v=20261218_2"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_3">
+  <script src="/static/js/i18n.js?v=20261218_3"></script>
+  <script src="/static/js/app.js?v=20261218_3"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -2361,16 +2361,16 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">مراجعة الحوالات واستلام الدفع عند الاستلام</h3>
-                <p class="text-xs text-[var(--ts-text-secondary)]">اعتماد أو رفض الحوالات اليمنية، وتأكيد استلام مبالغ طلبات الدفع عند الاستلام</p>
+                <p class="text-xs text-[var(--ts-text-secondary)]">اعتماد أو رفض الحوالات اليمنية، وتأكيد استلام مبالغ طلبات الدفع عند الاستلام ومتابعة حسابات الكباتن</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <select x-model="transfersFilter.payment_method" @change="loadTransfers()"
+                <select x-model="transfersFilter.payment_method" @change="loadTransfers(1)"
                   class="ts-filter-input text-xs">
                   <option value="">كل وسائل الدفع</option>
                   <option value="cash">الدفع عند الاستلام (كاش)</option>
                   <option value="transfers">الحوالات والمحافظ</option>
                 </select>
-                <select x-model="transfersFilter.payment_status" @change="loadTransfers()"
+                <select x-model="transfersFilter.payment_status" @change="loadTransfers(1)"
                   class="ts-filter-input text-xs">
                   <option value="needs_action">بانتظار المراجعة والتحصيل</option>
                   <option value="">كل الحالات</option>
@@ -2383,13 +2383,32 @@
               </div>
             </div>
 
+            <!-- Search & Driver Filter Bar -->
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <div class="relative flex-1 min-w-[230px]">
+                <input type="text" x-model="transfersFilter.search" @keyup.enter="loadTransfers(1)"
+                  placeholder="بحث برقم الطلب، اسم العميل، الهاتف، رقم المرجع، أو الكابتن..."
+                  class="ts-filter-input w-full text-xs">
+              </div>
+              <select x-show="can('drivers.read')" x-model="transfersFilter.driver_id" @change="loadTransfers(1)"
+                class="ts-filter-input text-xs min-w-[170px]">
+                <option value="">كل الكباتن (الموصلين)</option>
+                <template x-for="drv in drivers" :key="drv.id">
+                  <option :value="drv.id" x-text="`${drv.full_name}${drv.code ? ' (' + drv.code + ')' : ''}`"></option>
+                </template>
+              </select>
+              <button type="button" @click="loadTransfers(1)" class="ts-btn-primary text-xs py-2 px-4">بحث</button>
+              <button type="button" x-show="transfersFilter.search || transfersFilter.driver_id"
+                @click="clearTransfersSearch()" class="ts-btn-secondary text-xs py-2 px-3">مسح</button>
+            </div>
+
             <div class="overflow-x-auto rounded-[18px] border border-[var(--ts-border)]">
               <table class="w-full text-start text-xs">
                 <thead class="ts-table-head font-bold">
                   <tr>
                     <th class="px-3 py-3 text-start">الطلب</th>
                     <th class="px-3 py-3 text-start">العميل</th>
-                    <th class="px-3 py-3 text-start">الوسيلة والمرجع</th>
+                    <th class="px-3 py-3 text-start">الوسيلة والمرجع والكابتن</th>
                     <th class="px-3 py-3 text-start">الإيصال</th>
                     <th class="px-3 py-3 text-start">المبلغ</th>
                     <th class="px-3 py-3 text-start">الحالة</th>
@@ -2406,13 +2425,24 @@
                         <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin ts-phone" dir="ltr"
                           x-text="tr.customer_phone || tr.shipping_address?.phone || ''"></p>
                       </td>
-                      <td class="px-3 py-3">
+                      <td class="px-3 py-3 space-y-0.5">
                         <p class="font-bold" x-text="payMethodLabel(tr.payment_method)"></p>
                         <p x-show="tr.payment_method !== 'cash'" class="font-latin text-[var(--ts-text-secondary)]"
                           x-text="`Ref: ${tr.payment_reference || 'غير مرفق'}`"></p>
                         <p x-show="tr.payment_method === 'cash'" class="text-[11px] text-[var(--ts-text-secondary)]">
                           حالة الطلب: <span class="font-bold" x-text="statusMeta(tr.status)[lang]"></span>
                         </p>
+                        <div x-show="tr.driver_full_name || tr.assigned_driver_name" class="flex flex-wrap items-center gap-1 pt-0.5">
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]"
+                            x-text="`الكابتن: ${tr.driver_full_name || tr.assigned_driver_name}`"></span>
+                          <span x-show="tr.payment_method === 'cash' && tr.status !== 'cancelled'"
+                            class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                            :class="tr.driver_settled ? 'bg-emerald-500/15 text-emerald-700' : 'bg-amber-500/15 text-amber-800'"
+                            x-text="tr.driver_settled ? 'مُصفّى ✓' : 'يُورّد لصندوق الكابتن'"></span>
+                          <span x-show="tr.payment_method !== 'cash' && tr.driver_id && Number(tr.driver_delivery_fee || 0) > 0 && tr.status !== 'cancelled'"
+                            class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700"
+                            x-text="`يسأل الإدارة ${formatMoney(tr.driver_delivery_fee)}`"></span>
+                        </div>
                       </td>
                       <td class="px-3 py-3 whitespace-nowrap">
                         <a x-show="tr.receipt_signed_url" :href="tr.receipt_signed_url" target="_blank"
@@ -2426,17 +2456,21 @@
                       </td>
                       <td class="px-3 py-3 text-center">
                         <div x-show="can('payments.verify')" class="flex items-center justify-center gap-1.5 flex-wrap">
-                          <template x-if="tr.payment_method === 'cash' && tr.payment_status === 'pending'">
+                          <template x-if="tr.status === 'cancelled' && tr.payment_status === 'pending'">
+                            <span class="ts-badge ts-badge-error">طلب ملغي</span>
+                          </template>
+                          <template x-if="tr.payment_method === 'cash' && tr.payment_status === 'pending' && tr.status !== 'cancelled'">
                             <button @click="confirmCashPayment(tr)"
                               class="ts-pill-action bg-[var(--ts-success)] text-white font-bold">استلام الدفع عند الاستلام</button>
                           </template>
-                          <template x-if="tr.payment_method !== 'cash' || tr.payment_status !== 'pending'">
+                          <template x-if="(tr.payment_method !== 'cash' || tr.payment_status !== 'pending') && !(tr.status === 'cancelled' && tr.payment_status === 'pending')">
                             <button @click="openVerifyModal(tr, 'paid')"
                               class="ts-pill-action bg-[var(--ts-success)] text-white">اعتماد</button>
                           </template>
                           <button x-show="tr.payment_method !== 'cash'" @click="openVerifyModal(tr, 'failed')"
                             class="ts-pill-action bg-[var(--ts-error)] text-white">رفض</button>
-                          <button @click="openVerifyModal(tr, 'refunded')"
+                          <button x-show="!(tr.status === 'cancelled' && tr.payment_status === 'pending')"
+                            @click="openVerifyModal(tr, 'refunded')"
                             class="ts-pill-action bg-[var(--ts-surface-muted)] text-[var(--ts-text-primary)]">استرداد</button>
                         </div>
                       </td>
@@ -2458,6 +2492,119 @@
                 <button :disabled="transfersPagination.page >= transfersPagination.total_pages"
                   @click="loadTransfers(transfersPagination.page + 1)"
                   class="ts-btn-secondary py-1 px-3 disabled:opacity-40">التالي</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Captain Cash Boxes Review, Remittances & Settlement Card -->
+          <div x-show="can('drivers.read')" class="ts-card p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">مراجعة وتصفية صناديق الكباتن (الموصلين)</h3>
+                <p class="text-xs text-[var(--ts-text-secondary)]">طلبات الكاش تُورَّد لصندوق الكابتن • طلبات الكريمي والمحافظ يصبح الكابتن يسأل الإدارة نسبته من رسوم التوصيل</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input type="text" x-model="paymentsDriversSearch"
+                  placeholder="بحث باسم الكابتن أو الكود أو الهاتف..."
+                  class="ts-filter-input text-xs min-w-[210px]">
+                <button type="button" @click="setActiveTab('drivers')"
+                  class="ts-btn-secondary text-xs">فتح صفحة الكباتن</button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div class="p-3.5 rounded-[16px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">إجمالي الكاش الوارد للصناديق</p>
+                <p class="text-base font-extrabold font-latin text-[var(--ts-text-primary)]"
+                  x-text="formatMoney(driversSummary?.lifetime_cod_in)"></p>
+              </div>
+              <div class="p-3.5 rounded-[16px] bg-emerald-50/60 dark:bg-emerald-900/15 border border-emerald-300/50">
+                <p class="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">إجمالي ما سدّده الكباتن للإدارة</p>
+                <p class="text-base font-extrabold font-latin text-emerald-700 dark:text-emerald-300"
+                  x-text="formatMoney(driversSummary?.total_cash_paid_by_driver)"></p>
+              </div>
+              <div class="p-3.5 rounded-[16px] bg-amber-50/70 dark:bg-amber-900/15 border border-amber-300/60">
+                <p class="text-[11px] font-bold text-amber-800 dark:text-amber-300">المتبقي في صناديق الكباتن حالياً</p>
+                <p class="text-base font-extrabold font-latin text-amber-700 dark:text-amber-300"
+                  x-text="formatMoney(driversSummary?.cashbox_remaining)"></p>
+              </div>
+              <div class="p-3.5 rounded-[16px] bg-[var(--ts-primary-soft)]/70 border border-[var(--ts-primary)]/30">
+                <p class="text-[11px] font-bold text-[var(--ts-primary)]">كم يسأل الكباتن الإدارة حالياً</p>
+                <p class="text-base font-extrabold font-latin text-[var(--ts-primary)]"
+                  x-text="formatMoney(driversSummary?.owed_to_driver_remaining)"></p>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto rounded-[18px] border border-[var(--ts-border)]">
+              <table class="w-full text-start text-xs">
+                <thead class="ts-table-head font-bold">
+                  <tr>
+                    <th class="px-3 py-3 text-start">الكابتن</th>
+                    <th class="px-3 py-3 text-end">الوارد لصندوقه (كاش)</th>
+                    <th class="px-3 py-3 text-end">كم سدّد للإدارة</th>
+                    <th class="px-3 py-3 text-end">المتبقي في صندوقه</th>
+                    <th class="px-3 py-3 text-end">كم يسأل الإدارة</th>
+                    <th class="px-3 py-3 text-end">صافي الحساب النهائي</th>
+                    <th class="px-3 py-3 text-center">مراجعة وتسديد وتصفية</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="d in filteredPaymentDrivers()" :key="d.id">
+                    <tr class="ts-table-row">
+                      <td class="px-3 py-3">
+                        <p class="font-extrabold text-[var(--ts-text-primary)]" x-text="d.full_name"></p>
+                        <p class="text-[10px] text-[var(--ts-text-secondary)] font-latin"
+                          x-text="`${d.code || 'DRV'} • ${d.phone || ''}`"></p>
+                      </td>
+                      <td class="px-3 py-3 text-end font-latin font-bold text-[var(--ts-text-primary)]"
+                        x-text="formatMoney(d.lifetime_cod_in)"></td>
+                      <td class="px-3 py-3 text-end font-latin">
+                        <span class="font-extrabold text-emerald-700" x-text="formatMoney(d.total_cash_paid_by_driver)"></span>
+                        <span x-show="Number(d.total_earnings_offset || 0) > 0"
+                          class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`+ مقاصة: ${formatMoney(d.total_earnings_offset)}`"></span>
+                      </td>
+                      <td class="px-3 py-3 text-end font-latin">
+                        <span class="font-extrabold"
+                          :class="Number(d.cashbox_remaining || 0) > 0 ? 'text-amber-700' : 'text-[var(--ts-text-secondary)]'"
+                          x-text="formatMoney(d.cashbox_remaining)"></span>
+                      </td>
+                      <td class="px-3 py-3 text-end font-latin">
+                        <span class="font-extrabold"
+                          :class="Number(d.owed_to_driver_remaining || 0) > 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]'"
+                          x-text="formatMoney(d.owed_to_driver_remaining)"></span>
+                        <span x-show="Number(d.lifetime_prepaid_earnings || 0) > 0"
+                          class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`كريمي/محافظ: ${formatMoney(d.lifetime_prepaid_earnings)}`"></span>
+                      </td>
+                      <td class="px-3 py-3 text-end font-latin">
+                        <span class="font-extrabold"
+                          :class="Number(d.net_balance_to_admin || 0) > 0 ? 'text-amber-700' : (Number(d.net_balance_to_admin || 0) < 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]')"
+                          x-text="formatMoney(Math.abs(Number(d.net_balance_to_admin || 0)))"></span>
+                        <span class="block text-[10px] font-bold"
+                          :class="Number(d.net_balance_to_admin || 0) > 0 ? 'text-amber-700' : (Number(d.net_balance_to_admin || 0) < 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]')"
+                          x-text="Number(d.net_balance_to_admin || 0) > 0 ? 'يسلّم للإدارة' : (Number(d.net_balance_to_admin || 0) < 0 ? 'يسأل الإدارة' : 'مُصفّى ✓')"></span>
+                      </td>
+                      <td class="px-3 py-3 text-center">
+                        <div class="flex flex-wrap justify-center gap-1.5">
+                          <button type="button" @click="openDriverReport(d)"
+                            class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-bold">مراجعة الصندوق</button>
+                          <button type="button" x-show="can('drivers.settle')"
+                            @click="openCashboxTxModal(d, Number(d.cashbox_remaining || 0) > 0 ? 'driver_remittance' : 'admin_payout')"
+                            class="ts-pill-action bg-emerald-600 text-white font-bold">تسديد / صرف</button>
+                          <button type="button"
+                            x-show="can('drivers.settle') && ((d.unsettled_orders_count || 0) > 0 || Number(d.cashbox_remaining || 0) > 0 || Number(d.owed_to_driver_remaining || 0) > 0)"
+                            @click="openSettlementModal(d)"
+                            class="ts-pill-action bg-amber-500 text-white font-bold">تصفية الصندوق</button>
+                        </div>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <div x-show="!filteredPaymentDrivers().length"
+                class="py-8 text-center text-xs text-[var(--ts-text-secondary)]">
+                لا يوجد كباتن مطابقون للبحث حالياً
               </div>
             </div>
           </div>
@@ -3278,18 +3425,18 @@
                 x-text="`إجمالي رسوم التوصيل: ${formatMoney(driversSummary?.total_shipping_fees)}`"></p>
             </div>
             <div class="ts-card p-4 space-y-1 border border-amber-300/60 bg-amber-50/40 dark:bg-amber-900/10">
-              <p class="text-[11px] font-bold text-amber-800 dark:text-amber-300">رصيد الصناديق المعلّق (COD)</p>
+              <p class="text-[11px] font-bold text-amber-800 dark:text-amber-300">المتبقي في الصناديق (COD)</p>
               <p class="text-xl font-extrabold font-latin text-amber-700 dark:text-amber-300"
-                x-text="formatMoney(driversSummary?.unsettled_cod_cashbox)"></p>
+                x-text="formatMoney(driversSummary?.cashbox_remaining ?? driversSummary?.unsettled_cod_cashbox)"></p>
               <p class="text-[10px] text-amber-700/80 dark:text-amber-300/80"
-                x-text="`${driversSummary?.unsettled_orders_count ?? 0} طلب غير مصفّى بانتظار تسليم آخر اليوم`"></p>
+                x-text="`وارد: ${formatMoney(driversSummary?.lifetime_cod_in)} • سدّد: ${formatMoney(driversSummary?.total_cash_paid_by_driver)}`"></p>
             </div>
             <div class="ts-card p-4 space-y-1">
-              <p class="text-[11px] font-semibold text-emerald-700">مستحقات الموصلين (الفترة)</p>
+              <p class="text-[11px] font-semibold text-emerald-700">كم يسأل الكباتن الإدارة حالياً</p>
               <p class="text-xl font-extrabold font-latin text-emerald-700"
-                x-text="formatMoney(driversSummary?.total_driver_earnings)"></p>
+                x-text="formatMoney(driversSummary?.owed_to_driver_remaining ?? driversSummary?.unsettled_driver_earnings)"></p>
               <p class="text-[10px] text-[var(--ts-text-secondary)]"
-                x-text="`معلّق للصرف/المقاصة: ${formatMoney(driversSummary?.unsettled_driver_earnings)}`"></p>
+                x-text="`مستحقات الفترة: ${formatMoney(driversSummary?.total_driver_earnings)} • صُرف: ${formatMoney(driversSummary?.total_cash_paid_to_driver)}`"></p>
             </div>
             <div class="ts-card p-4 space-y-1">
               <p class="text-[11px] font-semibold text-[var(--ts-primary)]">حصة الإدارة من التوصيل</p>
@@ -3334,10 +3481,10 @@
                     <th class="px-4 py-3 text-start">الهاتف والمنطقة</th>
                     <th class="px-4 py-3 text-start">نظام العمولة</th>
                     <th class="px-4 py-3 text-center">الطلبات الموصلة</th>
-                    <th class="px-4 py-3 text-end">مستحقات الموصل</th>
+                    <th class="px-4 py-3 text-end">كم يسأل الإدارة</th>
                     <th class="px-4 py-3 text-end">حصة الإدارة</th>
-                    <th class="px-4 py-3 text-end">صندوق COD (معلّق)</th>
-                    <th class="px-4 py-3 text-end">صافي التسليم للإدارة</th>
+                    <th class="px-4 py-3 text-end">صندوق الكاش (المتبقي)</th>
+                    <th class="px-4 py-3 text-end">صافي الحساب النهائي</th>
                     <th class="px-4 py-3 text-center">إجراءات</th>
                   </tr>
                 </thead>
@@ -3377,34 +3524,36 @@
                           x-text="`+${d.active_orders_count} قيد التوصيل`"></span>
                       </td>
                       <td class="px-4 py-3 text-end font-latin">
-                        <span class="font-extrabold text-emerald-700" x-text="formatMoney(d.total_driver_earnings)"></span>
-                        <span x-show="Number(d.unsettled_driver_earnings || 0) > 0"
-                          class="block text-[10px] text-[var(--ts-text-secondary)]"
-                          x-text="`معلّق: ${formatMoney(d.unsettled_driver_earnings)}`"></span>
+                        <span class="font-extrabold text-emerald-700" x-text="formatMoney(d.owed_to_driver_remaining ?? d.unsettled_driver_earnings)"></span>
+                        <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`إجمالي: ${formatMoney(d.lifetime_total_earnings ?? d.total_driver_earnings)}${Number(d.lifetime_prepaid_earnings || 0) > 0 ? ' • كريمي/محافظ ' + formatMoney(d.lifetime_prepaid_earnings) : ''}`"></span>
                       </td>
                       <td class="px-4 py-3 text-end font-latin font-bold text-[var(--ts-primary)]"
                         x-text="formatMoney(d.total_platform_share)"></td>
                       <td class="px-4 py-3 text-end font-latin">
                         <span class="font-extrabold"
-                          :class="Number(d.unsettled_cod_cashbox || 0) > 0 ? 'text-amber-700' : 'text-[var(--ts-text-secondary)]'"
-                          x-text="formatMoney(d.unsettled_cod_cashbox)"></span>
-                        <span x-show="(d.unsettled_orders_count || 0) > 0"
-                          class="block text-[10px] text-amber-700"
-                          x-text="`${d.unsettled_cod_orders_count || 0} COD / ${d.unsettled_orders_count || 0} طلب`"></span>
+                          :class="Number(d.cashbox_remaining ?? d.unsettled_cod_cashbox ?? 0) > 0 ? 'text-amber-700' : 'text-[var(--ts-text-secondary)]'"
+                          x-text="formatMoney(d.cashbox_remaining ?? d.unsettled_cod_cashbox)"></span>
+                        <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`وارد: ${formatMoney(d.lifetime_cod_in)} • سدّد: ${formatMoney(d.total_cash_paid_by_driver)}`"></span>
                       </td>
                       <td class="px-4 py-3 text-end font-latin">
                         <span class="font-extrabold"
-                          :class="Number(d.unsettled_net_to_admin || 0) > 0 ? 'text-[var(--ts-primary)]' : (Number(d.unsettled_net_to_admin || 0) < 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]')"
-                          x-text="formatMoney(Math.abs(Number(d.unsettled_net_to_admin || 0)))"></span>
+                          :class="Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0) > 0 ? 'text-[var(--ts-primary)]' : (Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0) < 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]')"
+                          x-text="formatMoney(Math.abs(Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0)))"></span>
                         <span class="block text-[10px]"
-                          :class="Number(d.unsettled_net_to_admin || 0) > 0 ? 'text-amber-700 font-bold' : (Number(d.unsettled_net_to_admin || 0) < 0 ? 'text-emerald-700 font-bold' : 'text-[var(--ts-text-secondary)]')"
-                          x-text="Number(d.unsettled_net_to_admin || 0) > 0 ? 'يسلّم للإدارة' : (Number(d.unsettled_net_to_admin || 0) < 0 ? 'يُصرف للموصل' : 'مُصفّى ✓')"></span>
+                          :class="Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0) > 0 ? 'text-amber-700 font-bold' : (Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0) < 0 ? 'text-emerald-700 font-bold' : 'text-[var(--ts-text-secondary)]')"
+                          x-text="Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0) > 0 ? 'يسلّم للإدارة' : (Number(d.net_balance_to_admin ?? d.unsettled_net_to_admin ?? 0) < 0 ? 'يسأل الإدارة' : 'مُصفّى ✓')"></span>
                       </td>
                       <td class="px-4 py-3 text-center">
                         <div class="flex flex-wrap justify-center gap-1.5">
                           <button type="button" @click="openDriverReport(d)"
                             class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">التقرير والكشف</button>
-                          <button type="button" x-show="can('drivers.settle') && (d.unsettled_orders_count || 0) > 0"
+                          <button type="button" x-show="can('drivers.settle')"
+                            @click="openCashboxTxModal(d, Number(d.cashbox_remaining || 0) > 0 ? 'driver_remittance' : 'admin_payout')"
+                            class="ts-pill-action bg-emerald-600 text-white font-bold">تسديد / صرف</button>
+                          <button type="button"
+                            x-show="can('drivers.settle') && ((d.unsettled_orders_count || 0) > 0 || Number(d.cashbox_remaining || 0) > 0 || Number(d.owed_to_driver_remaining || 0) > 0)"
                             @click="openSettlementModal(d)"
                             class="ts-pill-action bg-amber-500 text-white font-bold">تصفية الصندوق</button>
                           <button type="button" x-show="can('drivers.write')" @click="openDriverModal(d)"
@@ -6984,7 +7133,14 @@
             x-text="`${activeDriverReport?.driver?.code || ''} • ${activeDriverReport?.driver?.phone || ''} • ${vehicleTypeLabel(activeDriverReport?.driver?.vehicle_type)} • ${driverCommissionLabel(activeDriverReport?.driver)}`"></p>
         </div>
         <div class="flex flex-wrap items-center gap-2 no-print">
-          <button type="button" x-show="can('drivers.settle') && (activeDriverReport?.cashbox?.unsettled_orders_count || 0) > 0"
+          <button type="button" x-show="can('drivers.settle') && activeDriverReport?.driver"
+            @click="openCashboxTxModal(activeDriverReport.driver, 'driver_remittance')"
+            class="ts-btn-primary text-xs bg-emerald-600 hover:bg-emerald-700">تسجيل تسديد من الكابتن</button>
+          <button type="button" x-show="can('drivers.settle') && activeDriverReport?.driver"
+            @click="openCashboxTxModal(activeDriverReport.driver, 'admin_payout')"
+            class="ts-btn-secondary text-xs border-emerald-500/40 text-emerald-700">صرف مستحقات للكابتن</button>
+          <button type="button"
+            x-show="can('drivers.settle') && ((activeDriverReport?.cashbox?.unsettled_orders_count || 0) > 0 || Number(activeDriverReport?.cashbox?.cashbox_remaining || 0) > 0 || Number(activeDriverReport?.cashbox?.owed_to_driver_remaining || 0) > 0)"
             @click="openSettlementModal(activeDriverReport.driver)"
             class="ts-btn-primary text-xs bg-amber-600 hover:bg-amber-700">تصفية الصندوق (آخر اليوم)</button>
           <button type="button" @click="exportDriverReportCsv()" class="ts-btn-secondary text-xs">تصدير Excel/CSV</button>
@@ -6994,35 +7150,49 @@
         </div>
       </div>
 
-      <!-- Live Unsettled Cash Box Banner -->
-      <div class="p-4 rounded-[20px] border border-amber-300/70 bg-amber-50/60 dark:bg-amber-900/15 space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="font-extrabold text-amber-900 dark:text-amber-200">ملخص الصندوق الحالي (غير المصفّى — واجب التسليم للإدارة آخر اليوم)</span>
+      <!-- Live Cash Box & Balance Sheet Banner -->
+      <div class="p-4 rounded-[20px] border border-amber-300/70 bg-amber-50/60 dark:bg-amber-900/15 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-extrabold text-amber-900 dark:text-amber-200">ملخص صندوق الكابتن والحساب الجاري (الوارد • المسدّد • المتبقي • كم يسأل الإدارة)</span>
           <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-900 dark:text-amber-200"
-            x-text="`${activeDriverReport?.cashbox?.unsettled_orders_count ?? 0} طلب (${activeDriverReport?.cashbox?.unsettled_cod_orders_count ?? 0} دفع عند الاستلام)`"></span>
+            x-text="`${activeDriverReport?.cashbox?.unsettled_orders_count ?? 0} طلب غير مصفّى (${activeDriverReport?.cashbox?.unsettled_cod_orders_count ?? 0} كاش • ${activeDriverReport?.cashbox?.unsettled_prepaid_orders_count ?? 0} كريمي/محافظ)`"></span>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1">
           <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
-            <span class="text-[10px] text-[var(--ts-text-secondary)] block">إجمالي تحصيل الدفع عند الاستلام (الصندوق)</span>
-            <span class="text-base font-extrabold font-latin text-amber-700"
-              x-text="formatMoney(activeDriverReport?.cashbox?.unsettled_cod_cashbox)"></span>
+            <span class="text-[10px] text-[var(--ts-text-secondary)] block">إجمالي الوارد لصندوقه (طلبات الكاش)</span>
+            <span class="text-base font-extrabold font-latin text-[var(--ts-text-primary)]"
+              x-text="formatMoney(activeDriverReport?.cashbox?.lifetime_cod_in)"></span>
+            <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+              x-text="`${activeDriverReport?.cashbox?.total_cod_orders_count ?? 0} طلب كاش`"></span>
           </div>
           <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
-            <span class="text-[10px] text-[var(--ts-text-secondary)] block">مستحقات الموصل من التوصيل</span>
+            <span class="text-[10px] text-[var(--ts-text-secondary)] block">كم سدّد الكابتن للإدارة</span>
             <span class="text-base font-extrabold font-latin text-emerald-700"
-              x-text="formatMoney(activeDriverReport?.cashbox?.unsettled_driver_earnings)"></span>
+              x-text="formatMoney(activeDriverReport?.cashbox?.total_cash_paid_by_driver)"></span>
+            <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+              x-text="`مقاصة مستحقات: ${formatMoney(activeDriverReport?.cashbox?.total_earnings_offset)}`"></span>
           </div>
-          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
-            <span class="text-[10px] text-[var(--ts-text-secondary)] block">حصة الإدارة من التوصيل</span>
-            <span class="text-base font-extrabold font-latin text-[var(--ts-primary)]"
-              x-text="formatMoney(activeDriverReport?.cashbox?.unsettled_platform_share)"></span>
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-amber-400/60">
+            <span class="text-[10px] font-bold text-amber-800 block">كم في صندوقه حالياً (متبقي)</span>
+            <span class="text-base font-extrabold font-latin text-amber-700"
+              x-text="formatMoney(activeDriverReport?.cashbox?.cashbox_remaining)"></span>
+            <span class="block text-[10px] text-[var(--ts-text-secondary)]">كاش بيد الكابتن لم يُسلَّم بعد</span>
           </div>
-          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-primary)]/40">
-            <span class="text-[10px] text-[var(--ts-text-secondary)] block"
-              x-text="Number(activeDriverReport?.cashbox?.net_handover_to_admin || 0) >= 0 ? 'الصافي المطلوب تسليمه للإدارة (بعد خصم مستحقاته)' : 'الصافي المستحق للموصل من الإدارة'"></span>
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-emerald-400/60">
+            <span class="text-[10px] font-bold text-emerald-800 block">كم يسأل الكابتن الإدارة حالياً</span>
+            <span class="text-base font-extrabold font-latin text-emerald-700"
+              x-text="formatMoney(activeDriverReport?.cashbox?.owed_to_driver_remaining)"></span>
+            <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+              x-text="`منها ${formatMoney(activeDriverReport?.cashbox?.lifetime_prepaid_earnings)} كريمي/محافظ • صُرف ${formatMoney(activeDriverReport?.cashbox?.total_cash_paid_to_driver)}`"></span>
+          </div>
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-primary)]/40 col-span-2 lg:col-span-1">
+            <span class="text-[10px] font-bold text-[var(--ts-text-secondary)] block"
+              x-text="Number(activeDriverReport?.cashbox?.net_balance_to_admin || 0) > 0 ? 'الصافي: الكابتن يسلّم للإدارة' : (Number(activeDriverReport?.cashbox?.net_balance_to_admin || 0) < 0 ? 'الصافي: الكابتن يسأل الإدارة' : 'الحساب النهائي')"></span>
             <span class="text-base font-extrabold font-latin"
-              :class="Number(activeDriverReport?.cashbox?.net_handover_to_admin || 0) >= 0 ? 'text-[var(--ts-primary)]' : 'text-emerald-700'"
-              x-text="formatMoney(Math.abs(Number(activeDriverReport?.cashbox?.net_handover_to_admin || 0)))"></span>
+              :class="Number(activeDriverReport?.cashbox?.net_balance_to_admin || 0) > 0 ? 'text-[var(--ts-primary)]' : (Number(activeDriverReport?.cashbox?.net_balance_to_admin || 0) < 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]')"
+              x-text="Number(activeDriverReport?.cashbox?.net_balance_to_admin || 0) === 0 ? 'مُصفّى ✓' : formatMoney(Math.abs(Number(activeDriverReport?.cashbox?.net_balance_to_admin || 0)))"></span>
+            <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+              x-text="`حصة الإدارة المعلّقة: ${formatMoney(activeDriverReport?.cashbox?.unsettled_platform_share)}`"></span>
           </div>
         </div>
       </div>
@@ -7070,7 +7240,10 @@
                 <td class="px-3 py-2 text-center">
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
                     :class="o.payment_method === 'cash' ? 'bg-amber-500/15 text-amber-800' : 'bg-emerald-500/15 text-emerald-700'"
-                    x-text="o.payment_method === 'cash' ? 'دفع عند الاستلام' : 'مدفوع مسبقاً'"></span>
+                    x-text="payMethodLabel(o.payment_method)"></span>
+                  <span class="block text-[9px] mt-0.5 font-semibold"
+                    :class="o.payment_method === 'cash' ? 'text-amber-700' : 'text-emerald-700'"
+                    x-text="o.payment_method === 'cash' ? 'يُورّد لصندوق الكابتن' : `يسأل الإدارة ${formatMoney(o.driver_delivery_fee)}`"></span>
                 </td>
                 <td class="px-3 py-2 text-end font-latin font-bold" x-text="formatMoney(o.total)"></td>
                 <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(o.shipping_cost)"></td>
@@ -7089,6 +7262,57 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <!-- Cash Box Ledger Transactions (Remittances, Payouts, Settlements) -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <h4 class="font-extrabold text-[var(--ts-text-primary)]">سجل حركات الصندوق والدفعات (التسديدات، صرف المستحقات، والتصفيات)</h4>
+          <span class="text-[11px] text-[var(--ts-text-secondary)]"
+            x-text="`${(activeDriverReport?.transactions || []).length} حركة`"></span>
+        </div>
+        <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+          <table class="w-full text-start">
+            <thead class="ts-table-head font-bold text-[11px]">
+              <tr>
+                <th class="px-3 py-2 text-start">المرجع / التاريخ</th>
+                <th class="px-3 py-2 text-start">نوع الحركة</th>
+                <th class="px-3 py-2 text-start">الوسيلة</th>
+                <th class="px-3 py-2 text-end">سدّد الكابتن للإدارة</th>
+                <th class="px-3 py-2 text-end">صرفت الإدارة للكابتن</th>
+                <th class="px-3 py-2 text-end">مقاصة مستحقات</th>
+                <th class="px-3 py-2 text-start">الموظف / ملاحظات</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="tx in (activeDriverReport?.transactions || [])" :key="tx.id">
+                <tr class="ts-table-row">
+                  <td class="px-3 py-2 font-latin">
+                    <span class="font-bold text-[var(--ts-primary)]" x-text="tx.reference_no"></span>
+                    <span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="tx.tx_date || formatDate(tx.created_at)"></span>
+                  </td>
+                  <td class="px-3 py-2 font-bold" x-text="cashboxTxTypeLabel(tx.tx_type)"></td>
+                  <td class="px-3 py-2 text-[11px]">
+                    <span x-text="payMethodLabel(tx.payment_method)"></span>
+                    <span x-show="tx.payment_reference" class="block font-latin text-[10px] text-[var(--ts-text-secondary)]"
+                      x-text="`Ref: ${tx.payment_reference}`"></span>
+                  </td>
+                  <td class="px-3 py-2 text-end font-latin font-extrabold text-amber-700"
+                    x-text="Number(tx.cash_from_driver || 0) > 0 ? formatMoney(tx.cash_from_driver) : '—'"></td>
+                  <td class="px-3 py-2 text-end font-latin font-extrabold text-emerald-700"
+                    x-text="Number(tx.cash_to_driver || 0) > 0 ? formatMoney(tx.cash_to_driver) : '—'"></td>
+                  <td class="px-3 py-2 text-end font-latin text-[var(--ts-primary)] font-bold"
+                    x-text="Number(tx.earnings_offset || 0) > 0 ? formatMoney(tx.earnings_offset) : '—'"></td>
+                  <td class="px-3 py-2 text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`${tx.created_by_name || '—'}${tx.notes ? ' • ' + tx.notes : ''}`"></td>
+                </tr>
+              </template>
+              <tr x-show="!(activeDriverReport?.transactions || []).length">
+                <td colspan="7" class="px-3 py-6 text-center text-[var(--ts-text-secondary)]">لم تُسجّل أي دفعات أو تسديدات على صندوق هذا الكابتن بعد</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <!-- Settlements History for this Driver -->
@@ -7145,14 +7369,20 @@
             x-text="`${settlementForm.cashbox?.unsettled_orders_count ?? 0} طلب (${settlementForm.cashbox?.unsettled_cod_orders_count ?? 0} COD)`"></span>
         </div>
         <div class="p-3 rounded-[14px] bg-amber-50/70 dark:bg-amber-900/15 border border-amber-300/50">
-          <span class="text-[10px] text-amber-800 block font-bold">إجمالي الصندوق (COD)</span>
+          <span class="text-[10px] text-amber-800 block font-bold">المتبقي في صندوق الكاش (COD)</span>
           <span class="font-latin font-extrabold text-sm text-amber-700"
-            x-text="formatMoney(settlementForm.cashbox?.unsettled_cod_cashbox)"></span>
+            x-text="formatMoney(settlementForm.cashbox?.cashbox_remaining ?? settlementForm.cashbox?.unsettled_cod_cashbox)"></span>
+          <span x-show="Number(settlementForm.cashbox?.total_cash_paid_by_driver || 0) > 0"
+            class="block text-[10px] text-amber-800/80"
+            x-text="`سبق تسديد: ${formatMoney(settlementForm.cashbox?.total_cash_paid_by_driver)}`"></span>
         </div>
         <div class="p-3 rounded-[14px] bg-emerald-50/70 dark:bg-emerald-900/15 border border-emerald-300/50">
-          <span class="text-[10px] text-emerald-800 block font-bold">مستحقات الموصل</span>
+          <span class="text-[10px] text-emerald-800 block font-bold">كم يسأل الكابتن الإدارة حالياً</span>
           <span class="font-latin font-extrabold text-sm text-emerald-700"
-            x-text="formatMoney(settlementForm.cashbox?.unsettled_driver_earnings)"></span>
+            x-text="formatMoney(settlementForm.cashbox?.owed_to_driver_remaining ?? settlementForm.cashbox?.unsettled_driver_earnings)"></span>
+          <span x-show="Number(settlementForm.cashbox?.lifetime_prepaid_earnings || 0) > 0"
+            class="block text-[10px] text-emerald-800/80"
+            x-text="`منها كريمي/محافظ: ${formatMoney(settlementForm.cashbox?.lifetime_prepaid_earnings)}`"></span>
         </div>
         <div class="p-3 rounded-[14px] bg-[var(--ts-primary-soft)]/60 border border-[var(--ts-primary)]/25">
           <span class="text-[10px] text-[var(--ts-primary)] block font-bold">حصة الإدارة من التوصيل</span>
@@ -7182,6 +7412,11 @@
                 x-text="`المبلغ المطلوب تسليمه: ${formatMoney(settlementForm.cashbox?.gross_handover_to_admin)}`"></p>
             </div>
           </label>
+          <label x-show="settlementForm.settlement_mode === 'gross_handover' && Number(settlementForm.cashbox?.owed_to_driver_remaining || 0) > 0"
+            class="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-emerald-50/60 dark:bg-emerald-900/15 border border-emerald-300/50 cursor-pointer font-bold text-emerald-800">
+            <input type="checkbox" x-model="settlementForm.pay_driver_earnings_now" class="accent-emerald-600">
+            <span x-text="`تم صرف مستحقات الكابتن المتبقية (${formatMoney(settlementForm.cashbox?.owed_to_driver_remaining)}) معه الآن`"></span>
+          </label>
         </div>
       </div>
 
@@ -7210,6 +7445,104 @@
         <button type="button" @click="submitDriverSettlement()" :disabled="savingSettlement"
           class="ts-btn-primary disabled:opacity-60"
           x-text="savingSettlement ? 'جاري اعتماد التصفية...' : 'اعتماد وتصفية الصندوق'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Direct Driver Cash Box Remittance / Payout Modal -->
+  <div x-show="showCashboxTxModal" x-cloak
+    class="fixed inset-0 z-[85] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-3">
+        <div>
+          <h3 class="text-base font-extrabold text-[var(--ts-text-primary)]">قيد حركة على صندوق الكابتن (تسديد / صرف)</h3>
+          <p class="text-[11px] text-[var(--ts-text-secondary)]"
+            x-text="`${cashboxTxForm.driver_name || ''} ${cashboxTxForm.driver_code ? '(' + cashboxTxForm.driver_code + ')' : ''}`"></p>
+        </div>
+        <button type="button" @click="showCashboxTxModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <div class="p-3 rounded-[14px] bg-amber-50/70 dark:bg-amber-900/15 border border-amber-300/60">
+          <span class="text-[10px] font-bold text-amber-800 block">كم في صندوقه حالياً (كاش)</span>
+          <span class="font-latin font-extrabold text-sm text-amber-700"
+            x-text="formatMoney(cashboxTxForm.cashbox?.cashbox_remaining)"></span>
+          <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+            x-text="`وارد: ${formatMoney(cashboxTxForm.cashbox?.lifetime_cod_in)} • سدّد: ${formatMoney(cashboxTxForm.cashbox?.total_cash_paid_by_driver)}`"></span>
+        </div>
+        <div class="p-3 rounded-[14px] bg-emerald-50/70 dark:bg-emerald-900/15 border border-emerald-300/60">
+          <span class="text-[10px] font-bold text-emerald-800 block">كم يسأل الكابتن الإدارة حالياً</span>
+          <span class="font-latin font-extrabold text-sm text-emerald-700"
+            x-text="formatMoney(cashboxTxForm.cashbox?.owed_to_driver_remaining)"></span>
+          <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+            x-text="`كريمي/محافظ: ${formatMoney(cashboxTxForm.cashbox?.lifetime_prepaid_earnings)} • صُرف له: ${formatMoney(cashboxTxForm.cashbox?.total_cash_paid_to_driver)}`"></span>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <label class="font-extrabold text-[var(--ts-text-primary)] block">نوع الحركة المالية</label>
+        <div class="grid grid-cols-1 gap-2">
+          <label class="flex items-start gap-2.5 p-3 rounded-[14px] border cursor-pointer transition"
+            :class="cashboxTxForm.tx_type === 'driver_remittance' ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-900/15' : 'border-[var(--ts-border)]'">
+            <input type="radio" value="driver_remittance" x-model="cashboxTxForm.tx_type" @change="onCashboxTxTypeChanged()" class="mt-0.5 accent-amber-600">
+            <div>
+              <p class="font-bold">تسديد / توريد كاش من الكابتن للإدارة</p>
+              <p class="text-[11px] text-[var(--ts-text-secondary)]">استلام دفعة جزئية أو كاملة من الكاش الموجود في صندوق الكابتن</p>
+            </div>
+          </label>
+          <label class="flex items-start gap-2.5 p-3 rounded-[14px] border cursor-pointer transition"
+            :class="cashboxTxForm.tx_type === 'admin_payout' ? 'border-emerald-600 bg-emerald-50/60 dark:bg-emerald-900/15' : 'border-[var(--ts-border)]'">
+            <input type="radio" value="admin_payout" x-model="cashboxTxForm.tx_type" @change="onCashboxTxTypeChanged()" class="mt-0.5 accent-emerald-600">
+            <div>
+              <p class="font-bold">صرف مستحقات التوصيل من الإدارة للكابتن</p>
+              <p class="text-[11px] text-[var(--ts-text-secondary)]">صرف نسبة الكابتن (خصوصاً طلبات الكريمي والمحافظ) نقداً أو بحوالة</p>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="md-field">
+          <input type="number" min="1" step="1" x-model="cashboxTxForm.amount" placeholder=" " class="md-input font-latin">
+          <label class="md-label">المبلغ (ر.ي) *</label>
+        </div>
+        <div class="md-field">
+          <input type="date" x-model="cashboxTxForm.tx_date" placeholder=" " class="md-input font-latin">
+          <label class="md-label">تاريخ الحركة</label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="md-field md-field--static">
+          <select x-model="cashboxTxForm.payment_method" class="md-input">
+            <option value="cash">نقداً (كاش)</option>
+            <option value="kuraimi">بنك الكريمي</option>
+            <option value="one_cash">ون كاش (OneCash)</option>
+            <option value="mfloos">إم فلوس (mFloos)</option>
+            <option value="floosak">فلوسك (Floosak)</option>
+            <option value="jaib">محفظة جيب (Jaib)</option>
+            <option value="jawali">محفظة جوالي (Jawali)</option>
+            <option value="exchange_transfer">حوالة صرافة</option>
+          </select>
+          <label class="md-label">وسيلة التسديد / الصرف</label>
+        </div>
+        <div class="md-field" x-show="cashboxTxForm.payment_method !== 'cash'">
+          <input type="text" x-model="cashboxTxForm.payment_reference" placeholder=" " class="md-input font-latin">
+          <label class="md-label">رقم الحوالة / المرجع (اختياري)</label>
+        </div>
+      </div>
+
+      <div class="md-field">
+        <input type="text" x-model="cashboxTxForm.notes" placeholder=" " class="md-input">
+        <label class="md-label">ملاحظات السند (اختياري)</label>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showCashboxTxModal = false" class="ts-btn-secondary">إلغاء</button>
+        <button type="button" @click="submitCashboxTx()" :disabled="savingCashboxTx"
+          class="ts-btn-primary disabled:opacity-60"
+          x-text="savingCashboxTx ? 'جاري التسجيل...' : (cashboxTxForm.tx_type === 'driver_remittance' ? 'اعتماد تسديد الكابتن' : 'اعتماد صرف المستحقات')"></button>
       </div>
     </div>
   </div>

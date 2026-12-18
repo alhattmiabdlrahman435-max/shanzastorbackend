@@ -41,14 +41,35 @@ def _resolve_receipt_signed_url(raw_url: str | None) -> str | None:
 
 @router.get("/transfers")
 def list_transfers(
+    search: Optional[str] = None,
     payment_status: Optional[str] = None,
     payment_method: Optional[str] = None,
+    driver_id: Optional[str] = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     staff: StaffPrincipal = Depends(require_permission("payments.read")),
 ) -> dict:
+    db.ensure_drivers_schema()
     conditions = ["1=1"]
     params: list[Any] = []
+
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        conditions.append(
+            """(
+              o.order_number ILIKE %s
+              OR o.id::text ILIKE %s
+              OR COALESCE(o.payment_reference, '') ILIKE %s
+              OR COALESCE(p.full_name, '') ILIKE %s
+              OR COALESCE(p.phone, '') ILIKE %s
+              OR COALESCE(o.shipping_address->>'full_name', '') ILIKE %s
+              OR COALESCE(o.shipping_address->>'phone', '') ILIKE %s
+              OR COALESCE(o.assigned_driver_name, '') ILIKE %s
+              OR COALESCE(d.full_name, '') ILIKE %s
+              OR COALESCE(d.code, '') ILIKE %s
+            )"""
+        )
+        params.extend([like] * 10)
 
     if payment_status == "needs_action":
         conditions.append(
@@ -64,9 +85,21 @@ def list_transfers(
         conditions.append("o.payment_method = %s")
         params.append(payment_method)
 
+    if driver_id == "none":
+        conditions.append("o.driver_id IS NULL")
+    elif driver_id and driver_id.strip():
+        conditions.append("o.driver_id = %s")
+        params.append(driver_id.strip())
+
     where_sql = " AND ".join(conditions)
     total_row = db.query_one(
-        f"SELECT COUNT(*)::int AS total FROM public.orders o WHERE {where_sql}",
+        f"""
+        SELECT COUNT(*)::int AS total
+        FROM public.orders o
+        LEFT JOIN public.profiles p ON p.id = o.user_id
+        LEFT JOIN public.delivery_drivers d ON d.id = o.driver_id
+        WHERE {where_sql}
+        """,
         tuple(params),
         actor_id=staff.id,
     )
@@ -76,20 +109,24 @@ def list_transfers(
     rows = db.query(
         f"""
         SELECT
-          o.id, o.order_number, o.total, o.status, o.payment_method, o.payment_status,
+          o.id, o.order_number, o.total, o.shipping_cost, o.status, o.payment_method, o.payment_status,
           o.payment_reference, o.payment_receipt_url, o.payment_verified_at,
+          o.driver_id, o.assigned_driver_name, o.driver_delivery_fee, o.platform_delivery_fee,
+          COALESCE(o.driver_settled, false) AS driver_settled,
           o.created_at, o.shipping_address,
           p.full_name AS customer_name, p.phone AS customer_phone,
-          vp.full_name AS verified_by_name
+          vp.full_name AS verified_by_name,
+          d.code AS driver_code, d.full_name AS driver_full_name, d.phone AS driver_phone
         FROM public.orders o
         LEFT JOIN public.profiles p ON p.id = o.user_id
         LEFT JOIN public.profiles vp ON vp.id = o.payment_verified_by
+        LEFT JOIN public.delivery_drivers d ON d.id = o.driver_id
         WHERE {where_sql}
         ORDER BY
           CASE
             WHEN o.payment_status = 'awaiting_verification' THEN 1
             WHEN o.payment_method = 'cash' AND o.payment_status = 'pending' AND o.status = 'delivered' THEN 2
-            WHEN o.payment_status = 'pending' THEN 3
+            WHEN o.payment_status = 'pending' AND o.status <> 'cancelled' THEN 3
             ELSE 4
           END,
           o.created_at DESC
