@@ -254,6 +254,9 @@ function shanzaApp() {
     driversFromDate: '',
     driversToDate: '',
     cashboxStatusFilter: 'all',
+    selectedCashboxDriverId: '',
+    cashboxDriverLookupQuery: '',
+    cashboxDriverDropdownOpen: false,
     driverSettlementsHistory: [],
     showDriverModal: false,
     driverForm: {},
@@ -3917,8 +3920,13 @@ function shanzaApp() {
     filteredCashboxDrivers() {
       const list = this.drivers || [];
       const mode = this.cashboxStatusFilter || 'all';
-      if (mode === 'all') return list;
+      const q = String(this.driversSearch || '').trim().toLowerCase();
       return list.filter((d) => {
+        if (q) {
+          const hay = `${d.full_name || ''} ${d.phone || ''} ${d.code || ''} ${d.governorate || ''} ${d.district || ''} ${d.vehicle_plate || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (mode === 'all') return true;
         const cashRem = Number(d.cashbox_remaining ?? d.unsettled_cod_cashbox ?? 0);
         const owedRem = Number(d.owed_to_driver_remaining ?? d.unsettled_driver_earnings ?? 0);
         const anom = Boolean(d.has_overpayment_anomaly);
@@ -3928,6 +3936,84 @@ function shanzaApp() {
         if (mode === 'settled') return !anom && cashRem === 0 && owedRem === 0;
         return true;
       });
+    },
+
+    cashboxDriverLookupMatches() {
+      const list = this.drivers || [];
+      const q = String(this.cashboxDriverLookupQuery || '').trim().toLowerCase();
+      if (!q) return list.slice(0, 12);
+      return list.filter((d) => {
+        const hay = `${d.full_name || ''} ${d.phone || ''} ${d.code || ''} ${d.governorate || ''} ${d.district || ''}`.toLowerCase();
+        return hay.includes(q);
+      }).slice(0, 12);
+    },
+
+    async selectCashboxDriver(drv) {
+      if (!drv || !drv.id) return;
+      this.selectedCashboxDriverId = drv.id;
+      this.cashboxDriverLookupQuery = '';
+      this.cashboxDriverDropdownOpen = false;
+      this.driverReportFromDate = this.driversFromDate || '';
+      this.driverReportToDate = this.driversToDate || '';
+      this.driverReportSettlementStatus = 'all';
+      await this.fetchDriverReport(drv.id);
+    },
+
+    clearSelectedCashboxDriver() {
+      this.selectedCashboxDriverId = '';
+      this.cashboxDriverLookupQuery = '';
+      this.cashboxDriverDropdownOpen = false;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async submitCashboxDriverLookup() {
+      const q = String(this.cashboxDriverLookupQuery || '').trim().toLowerCase();
+      const matches = this.cashboxDriverLookupMatches();
+      if (!matches.length) {
+        this.showToast(this.lang === 'ar' ? 'لا يوجد مندوب مطابق للبحث' : 'No matching driver found', 'warning');
+        return;
+      }
+      const exact = matches.find((d) =>
+        String(d.phone || '').trim().toLowerCase() === q
+        || String(d.code || '').trim().toLowerCase() === q
+        || String(d.full_name || '').trim().toLowerCase() === q
+      );
+      await this.selectCashboxDriver(exact || matches[0]);
+    },
+
+    async openDriverCashboxPage(drv) {
+      if (!drv || !drv.id) return;
+      await this.setActiveTab('driver_cashboxes');
+      await this.selectCashboxDriver(drv);
+    },
+
+    printSelectedDriverCashbox() {
+      const sec = document.getElementById('singleDriverCashboxWorkspace');
+      if (!sec || !this.activeDriverReport?.driver) {
+        this.showToast('اختر مندوباً أولاً لطباعة كشف صندوقه', 'warning');
+        return;
+      }
+      const thermalStyle = document.getElementById('thermalPagePrintStyle');
+      if (thermalStyle) thermalStyle.remove();
+      let reportStyle = document.getElementById('reportPagePrintStyle');
+      if (!reportStyle) {
+        reportStyle = document.createElement('style');
+        reportStyle.id = 'reportPagePrintStyle';
+        document.head.appendChild(reportStyle);
+      }
+      reportStyle.innerHTML = `@page { size: A4 portrait !important; margin: 10mm !important; }`;
+      document.querySelectorAll('.a4-print-section-active').forEach((el) => el.classList.remove('a4-print-section-active'));
+      sec.classList.add('a4-print-section-active');
+      document.body.classList.add('printing-a4-report');
+      const cleanup = () => {
+        document.body.classList.remove('printing-a4-report');
+        sec.classList.remove('a4-print-section-active');
+      };
+      window.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 1200);
+      }, 120);
     },
 
     setDriversQuickRange(range) {
@@ -4177,7 +4263,7 @@ function shanzaApp() {
         await Promise.all([
           this.loadDrivers(),
           this.loadDriverSettlementsHistory().catch(() => {}),
-          this.showDriverReportModal && this.activeDriverReport?.driver?.id === f.driver_id
+          (this.showDriverReportModal || this.selectedCashboxDriverId === f.driver_id) && this.activeDriverReport?.driver?.id === f.driver_id
             ? this.fetchDriverReport(f.driver_id)
             : Promise.resolve(),
         ]);
@@ -4249,7 +4335,9 @@ function shanzaApp() {
           this.loadDrivers(),
           this.loadDriverSettlementsHistory().catch(() => {}),
           this.activeTab === 'payments' ? this.loadTransfers() : Promise.resolve(),
-          this.showDriverReportModal ? this.fetchDriverReport(f.driver_id) : Promise.resolve(),
+          (this.showDriverReportModal || this.selectedCashboxDriverId === f.driver_id)
+            ? this.fetchDriverReport(f.driver_id)
+            : Promise.resolve(),
         ]);
       } catch (e) {
         this.showToast(e.message, 'error');

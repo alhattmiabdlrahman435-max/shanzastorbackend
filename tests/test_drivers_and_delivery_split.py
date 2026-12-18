@@ -96,7 +96,11 @@ def test_drivers_ui_and_assets_contracts() -> None:
     root = client.get("/")
     assert root.status_code == 200
     html = root.text
-    assert "/static/js/app.js?v=20261218_9" in html
+    assert "/static/js/app.js?v=20261218_10" in html
+    assert 'id="cashboxDriverLookupInput"' in html
+    assert 'id="singleDriverCashboxWorkspace"' in html
+    assert "selectCashboxDriver(" in html
+    assert "openDriverCashboxPage(" in html
     assert "availableGovernorates(driverForm.governorate)" in html
     assert "availableDistrictsFor(driverForm.governorate, driverForm.district)" in html
     assert "setActiveTab('drivers')" in html
