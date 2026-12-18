@@ -476,6 +476,20 @@ body {
   background-color: var(--ts-surface-secondary);
 }
 
+.ts-nav-group-btn:focus {
+  outline: none;
+}
+
+.ts-nav-group-btn:focus-visible,
+.ts-nav-subitem:focus-visible {
+  outline: 2px solid var(--ts-primary);
+  outline-offset: 1px;
+}
+
+.ts-nav-subitem:focus {
+  outline: none;
+}
+
 .ts-nav-group-btn.ts-nav-group-has-active {
   background-color: var(--ts-primary-soft);
   border-color: var(--ts-active-lens-border);

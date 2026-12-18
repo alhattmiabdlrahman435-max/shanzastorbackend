@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_6">
-  <script src="/static/js/i18n.js?v=20261218_6"></script>
-  <script src="/static/js/app.js?v=20261218_6"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_7">
+  <script src="/static/js/i18n.js?v=20261218_7"></script>
+  <script src="/static/js/app.js?v=20261218_7"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -381,7 +381,7 @@
             <span x-show="!sidebarGroups.orders && (dashboardData.badges?.pending_orders || 0) > 0"
               class="ts-badge ts-badge-warning !py-0.5 !px-2 !text-[10px]"
               x-text="dashboardData.badges?.pending_orders"></span>
-            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.orders ? 'is-open' : ''"></i>
+            <svg class="ts-nav-chevron" :class="sidebarGroups.orders ? 'is-open' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div x-show="sidebarGroups.orders" x-transition.opacity.duration.150ms class="ts-nav-submenu">
             <button x-show="can('orders.read')" @click="setActiveTab('orders')"
@@ -413,7 +413,7 @@
             <span x-show="!sidebarGroups.products && (dashboardData.badges?.low_stock_count || 0) > 0"
               class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
               x-text="dashboardData.badges?.low_stock_count"></span>
-            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.products ? 'is-open' : ''"></i>
+            <svg class="ts-nav-chevron" :class="sidebarGroups.products ? 'is-open' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div x-show="sidebarGroups.products" x-transition.opacity.duration.150ms class="ts-nav-submenu">
             <button x-show="can('catalog.read')" @click="setActiveTab('products')"
@@ -463,7 +463,7 @@
             <span x-show="!sidebarGroups.finance && (dashboardData.badges?.awaiting_verification || 0) > 0"
               class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
               x-text="dashboardData.badges?.awaiting_verification"></span>
-            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.finance ? 'is-open' : ''"></i>
+            <svg class="ts-nav-chevron" :class="sidebarGroups.finance ? 'is-open' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div x-show="sidebarGroups.finance" x-transition.opacity.duration.150ms class="ts-nav-submenu">
             <button x-show="can('finance.read')" @click="setActiveTab('finance')"
@@ -513,7 +513,7 @@
             class="ts-nav-group-btn">
             <span class="ts-nav-group-icon"><i data-lucide="megaphone" class="w-4 h-4"></i></span>
             <span class="flex-1 text-start" x-text="lang === 'ar' ? 'التسويق والإشعارات' : 'Marketing'"></span>
-            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.marketing ? 'is-open' : ''"></i>
+            <svg class="ts-nav-chevron" :class="sidebarGroups.marketing ? 'is-open' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div x-show="sidebarGroups.marketing" x-transition.opacity.duration.150ms class="ts-nav-submenu">
             <button x-show="can('marketing.read')" @click="setActiveTab('banners')"
@@ -560,7 +560,7 @@
             <span x-show="!sidebarGroups.crm && (dashboardData.badges?.unread_chats || 0) > 0"
               class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
               x-text="dashboardData.badges?.unread_chats"></span>
-            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.crm ? 'is-open' : ''"></i>
+            <svg class="ts-nav-chevron" :class="sidebarGroups.crm ? 'is-open' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div x-show="sidebarGroups.crm" x-transition.opacity.duration.150ms class="ts-nav-submenu">
             <button x-show="can('customers.read')" @click="setActiveTab('customers')"
