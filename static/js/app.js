@@ -240,6 +240,7 @@ function shanzaApp() {
     loadingSupplierItems: false,
 
     shippingZones: [],
+    allActiveShippingZones: [],
     zonesSearch: '',
     showZoneModal: false,
     zoneForm: {},
@@ -588,6 +589,63 @@ function shanzaApp() {
       return I18N.YEMEN_GOVERNORATES;
     },
 
+    availableGovernorates(includeCurrent = '') {
+      const src = (this.allActiveShippingZones && this.allActiveShippingZones.length)
+        ? this.allActiveShippingZones
+        : (this.shippingZones || []).filter((z) => z && z.is_active !== false);
+      const seen = new Set();
+      const out = [];
+      for (const z of src) {
+        const g = String(z.governorate || '').trim();
+        if (g && !seen.has(g)) {
+          seen.add(g);
+          out.push(g);
+        }
+      }
+      const cur = String(includeCurrent || '').trim();
+      if (cur && !seen.has(cur)) {
+        out.push(cur);
+      }
+      return out;
+    },
+
+    availableDistrictsFor(governorate, includeCurrent = '') {
+      const targetGov = String(governorate || '').trim();
+      if (!targetGov) return [];
+      const src = (this.allActiveShippingZones && this.allActiveShippingZones.length)
+        ? this.allActiveShippingZones
+        : (this.shippingZones || []).filter((z) => z && z.is_active !== false);
+      const seen = new Set();
+      const out = [];
+      for (const z of src) {
+        if (String(z.governorate || '').trim() !== targetGov) continue;
+        const d = String(z.district || '').trim();
+        if (d && !seen.has(d)) {
+          seen.add(d);
+          out.push(d);
+        }
+      }
+      const cur = String(includeCurrent || '').trim();
+      if (cur && !seen.has(cur)) {
+        out.push(cur);
+      }
+      return out;
+    },
+
+    async loadAvailableZones() {
+      try {
+        const res = await this.api('/api/shipping/zones');
+        const rows = res.data || [];
+        this.allActiveShippingZones = rows.filter((z) => z && z.is_active !== false);
+        if (!this.shippingZones.length) {
+          this.shippingZones = rows;
+        }
+        if (res.default_split) {
+          this.deliverySplitPolicy = { ...res.default_split };
+        }
+      } catch (_) {}
+    },
+
     showToast(message, type = 'success') {
       this.toast = { visible: true, message, type };
       clearTimeout(this._toastTimer);
@@ -682,6 +740,7 @@ function shanzaApp() {
         this.loadDashboard(),
         this.loadCategoriesAndBrands(),
         this.loadSuppliers(),
+        this.loadAvailableZones(),
         this.loadDrivers().catch(() => {}),
         this.api('/api/settings').then((r) => { this.storeSettings = r.data || []; }).catch(() => {}),
       ]);
@@ -2004,6 +2063,14 @@ function shanzaApp() {
     openManualOrderModal() {
       this.manualMapSearch = '';
       this.manualMapSearchResults = [];
+      const avail = this.availableGovernorates();
+      if (avail.length && !avail.includes(this.manualOrderForm.governorate)) {
+        this.manualOrderForm.governorate = avail[0];
+        this.manualOrderForm.district = '';
+      }
+      if (!this.allActiveShippingZones.length) {
+        this.loadAvailableZones();
+      }
       this.showManualOrderModal = true;
       this.$nextTick(() => {
         lucide.createIcons();
@@ -3612,6 +3679,9 @@ function shanzaApp() {
       const qs = this.zonesSearch ? `?search=${encodeURIComponent(this.zonesSearch)}` : '';
       const res = await this.api(`/api/shipping/zones${qs}`);
       this.shippingZones = res.data;
+      if (!this.zonesSearch) {
+        this.allActiveShippingZones = (res.data || []).filter((z) => z && z.is_active !== false);
+      }
       if (res.default_split) {
         this.deliverySplitPolicy = { ...res.default_split };
       }
@@ -3884,6 +3954,10 @@ function shanzaApp() {
 
     openDriverModal(drv = null) {
       this.driverFormError = '';
+      if (!this.allActiveShippingZones.length) {
+        this.loadAvailableZones();
+      }
+      const availGovs = this.availableGovernorates();
       if (drv) {
         this.driverForm = {
           ...drv,
@@ -3900,7 +3974,7 @@ function shanzaApp() {
           national_id: '',
           vehicle_type: 'motorcycle',
           vehicle_plate: '',
-          governorate: 'صنعاء',
+          governorate: availGovs[0] || '',
           district: '',
           address: '',
           commission_mode: 'inherit',

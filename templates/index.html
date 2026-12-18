@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_8">
-  <script src="/static/js/i18n.js?v=20261218_8"></script>
-  <script src="/static/js/app.js?v=20261218_8"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_9">
+  <script src="/static/js/i18n.js?v=20261218_9"></script>
+  <script src="/static/js/app.js?v=20261218_9"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -4018,8 +4018,8 @@
                 placeholder="بحث باسم المندوب أو الهاتف أو الكود أو رقم اللوحة..."
                 class="ts-filter-input flex-1 min-w-[220px]">
               <select x-model="driversGovernorateFilter" @change="loadDriversTab()" class="ts-filter-input">
-                <option value="">جميع المحافظات</option>
-                <template x-for="g in governorates()" :key="g">
+                <option value="">جميع المحافظات المتوفرة</option>
+                <template x-for="g in availableGovernorates(driversGovernorateFilter)" :key="g">
                   <option :value="g" x-text="g"></option>
                 </template>
               </select>
@@ -4173,8 +4173,8 @@
                 <option value="anomaly">تنبيهات محاسبية فقط</option>
               </select>
               <select x-model="driversGovernorateFilter" @change="loadDriversTab()" class="ts-filter-input">
-                <option value="">جميع المحافظات</option>
-                <template x-for="g in governorates()" :key="g">
+                <option value="">جميع المحافظات المتوفرة</option>
+                <template x-for="g in availableGovernorates(driversGovernorateFilter)" :key="g">
                   <option :value="g" x-text="g"></option>
                 </template>
               </select>
@@ -4714,8 +4714,8 @@
               </div>
               <div x-show="campaignForm.target_audience === 'governorate'" class="md-field md-field--static">
                 <select x-model="campaignForm.target_value" class="md-input">
-                  <option value="">اختر المحافظة...</option>
-                  <template x-for="g in governorates()" :key="g">
+                  <option value="">اختر المحافظة المتوفرة...</option>
+                  <template x-for="g in availableGovernorates(campaignForm.target_value)" :key="g">
                     <option :value="g" x-text="g"></option>
                   </template>
                 </select>
@@ -5367,8 +5367,8 @@
                     <div x-show="inAppForm.target_audience === 'governorate'"
                       class="md-field md-field--static sm:col-span-2">
                       <select x-model="inAppForm.target_value" class="md-input">
-                        <option value="" x-text="lang === 'ar' ? 'اختر المحافظة...' : 'Select governorate...'"></option>
-                        <template x-for="g in governorates()" :key="g">
+                        <option value="" x-text="lang === 'ar' ? 'اختر المحافظة المتوفرة...' : 'Select available governorate...'"></option>
+                        <template x-for="g in availableGovernorates(inAppForm.target_value)" :key="g">
                           <option :value="g" x-text="g"></option>
                         </template>
                       </select>
@@ -6852,21 +6852,26 @@
           <label class="md-label">رقم الجوال *</label>
         </div>
         <div class="md-field md-field--static">
-          <select x-model="manualOrderForm.governorate" @change="onManualOrderGovernorateChange()" class="md-input">
-            <template x-for="g in governorates()" :key="g">
+          <select x-model="manualOrderForm.governorate" @change="manualOrderForm.district = ''; onManualOrderGovernorateChange()" class="md-input">
+            <template x-for="g in availableGovernorates(manualOrderForm.governorate)" :key="g">
               <option :value="g" x-text="g"></option>
             </template>
           </select>
-          <label class="md-label">المحافظة</label>
+          <label class="md-label">المحافظة (المناطق المتوفرة)</label>
         </div>
-        <div class="md-field">
-          <input type="text" x-model="manualOrderForm.district" list="manualDistrictSuggestions" placeholder=" " class="md-input">
+        <div class="md-field" :class="availableDistrictsFor(manualOrderForm.governorate, manualOrderForm.district).length ? 'md-field--static' : ''">
+          <template x-if="availableDistrictsFor(manualOrderForm.governorate, manualOrderForm.district).length">
+            <select x-model="manualOrderForm.district" class="md-input">
+              <option value="">كافة المديريات المتوفرة</option>
+              <template x-for="d in availableDistrictsFor(manualOrderForm.governorate, manualOrderForm.district)" :key="d">
+                <option :value="d" x-text="d"></option>
+              </template>
+            </select>
+          </template>
+          <template x-if="!availableDistrictsFor(manualOrderForm.governorate, manualOrderForm.district).length">
+            <input type="text" x-model="manualOrderForm.district" placeholder=" " class="md-input">
+          </template>
           <label class="md-label">المديرية / المنطقة</label>
-          <datalist id="manualDistrictSuggestions">
-            <template x-for="d in suggestedDistrictsFor(manualOrderForm.governorate)" :key="d">
-              <option :value="d"></option>
-            </template>
-          </datalist>
         </div>
         <div class="md-field">
           <input type="text" x-model="manualOrderForm.address_line1" placeholder=" " class="md-input">
@@ -7774,16 +7779,26 @@
           <label class="md-label">رقم اللوحة (اختياري)</label>
         </div>
         <div class="md-field md-field--static">
-          <select x-model="driverForm.governorate" class="md-input">
-            <option value="">اختر المحافظة</option>
-            <template x-for="g in governorates()" :key="g">
+          <select x-model="driverForm.governorate" @change="driverForm.district = ''" class="md-input">
+            <option value="">اختر المحافظة المتوفرة</option>
+            <template x-for="g in availableGovernorates(driverForm.governorate)" :key="g">
               <option :value="g" x-text="g"></option>
             </template>
           </select>
           <label class="md-label">المحافظة / نطاق العمل</label>
         </div>
-        <div class="md-field">
-          <input type="text" x-model="driverForm.district" placeholder=" " class="md-input">
+        <div class="md-field" :class="availableDistrictsFor(driverForm.governorate, driverForm.district).length ? 'md-field--static' : ''">
+          <template x-if="availableDistrictsFor(driverForm.governorate, driverForm.district).length">
+            <select x-model="driverForm.district" class="md-input">
+              <option value="">كافة المديريات المتوفرة (اختياري)</option>
+              <template x-for="d in availableDistrictsFor(driverForm.governorate, driverForm.district)" :key="d">
+                <option :value="d" x-text="d"></option>
+              </template>
+            </select>
+          </template>
+          <template x-if="!availableDistrictsFor(driverForm.governorate, driverForm.district).length">
+            <input type="text" x-model="driverForm.district" placeholder=" " class="md-input">
+          </template>
           <label class="md-label">المديرية / الحي (اختياري)</label>
         </div>
       </div>
