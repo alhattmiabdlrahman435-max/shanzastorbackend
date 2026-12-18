@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_5">
-  <script src="/static/js/i18n.js?v=20261218_5"></script>
-  <script src="/static/js/app.js?v=20261218_5"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_6">
+  <script src="/static/js/i18n.js?v=20261218_6"></script>
+  <script src="/static/js/app.js?v=20261218_6"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -359,211 +359,244 @@
         </div>
       </div>
 
-      <!-- Navigation List (Organized by Department: Overview, Orders, Products, Finance, Captains, Marketing/Ads/Notifications, CRM/Customers, System) -->
-      <nav id="sidebarNav" class="flex-1 px-3 py-4 space-y-1 overflow-y-auto text-xs">
+      <!-- World-Class Collapsible Departmental Sidebar -->
+      <nav id="sidebarNav" class="flex-1 px-3 py-3.5 space-y-1.5 overflow-y-auto text-xs">
+
         <!-- 1. الرئيسية -->
         <button x-show="can('dashboard.read')" @click="setActiveTab('overview')"
-          :class="activeTab === 'overview' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('overview')"></span>
+          :class="activeTab === 'overview' ? 'ts-nav-group-has-active' : ''"
+          class="ts-nav-group-btn">
+          <span class="ts-nav-group-icon"><i data-lucide="layout-dashboard" class="w-4 h-4"></i></span>
+          <span class="flex-1 text-start" x-text="t('overview')"></span>
         </button>
 
-        <!-- 2. الطلبات وكل ما يخصها -->
-        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="shopping-bag" class="w-3 h-3 text-[var(--ts-primary)]"></i>
-          <span x-text="lang === 'ar' ? 'الطلبات وكل ما يخصها' : 'Orders & Logistics'"></span>
+        <!-- 2. الطلبات (قائمة منسدلة) -->
+        <div x-show="can('orders.read') || can('shipping.read')" class="ts-nav-group">
+          <button type="button" @click="toggleSidebarGroup('orders')"
+            :aria-expanded="sidebarGroups.orders"
+            :class="isSidebarGroupActive('orders') ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="shopping-bag" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'الطلبات' : 'Orders'"></span>
+            <span x-show="!sidebarGroups.orders && (dashboardData.badges?.pending_orders || 0) > 0"
+              class="ts-badge ts-badge-warning !py-0.5 !px-2 !text-[10px]"
+              x-text="dashboardData.badges?.pending_orders"></span>
+            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.orders ? 'is-open' : ''"></i>
+          </button>
+          <div x-show="sidebarGroups.orders" x-transition.opacity.duration.150ms class="ts-nav-submenu">
+            <button x-show="can('orders.read')" @click="setActiveTab('orders')"
+              :class="activeTab === 'orders' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="clipboard-list" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('orders')"></span>
+              <span x-show="(dashboardData.badges?.pending_orders || 0) > 0"
+                class="ts-badge ts-badge-warning !py-0.5 !px-2 !text-[10px]"
+                x-text="dashboardData.badges?.pending_orders"></span>
+            </button>
+            <button x-show="can('shipping.read')" @click="setActiveTab('shipping')"
+              :class="activeTab === 'shipping' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="truck" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('shipping')"></span>
+            </button>
+          </div>
         </div>
 
-        <button x-show="can('orders.read')" @click="setActiveTab('orders')"
-          :class="activeTab === 'orders' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="shopping-bag" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('orders')"></span>
-          <span x-show="(dashboardData.badges?.pending_orders || 0) > 0" class="ts-badge ts-badge-warning"
-            x-text="dashboardData.badges?.pending_orders"></span>
-        </button>
-
-        <button x-show="can('shipping.read')" @click="setActiveTab('shipping')"
-          :class="activeTab === 'shipping' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="truck" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('shipping')"></span>
-        </button>
-
-        <!-- 3. المنتجات وكل ما يخصها -->
-        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="package" class="w-3 h-3 text-[var(--ts-primary)]"></i>
-          <span x-text="lang === 'ar' ? 'المنتجات وكل ما يخصها' : 'Products & Inventory'"></span>
+        <!-- 3. المنتجات (قائمة منسدلة) -->
+        <div x-show="can('catalog.read') || can('inventory.read')" class="ts-nav-group">
+          <button type="button" @click="toggleSidebarGroup('products')"
+            :aria-expanded="sidebarGroups.products"
+            :class="isSidebarGroupActive('products') ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="package" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'المنتجات' : 'Catalog'"></span>
+            <span x-show="!sidebarGroups.products && (dashboardData.badges?.low_stock_count || 0) > 0"
+              class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
+              x-text="dashboardData.badges?.low_stock_count"></span>
+            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.products ? 'is-open' : ''"></i>
+          </button>
+          <div x-show="sidebarGroups.products" x-transition.opacity.duration.150ms class="ts-nav-submenu">
+            <button x-show="can('catalog.read')" @click="setActiveTab('products')"
+              :class="activeTab === 'products' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="package" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('products')"></span>
+            </button>
+            <button x-show="can('catalog.read')" @click="setActiveTab('categories')"
+              :class="activeTab === 'categories' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="tags" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('categories')"></span>
+            </button>
+            <button x-show="can('inventory.read')" @click="setActiveTab('inventory')"
+              :class="activeTab === 'inventory' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="boxes" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('inventory')"></span>
+              <span x-show="(dashboardData.badges?.low_stock_count || 0) > 0"
+                class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
+                x-text="dashboardData.badges?.low_stock_count"></span>
+            </button>
+            <button x-show="can('catalog.read')" @click="setActiveTab('suppliers')"
+              :class="activeTab === 'suppliers' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="building-2" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('suppliers')"></span>
+            </button>
+            <button x-show="can('catalog.read')" @click="setActiveTab('supplier_products')"
+              :class="activeTab === 'supplier_products' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="layers" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('supplier_products')"></span>
+            </button>
+          </div>
         </div>
 
-        <button x-show="can('catalog.read')" @click="setActiveTab('products')"
-          :class="activeTab === 'products' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="package" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('products')"></span>
-        </button>
-
-        <button x-show="can('catalog.read')" @click="setActiveTab('categories')"
-          :class="activeTab === 'categories' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="tags" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('categories')"></span>
-        </button>
-
-        <button x-show="can('inventory.read')" @click="setActiveTab('inventory')"
-          :class="activeTab === 'inventory' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="boxes" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('inventory')"></span>
-          <span x-show="(dashboardData.badges?.low_stock_count || 0) > 0" class="ts-badge ts-badge-error"
-            x-text="dashboardData.badges?.low_stock_count"></span>
-        </button>
-
-        <button x-show="can('catalog.read')" @click="setActiveTab('suppliers')"
-          :class="activeTab === 'suppliers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="building-2" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('suppliers')"></span>
-        </button>
-
-        <button x-show="can('catalog.read')" @click="setActiveTab('supplier_products')"
-          :class="activeTab === 'supplier_products' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="layers" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('supplier_products')"></span>
-        </button>
-
-        <!-- 4. المالية والمحاسبة وكل ما يخصها -->
-        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="wallet" class="w-3 h-3 text-emerald-600"></i>
-          <span x-text="lang === 'ar' ? 'المالية والمحاسبة' : 'Finance & Accounting'"></span>
+        <!-- 4. المالية والمحاسبة (قائمة منسدلة) -->
+        <div class="ts-nav-group">
+          <button type="button" @click="toggleSidebarGroup('finance')"
+            :aria-expanded="sidebarGroups.finance"
+            :class="isSidebarGroupActive('finance') ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="wallet" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'المالية والمحاسبة' : 'Finance'"></span>
+            <span x-show="!sidebarGroups.finance && (dashboardData.badges?.awaiting_verification || 0) > 0"
+              class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
+              x-text="dashboardData.badges?.awaiting_verification"></span>
+            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.finance ? 'is-open' : ''"></i>
+          </button>
+          <div x-show="sidebarGroups.finance" x-transition.opacity.duration.150ms class="ts-nav-submenu">
+            <button x-show="can('finance.read')" @click="setActiveTab('finance')"
+              :class="activeTab === 'finance' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="calculator" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('finance')"></span>
+              <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                x-text="lang === 'ar' ? 'محاسبي' : 'ERP'"></span>
+            </button>
+            <button x-show="can('payments.read')" @click="setActiveTab('payments')"
+              :class="activeTab === 'payments' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="landmark" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('payments')"></span>
+              <span x-show="(dashboardData.badges?.awaiting_verification || 0) > 0"
+                class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
+                x-text="dashboardData.badges?.awaiting_verification"></span>
+            </button>
+            <button @click="setActiveTab('reports')"
+              :class="activeTab === 'reports' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="file-bar-chart-2" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('reports')"></span>
+              <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-[#C39A45]/20 text-[#9A7122] dark:text-[#D8B263]"
+                x-text="lang === 'ar' ? 'شامل' : 'ALL'"></span>
+            </button>
+          </div>
         </div>
 
-        <button x-show="can('finance.read')" @click="setActiveTab('finance')"
-          :class="activeTab === 'finance' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="calculator" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('finance')"></span>
-          <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-            x-text="lang === 'ar' ? 'محاسبي' : 'ERP'"></span>
-        </button>
-
-        <button x-show="can('payments.read')" @click="setActiveTab('payments')"
-          :class="activeTab === 'payments' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="landmark" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('payments')"></span>
-          <span x-show="(dashboardData.badges?.awaiting_verification || 0) > 0" class="ts-badge ts-badge-error"
-            x-text="dashboardData.badges?.awaiting_verification"></span>
-        </button>
-
-        <button @click="setActiveTab('reports')"
-          :class="activeTab === 'reports' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="file-bar-chart-2" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('reports')"></span>
-          <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#C39A45]/20 text-[#9A7122] dark:text-[#D8B263]"
-            x-text="lang === 'ar' ? 'شامل' : 'ALL'"></span>
-        </button>
-
-        <!-- 5. الكباتن والتوصيل وكل ما يخصهم -->
-        <div x-show="can('drivers.read')" class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="bike" class="w-3 h-3 text-amber-600"></i>
-          <span x-text="lang === 'ar' ? 'الكباتن وكل ما يخصهم' : 'Captains & Cashbox'"></span>
-        </div>
-
+        <!-- 5. الكباتن والتوصيل (وصول مباشر سريع) -->
         <button x-show="can('drivers.read')" @click="setActiveTab('drivers')"
-          :class="activeTab === 'drivers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="bike" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('drivers')"></span>
-          <span x-show="(driversSummary?.unsettled_orders_count || 0) > 0" class="ts-badge ts-badge-warning"
+          :class="activeTab === 'drivers' ? 'ts-nav-group-has-active' : ''"
+          class="ts-nav-group-btn">
+          <span class="ts-nav-group-icon"><i data-lucide="bike" class="w-4 h-4"></i></span>
+          <span class="flex-1 text-start" x-text="lang === 'ar' ? 'الكباتن والتوصيل' : 'Captains'"></span>
+          <span x-show="(driversSummary?.unsettled_orders_count || 0) > 0"
+            class="ts-badge ts-badge-warning !py-0.5 !px-2 !text-[10px]"
             x-text="driversSummary?.unsettled_orders_count"></span>
         </button>
 
-        <!-- 6. الإعلانات والإشعارات والتسويق -->
-        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="megaphone" class="w-3 h-3 text-[var(--ts-primary)]"></i>
-          <span x-text="lang === 'ar' ? 'الإعلانات والإشعارات' : 'Ads & Notifications'"></span>
+        <!-- 6. التسويق والإشعارات (قائمة منسدلة) -->
+        <div x-show="can('marketing.read') || can('notifications.read')" class="ts-nav-group">
+          <button type="button" @click="toggleSidebarGroup('marketing')"
+            :aria-expanded="sidebarGroups.marketing"
+            :class="isSidebarGroupActive('marketing') ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="megaphone" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'التسويق والإشعارات' : 'Marketing'"></span>
+            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.marketing ? 'is-open' : ''"></i>
+          </button>
+          <div x-show="sidebarGroups.marketing" x-transition.opacity.duration.150ms class="ts-nav-submenu">
+            <button x-show="can('marketing.read')" @click="setActiveTab('banners')"
+              :class="activeTab === 'banners' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="image" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('banners')"></span>
+            </button>
+            <button x-show="can('marketing.read')" @click="setActiveTab('coupons')"
+              :class="activeTab === 'coupons' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="ticket" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('coupons')"></span>
+            </button>
+            <button x-show="can('marketing.read')" @click="setActiveTab('flash_sales')"
+              :class="activeTab === 'flash_sales' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="zap" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('flash_sales')"></span>
+            </button>
+            <button x-show="can('notifications.read')" @click="setActiveTab('notifications')"
+              :class="activeTab === 'notifications' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="bell" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('notifications')"></span>
+            </button>
+            <button x-show="can('marketing.read')" @click="setActiveTab('in_app_messages'); inAppComposerOpen = false"
+              :class="activeTab === 'in_app_messages' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="smartphone" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('in_app_messages')"></span>
+            </button>
+          </div>
         </div>
 
-        <button x-show="can('marketing.read')" @click="setActiveTab('banners')"
-          :class="activeTab === 'banners' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="image" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('banners')"></span>
-        </button>
-
-        <button x-show="can('marketing.read')" @click="setActiveTab('coupons')"
-          :class="activeTab === 'coupons' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="ticket" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('coupons')"></span>
-        </button>
-
-        <button x-show="can('marketing.read')" @click="setActiveTab('flash_sales')"
-          :class="activeTab === 'flash_sales' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="zap" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('flash_sales')"></span>
-        </button>
-
-        <button x-show="can('notifications.read')" @click="setActiveTab('notifications')"
-          :class="activeTab === 'notifications' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="bell" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('notifications')"></span>
-        </button>
-
-        <button x-show="can('marketing.read')" @click="setActiveTab('in_app_messages'); inAppComposerOpen = false"
-          :class="activeTab === 'in_app_messages' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="smartphone" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('in_app_messages')"></span>
-        </button>
-
-        <!-- 7. الـ CRM وبيانات العملاء والدعم -->
-        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="users" class="w-3 h-3 text-[var(--ts-primary)]"></i>
-          <span x-text="lang === 'ar' ? 'الـ CRM وبيانات العملاء' : 'CRM & Customers'"></span>
+        <!-- 7. العملاء والـ CRM (قائمة منسدلة) -->
+        <div x-show="can('customers.read') || can('reviews.read') || can('support.read')" class="ts-nav-group">
+          <button type="button" @click="toggleSidebarGroup('crm')"
+            :aria-expanded="sidebarGroups.crm"
+            :class="isSidebarGroupActive('crm') ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="users" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="lang === 'ar' ? 'العملاء والـ CRM' : 'Customers & CRM'"></span>
+            <span x-show="!sidebarGroups.crm && (dashboardData.badges?.unread_chats || 0) > 0"
+              class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
+              x-text="dashboardData.badges?.unread_chats"></span>
+            <i data-lucide="chevron-down" class="ts-nav-chevron" :class="sidebarGroups.crm ? 'is-open' : ''"></i>
+          </button>
+          <div x-show="sidebarGroups.crm" x-transition.opacity.duration.150ms class="ts-nav-submenu">
+            <button x-show="can('customers.read')" @click="setActiveTab('customers')"
+              :class="activeTab === 'customers' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="users" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('customers')"></span>
+            </button>
+            <button x-show="can('reviews.read')" @click="setActiveTab('reviews')"
+              :class="activeTab === 'reviews' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="star" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('reviews')"></span>
+            </button>
+            <button x-show="can('support.read')" @click="setActiveTab('support')"
+              :class="activeTab === 'support' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="message-circle" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="t('support')"></span>
+              <span x-show="(dashboardData.badges?.unread_chats || 0) > 0"
+                class="ts-badge ts-badge-error !py-0.5 !px-2 !text-[10px]"
+                x-text="dashboardData.badges?.unread_chats"></span>
+            </button>
+          </div>
         </div>
 
-        <button x-show="can('customers.read')" @click="setActiveTab('customers')"
-          :class="activeTab === 'customers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="users" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('customers')"></span>
-        </button>
-
-        <button x-show="can('reviews.read')" @click="setActiveTab('reviews')"
-          :class="activeTab === 'reviews' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="star" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('reviews')"></span>
-        </button>
-
-        <button x-show="can('support.read')" @click="setActiveTab('support')"
-          :class="activeTab === 'support' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="message-circle" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('support')"></span>
-          <span x-show="(dashboardData.badges?.unread_chats || 0) > 0" class="ts-badge ts-badge-error"
-            x-text="dashboardData.badges?.unread_chats"></span>
-        </button>
-
-        <!-- 8. الإدارة والنظام -->
-        <div class="pt-3 px-3.5 pb-1 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[var(--ts-text-tertiary)]">
-          <i data-lucide="shield-check" class="w-3 h-3 text-[var(--ts-primary)]"></i>
-          <span x-text="lang === 'ar' ? 'الإدارة والنظام' : 'System & RBAC'"></span>
+        <!-- 8. إعدادات النظام -->
+        <div class="pt-1.5 mt-1.5 border-t border-[var(--ts-border)]">
+          <button x-show="can('settings.read')" @click="setActiveTab('settings')"
+            :class="activeTab === 'settings' ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="shield-check" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="t('settings')"></span>
+          </button>
         </div>
 
-        <button x-show="can('settings.read')" @click="setActiveTab('settings')"
-          :class="activeTab === 'settings' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
-          class="w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-full transition">
-          <i data-lucide="shield-check" class="w-4 h-4 shrink-0"></i>
-          <span class="flex-1 text-start font-semibold" x-text="t('settings')"></span>
-        </button>
       </nav>
 
       <!-- Staff Profile Tile (UserProfileTile pattern) -->

@@ -9,6 +9,21 @@ function shanzaApp() {
     lang: localStorage.getItem('shanza_lang') || 'ar',
     darkMode: localStorage.getItem('shanza_dark') === 'true',
     sidebarOpen: false,
+    sidebarGroups: (() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem('shanza_sidebar_groups') || 'null');
+        if (saved && typeof saved === 'object') {
+          return {
+            orders: Boolean(saved.orders),
+            products: Boolean(saved.products),
+            finance: Boolean(saved.finance),
+            marketing: Boolean(saved.marketing),
+            crm: Boolean(saved.crm),
+          };
+        }
+      } catch (_) {}
+      return { orders: true, products: false, finance: false, marketing: false, crm: false };
+    })(),
     activeTab: 'overview',
     loadingAuth: true,
     user: null,
@@ -671,9 +686,53 @@ function shanzaApp() {
       this.setActiveTab('overview');
     },
 
+    sidebarGroupForTab(tab) {
+      const map = {
+        orders: 'orders',
+        shipping: 'orders',
+        products: 'products',
+        categories: 'products',
+        inventory: 'products',
+        suppliers: 'products',
+        supplier_products: 'products',
+        finance: 'finance',
+        payments: 'finance',
+        reports: 'finance',
+        banners: 'marketing',
+        coupons: 'marketing',
+        flash_sales: 'marketing',
+        notifications: 'marketing',
+        in_app_messages: 'marketing',
+        customers: 'crm',
+        reviews: 'crm',
+        support: 'crm',
+      };
+      return map[tab] || null;
+    },
+
+    isSidebarGroupActive(group) {
+      return this.sidebarGroupForTab(this.activeTab) === group;
+    },
+
+    toggleSidebarGroup(group) {
+      const next = !this.sidebarGroups[group];
+      this.sidebarGroups[group] = next;
+      try {
+        localStorage.setItem('shanza_sidebar_groups', JSON.stringify(this.sidebarGroups));
+      } catch (_) {}
+      this.$nextTick(() => lucide.createIcons());
+    },
+
     async setActiveTab(tab) {
       this.activeTab = tab;
       this.sidebarOpen = false;
+      const parentGroup = this.sidebarGroupForTab(tab);
+      if (parentGroup && !this.sidebarGroups[parentGroup]) {
+        this.sidebarGroups[parentGroup] = true;
+        try {
+          localStorage.setItem('shanza_sidebar_groups', JSON.stringify(this.sidebarGroups));
+        } catch (_) {}
+      }
       clearInterval(this._supportPollTimer);
 
       try {

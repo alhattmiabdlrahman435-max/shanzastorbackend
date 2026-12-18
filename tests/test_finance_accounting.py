@@ -60,22 +60,33 @@ def test_finance_ui_sidebar_and_a4_modal_print_contracts() -> None:
     css = (BASE_DIR / "static" / "css" / "tstore-theme.css").read_text(encoding="utf-8")
     i18n = (BASE_DIR / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
 
-    # Cache buster bumped to 20261218_5
-    assert "/static/js/app.js?v=20261218_5" in html
-    assert "/static/css/tstore-theme.css?v=20261218_5" in html
+    # Cache buster bumped to 20261218_6
+    assert "/static/js/app.js?v=20261218_6" in html
+    assert "/static/css/tstore-theme.css?v=20261218_6" in html
 
-    # Sidebar organized cleanly by department
+    # Sidebar organized cleanly into collapsible world-class dropdown groups (no verbose "كل ما يخصها" labels)
     assert 'id="sidebarNav"' in html
+    assert "كل ما يخصها" not in html
+    assert "كل ما يخصهم" not in html
     for dept_label in (
-        "الطلبات وكل ما يخصها",
-        "المنتجات وكل ما يخصها",
+        "الطلبات",
+        "المنتجات",
         "المالية والمحاسبة",
-        "الكباتن وكل ما يخصهم",
-        "الإعلانات والإشعارات",
-        "الـ CRM وبيانات العملاء",
-        "الإدارة والنظام",
+        "الكباتن والتوصيل",
+        "التسويق والإشعارات",
+        "العملاء والـ CRM",
     ):
         assert dept_label in html, f"Missing sidebar department: {dept_label}"
+    for dd_marker in (
+        "toggleSidebarGroup('orders')",
+        "toggleSidebarGroup('products')",
+        "toggleSidebarGroup('finance')",
+        "toggleSidebarGroup('marketing')",
+        "toggleSidebarGroup('crm')",
+        "ts-nav-group-btn",
+        "ts-nav-submenu",
+    ):
+        assert dd_marker in html, f"Missing collapsible sidebar dropdown marker: {dd_marker}"
 
     # Finance tab & modals present in DOM
     assert "setActiveTab('finance')" in html

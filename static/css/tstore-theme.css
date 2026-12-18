@@ -451,6 +451,106 @@ body {
   font-weight: 700;
 }
 
+/* World-Class Collapsible Sidebar Dropdown Groups */
+.ts-nav-group {
+  border-radius: 16px;
+  transition: background-color 180ms ease;
+}
+
+.ts-nav-group-btn {
+  width: 100%;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  color: var(--ts-text-primary);
+  font-weight: 700;
+  font-size: 12.5px;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+  border: 1px solid transparent;
+}
+
+.ts-nav-group-btn:hover {
+  background-color: var(--ts-surface-secondary);
+}
+
+.ts-nav-group-btn.ts-nav-group-has-active {
+  background-color: var(--ts-primary-soft);
+  border-color: var(--ts-active-lens-border);
+  color: var(--ts-primary);
+}
+
+.ts-nav-group-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background-color: var(--ts-surface-secondary);
+  color: var(--ts-text-secondary);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.ts-nav-group-has-active .ts-nav-group-icon {
+  background-color: var(--ts-primary);
+  color: var(--ts-on-primary);
+}
+
+.ts-nav-chevron {
+  width: 15px;
+  height: 15px;
+  color: var(--ts-text-tertiary);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  flex-shrink: 0;
+}
+
+.ts-nav-chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--ts-primary);
+}
+
+.ts-nav-submenu {
+  margin-top: 3px;
+  margin-bottom: 4px;
+  margin-inline-start: 22px;
+  padding-inline-start: 10px;
+  border-inline-start: 1.5px solid var(--ts-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ts-nav-subitem {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 11px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ts-text-secondary);
+  border: 1px solid transparent;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.ts-nav-subitem:hover {
+  background-color: var(--ts-surface-secondary);
+  color: var(--ts-text-primary);
+}
+
+.ts-nav-subitem.ts-nav-pill-active {
+  background-color: var(--ts-active-lens);
+  border-color: var(--ts-active-lens-border);
+  color: var(--ts-primary) !important;
+  font-weight: 700;
+}
+
 /* 9. SaleTag & WhatsApp Express Highlights */
 .ts-sale-tag {
   background: linear-gradient(135deg, #FF3366 0%, #FF5E3A 100%);
