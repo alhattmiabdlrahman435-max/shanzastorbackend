@@ -210,7 +210,10 @@ for router in (
 
 @app.get("/", include_in_schema=False)
 async def serve_dashboard() -> FileResponse:
-    return FileResponse(str(settings.templates_dir / "index.html"))
+    return FileResponse(
+        str(settings.templates_dir / "index.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 def _render_legal_page(title_ar: str, body_html: str) -> HTMLResponse:

@@ -260,3 +260,13 @@ def test_brand_categories_crud_and_mobile_filtering_e2e() -> None:
             db.execute("DELETE FROM public.brands WHERE id = %s", (bid,))
         for cid in reversed(created_cat_ids):
             db.execute("DELETE FROM public.categories WHERE id = %s", (cid,))
+
+
+def test_dashboard_html_cache_busts_app_js_for_brand_categories() -> None:
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "no-cache" in (root.headers.get("cache-control") or "").lower()
+    html = root.text
+    assert "/static/js/app.js?v=20261218_1" in html
+    assert "filteredBrands()" in html
+    assert "toggleBrandCategory(" in html
