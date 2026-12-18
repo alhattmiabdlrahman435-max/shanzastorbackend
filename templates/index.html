@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_1">
-  <script src="/static/js/i18n.js?v=20261218_1"></script>
-  <script src="/static/js/app.js?v=20261218_1"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_2">
+  <script src="/static/js/i18n.js?v=20261218_2"></script>
+  <script src="/static/js/app.js?v=20261218_2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -403,6 +403,15 @@
           class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
           <i data-lucide="truck" class="w-4 h-4 shrink-0"></i>
           <span class="flex-1 text-start font-semibold" x-text="t('shipping')"></span>
+        </button>
+
+        <button x-show="can('drivers.read')" @click="setActiveTab('drivers')"
+          :class="activeTab === 'drivers' ? 'ts-nav-pill-active' : 'hover:bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]'"
+          class="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-full transition">
+          <i data-lucide="bike" class="w-4 h-4 shrink-0"></i>
+          <span class="flex-1 text-start font-semibold" x-text="t('drivers')"></span>
+          <span x-show="(driversSummary?.unsettled_orders_count || 0) > 0" class="ts-badge ts-badge-warning"
+            x-text="driversSummary?.unsettled_orders_count"></span>
         </button>
 
         <div class="pt-3 px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ts-text-tertiary)]"
@@ -1088,6 +1097,7 @@
                 <button x-show="can('orders.read')" type="button" @click="scrollToReportBlock('rep-orders')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الطلبات</button>
                 <button x-show="can('payments.read')" type="button" @click="scrollToReportBlock('rep-payments')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الحوالات والمدفوعات</button>
                 <button x-show="can('shipping.read')" type="button" @click="scrollToReportBlock('rep-shipping')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الشحن والمحافظات</button>
+                <button x-show="can('drivers.read')" type="button" @click="scrollToReportBlock('rep-drivers')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الموصلون والصندوق</button>
                 <button x-show="can('catalog.read')" type="button" @click="scrollToReportBlock('rep-catalog')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">الكتالوج والموردين</button>
                 <button x-show="can('inventory.read')" type="button" @click="scrollToReportBlock('rep-inventory')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">المخزون</button>
                 <button x-show="can('marketing.read')" type="button" @click="scrollToReportBlock('rep-marketing')" class="px-2.5 py-1 rounded-full bg-[var(--ts-surface-secondary)] hover:border-[var(--ts-primary)] border border-[var(--ts-border)] font-semibold">التسويق والعروض</button>
@@ -1101,6 +1111,7 @@
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.orders" class="rounded accent-[#654321]"><span>الطلبات</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.payments" class="rounded accent-[#654321]"><span>الحوالات</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.shipping" class="rounded accent-[#654321]"><span>الشحن</span></label>
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.drivers" class="rounded accent-[#654321]"><span>الموصلون والصندوق</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.catalog" class="rounded accent-[#654321]"><span>الكتالوج والموردين</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.inventory" class="rounded accent-[#654321]"><span>المخزون</span></label>
                 <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" x-model="reportVisible.marketing" class="rounded accent-[#654321]"><span>التسويق</span></label>
@@ -1785,6 +1796,55 @@
                         <td class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(g.revenue)"></td>
                       </tr>
                     </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- 4B. DELIVERY DRIVERS & COD CASH BOX REPORT -->
+            <div id="rep-drivers" x-show="comprehensiveReport?.sections?.drivers && reportVisible.drivers" class="ts-card p-5 space-y-4 report-block text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-3">
+                <h3 class="text-sm font-black text-[var(--ts-text-primary)]">٤ب. تقرير موصلي الطلبات (الكباتن) وصناديق التحصيل النقدي (COD)</h3>
+                <div class="flex flex-wrap gap-2 text-[11px] font-bold">
+                  <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-surface-secondary)]" x-text="`الطلبات الموصلة: ${comprehensiveReport?.sections?.drivers?.summary?.delivered_orders ?? 0}`"></span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700" x-text="`مستحقات الموصلين: ${formatMoney(comprehensiveReport?.sections?.drivers?.summary?.driver_earnings)}`"></span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]" x-text="`حصة الإدارة: ${formatMoney(comprehensiveReport?.sections?.drivers?.summary?.platform_share)}`"></span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-800" x-text="`صناديق معلّقة (COD): ${formatMoney(comprehensiveReport?.sections?.drivers?.summary?.unsettled_cod_cashbox)}`"></span>
+                </div>
+              </div>
+              <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+                <table class="w-full text-start">
+                  <thead class="ts-table-head font-bold text-[11px]">
+                    <tr>
+                      <th class="px-3 py-2 text-start">الموصل</th>
+                      <th class="px-3 py-2 text-center">الموصلة</th>
+                      <th class="px-3 py-2 text-end">رسوم التوصيل</th>
+                      <th class="px-3 py-2 text-end">حصة الموصل</th>
+                      <th class="px-3 py-2 text-end">حصة الإدارة</th>
+                      <th class="px-3 py-2 text-end">تحصيل COD (الفترة)</th>
+                      <th class="px-3 py-2 text-end">الصندوق المعلّق</th>
+                      <th class="px-3 py-2 text-end">صافي التسليم للإدارة</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="d in (comprehensiveReport?.sections?.drivers?.by_driver || [])" :key="d.id">
+                      <tr class="ts-table-row">
+                        <td class="px-3 py-2">
+                          <span class="font-bold" x-text="d.full_name"></span>
+                          <span class="text-[10px] font-latin text-[var(--ts-text-secondary)] ms-1" x-text="d.code ? `(${d.code})` : ''"></span>
+                        </td>
+                        <td class="px-3 py-2 text-center font-latin font-bold" x-text="d.delivered_orders"></td>
+                        <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(d.shipping_fees)"></td>
+                        <td class="px-3 py-2 text-end font-latin font-bold text-emerald-700" x-text="formatMoney(d.driver_earnings)"></td>
+                        <td class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(d.platform_share)"></td>
+                        <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(d.cod_collected)"></td>
+                        <td class="px-3 py-2 text-end font-latin font-bold text-amber-700" x-text="formatMoney(d.unsettled_cod_cashbox)"></td>
+                        <td class="px-3 py-2 text-end font-latin font-extrabold" x-text="formatMoney(d.unsettled_net_to_admin)"></td>
+                      </tr>
+                    </template>
+                    <tr x-show="!(comprehensiveReport?.sections?.drivers?.by_driver || []).length">
+                      <td colspan="8" class="px-3 py-6 text-center text-[var(--ts-text-secondary)]">لا يوجد موصلون مسجّلون بعد</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -3059,6 +3119,44 @@
 
         <!-- ==================== 7. YEMEN SHIPPING ZONES ==================== -->
         <section x-show="activeTab === 'shipping'" class="space-y-5">
+          <!-- Variable Delivery Fee Split Global Policy Card -->
+          <div class="ts-card p-5 space-y-3 text-xs border-r-4 border-[var(--ts-primary)]">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">سياسة تقسيم رسوم التوصيل (الموصل / الإدارة) — متغيرة</h3>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                  النسبة الافتراضية المطبقة على تسعير التوصيل (ويمكن تخصيص نسبة أو مبلغ ثابت لكل منطقة أو لكل موصل).
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <div class="flex items-center gap-1.5 bg-[var(--ts-surface-secondary)] px-3 py-1.5 rounded-full border border-[var(--ts-border)]">
+                  <span class="font-bold text-emerald-700">نسبة الموصل:</span>
+                  <input type="number" min="0" max="100" step="1"
+                    x-model.number="deliverySplitPolicy.driver_share_percent"
+                    @input="deliverySplitPolicy.platform_share_percent = Math.max(0, Math.round((100 - Number(deliverySplitPolicy.driver_share_percent || 0)) * 100) / 100)"
+                    :disabled="!can('drivers.write')"
+                    class="w-16 text-center font-latin font-extrabold bg-[var(--ts-surface)] border border-[var(--ts-border-strong)] rounded-lg px-2 py-1">
+                  <span class="font-bold">%</span>
+                </div>
+                <div class="flex items-center gap-1.5 bg-[var(--ts-surface-secondary)] px-3 py-1.5 rounded-full border border-[var(--ts-border)]">
+                  <span class="font-bold text-[var(--ts-primary)]">نسبة الإدارة:</span>
+                  <span class="font-latin font-extrabold text-[var(--ts-primary)]"
+                    x-text="`${Math.max(0, Math.round((100 - Number(deliverySplitPolicy.driver_share_percent || 0)) * 100) / 100)}%`"></span>
+                </div>
+                <button type="button" x-show="can('drivers.write')" @click="saveDeliverySplitPolicy()" :disabled="savingDeliverySplit"
+                  class="ts-btn-primary text-xs disabled:opacity-60"
+                  x-text="savingDeliverySplit ? 'جاري الحفظ...' : 'حفظ النسبة'"></button>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 px-3.5 py-2 rounded-[14px] bg-[var(--ts-surface-secondary)] text-[11px]">
+              <span class="font-bold text-[var(--ts-text-secondary)]">مثال فوري (إذا كان التوصيل 500 ر.ي):</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 font-extrabold font-latin"
+                x-text="`للموصل: ${formatMoney(Math.round(500 * (Number(deliverySplitPolicy.driver_share_percent || 0) / 100)))}`"></span>
+              <span class="px-2.5 py-0.5 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-extrabold font-latin"
+                x-text="`للإدارة: ${formatMoney(Math.max(0, 500 - Math.round(500 * (Number(deliverySplitPolicy.driver_share_percent || 0) / 100))))}`"></span>
+            </div>
+          </div>
+
           <div class="ts-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <input type="text" x-model="zonesSearch" @keyup.enter="loadShippingZones()"
               placeholder="بحث باسم المحافظة أو المديرية..." class="ts-filter-input flex-1 min-w-[200px]">
@@ -3077,6 +3175,8 @@
                     <th class="px-4 py-3 text-start">المحافظة</th>
                     <th class="px-4 py-3 text-start">المديرية</th>
                     <th class="px-4 py-3 text-start">رسوم الشحن</th>
+                    <th class="px-4 py-3 text-start">حصة الموصل</th>
+                    <th class="px-4 py-3 text-start">حصة الإدارة</th>
                     <th class="px-4 py-3 text-start">حد الشحن المجاني</th>
                     <th class="px-4 py-3 text-start">مدة التوصيل</th>
                     <th class="px-4 py-3 text-start">الحالة</th>
@@ -3093,6 +3193,16 @@
                       </td>
                       <td class="px-4 py-3 font-latin font-bold text-[var(--ts-text-primary)]"
                         x-text="formatMoney(z.shipping_fee)"></td>
+                      <td class="px-4 py-3 font-latin">
+                        <span class="font-bold text-emerald-700" x-text="formatMoney(z.driver_fee_preview)"></span>
+                        <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`${z.effective_driver_percent ?? deliverySplitPolicy.driver_share_percent}%${z.driver_share_value != null ? ' (مخصص)' : ' (افتراضي)'}`"></span>
+                      </td>
+                      <td class="px-4 py-3 font-latin">
+                        <span class="font-bold text-[var(--ts-primary)]" x-text="formatMoney(z.platform_fee_preview)"></span>
+                        <span class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`${z.effective_platform_percent ?? deliverySplitPolicy.platform_share_percent}%`"></span>
+                      </td>
                       <td class="px-4 py-3 font-latin"
                         x-text="z.free_shipping_threshold ? formatMoney(z.free_shipping_threshold) : '—'"></td>
                       <td class="px-4 py-3 font-latin" x-text="`${z.estimated_days_min} - ${z.estimated_days_max} يوم`">
@@ -3114,18 +3224,256 @@
                 </tbody>
               </table>
             </div>
-            <div x-show="auditPagination.total_pages > 1"
-              class="px-4 py-3 border-t border-[var(--ts-border)] flex items-center justify-between text-xs">
-              <span class="text-[var(--ts-text-secondary)]"
-                x-text="`صفحة ${auditPagination.page} من ${auditPagination.total_pages} (إجمالي ${auditPagination.total})`"></span>
-              <div class="flex gap-2">
-                <button :disabled="auditPagination.page <= 1"
-                  @click="loadAuditLogs(auditPagination.page - 1)"
-                  class="ts-btn-secondary py-1 px-3 disabled:opacity-40">السابق</button>
-                <button :disabled="auditPagination.page >= auditPagination.total_pages"
-                  @click="loadAuditLogs(auditPagination.page + 1)"
-                  class="ts-btn-secondary py-1 px-3 disabled:opacity-40">التالي</button>
+          </div>
+        </section>
+
+        <!-- ==================== 7B. DELIVERY DRIVERS, COD CASH BOX & REPORTS ==================== -->
+        <section x-show="activeTab === 'drivers'" class="space-y-5">
+          <!-- Captain App Future-Ready Notice + Global Split Quick Editor -->
+          <div class="ts-card p-5 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex items-center gap-2">
+                  <h3 class="text-base font-extrabold text-[var(--ts-text-primary)]">إدارة موصلي الطلبات (الكباتن) وصناديق الدفع عند الاستلام</h3>
+                  <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">جاهز لتطبيق الكابتن القادم</span>
+                </div>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                  متابعة بيانات الموصلين، عدد الطلبات الموصلة، مستحقات كل موصل بعد كل طلب، وصندوق التحصيل النقدي (COD) وتصفيته آخر اليوم مع الإدارة.
+                </p>
               </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-1.5 bg-[var(--ts-surface-secondary)] px-3 py-1.5 rounded-full border border-[var(--ts-border)]">
+                  <span class="font-bold text-emerald-700">نسبة الموصل الافتراضية:</span>
+                  <input type="number" min="0" max="100" step="1"
+                    x-model.number="deliverySplitPolicy.driver_share_percent"
+                    @input="deliverySplitPolicy.platform_share_percent = Math.max(0, Math.round((100 - Number(deliverySplitPolicy.driver_share_percent || 0)) * 100) / 100)"
+                    :disabled="!can('drivers.write')"
+                    class="w-14 text-center font-latin font-extrabold bg-[var(--ts-surface)] border border-[var(--ts-border-strong)] rounded-lg px-1.5 py-0.5">
+                  <span class="font-bold">%</span>
+                  <span class="text-[var(--ts-text-secondary)]">/</span>
+                  <span class="font-bold text-[var(--ts-primary)]" x-text="`الإدارة ${Math.max(0, Math.round((100 - Number(deliverySplitPolicy.driver_share_percent || 0)) * 100) / 100)}%`"></span>
+                </div>
+                <button type="button" x-show="can('drivers.write')" @click="saveDeliverySplitPolicy()" :disabled="savingDeliverySplit"
+                  class="ts-btn-secondary text-xs">حفظ النسبة</button>
+                <button type="button" x-show="can('drivers.write')" @click="openDriverModal()"
+                  class="ts-btn-primary text-xs">+ إضافة موصل جديد</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- KPI Strip -->
+          <div class="grid grid-cols-2 lg:grid-cols-5 gap-3.5 text-xs">
+            <div class="ts-card p-4 space-y-1">
+              <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">الموصلون (النشطون)</p>
+              <p class="text-xl font-extrabold font-latin text-[var(--ts-text-primary)]"
+                x-text="`${driversSummary?.active_drivers ?? 0} / ${driversSummary?.total_drivers ?? 0}`"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                x-text="`طلبات قيد التوصيل: ${driversSummary?.active_orders_count ?? 0}`"></p>
+            </div>
+            <div class="ts-card p-4 space-y-1">
+              <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">الطلبات الموصلة (الفترة)</p>
+              <p class="text-xl font-extrabold font-latin text-[var(--ts-primary)]"
+                x-text="driversSummary?.delivered_orders_count ?? 0"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                x-text="`إجمالي رسوم التوصيل: ${formatMoney(driversSummary?.total_shipping_fees)}`"></p>
+            </div>
+            <div class="ts-card p-4 space-y-1 border border-amber-300/60 bg-amber-50/40 dark:bg-amber-900/10">
+              <p class="text-[11px] font-bold text-amber-800 dark:text-amber-300">رصيد الصناديق المعلّق (COD)</p>
+              <p class="text-xl font-extrabold font-latin text-amber-700 dark:text-amber-300"
+                x-text="formatMoney(driversSummary?.unsettled_cod_cashbox)"></p>
+              <p class="text-[10px] text-amber-700/80 dark:text-amber-300/80"
+                x-text="`${driversSummary?.unsettled_orders_count ?? 0} طلب غير مصفّى بانتظار تسليم آخر اليوم`"></p>
+            </div>
+            <div class="ts-card p-4 space-y-1">
+              <p class="text-[11px] font-semibold text-emerald-700">مستحقات الموصلين (الفترة)</p>
+              <p class="text-xl font-extrabold font-latin text-emerald-700"
+                x-text="formatMoney(driversSummary?.total_driver_earnings)"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                x-text="`معلّق للصرف/المقاصة: ${formatMoney(driversSummary?.unsettled_driver_earnings)}`"></p>
+            </div>
+            <div class="ts-card p-4 space-y-1">
+              <p class="text-[11px] font-semibold text-[var(--ts-primary)]">حصة الإدارة من التوصيل</p>
+              <p class="text-xl font-extrabold font-latin text-[var(--ts-primary)]"
+                x-text="formatMoney(driversSummary?.total_platform_share)"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                x-text="`صافي تسليم الصناديق: ${formatMoney(driversSummary?.unsettled_net_to_admin)}`"></p>
+            </div>
+          </div>
+
+          <!-- Search & Date Filter Bar -->
+          <div class="ts-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+              <input type="text" x-model="driversSearch" @keyup.enter="loadDriversTab()"
+                placeholder="بحث باسم الموصل أو الهاتف أو الكود أو اللوحة..."
+                class="ts-filter-input flex-1 min-w-[200px]">
+              <select x-model="driversGovernorateFilter" @change="loadDriversTab()" class="ts-filter-input">
+                <option value="">جميع المحافظات</option>
+                <template x-for="g in governorates()" :key="g">
+                  <option :value="g" x-text="g"></option>
+                </template>
+              </select>
+              <input type="date" x-model="driversFromDate" @change="loadDriversTab()" class="ts-filter-input font-latin" title="من تاريخ">
+              <input type="date" x-model="driversToDate" @change="loadDriversTab()" class="ts-filter-input font-latin" title="إلى تاريخ">
+              <button @click="loadDriversTab()" class="ts-btn-secondary">تطبيق</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" @click="setDriversQuickRange('today')" class="ts-pill-action border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]">اليوم</button>
+              <button type="button" @click="setDriversQuickRange('7d')" class="ts-pill-action border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]">7 أيام</button>
+              <button type="button" @click="setDriversQuickRange('30d')" class="ts-pill-action border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]">30 يوماً</button>
+              <button type="button" @click="setDriversQuickRange('all')" class="ts-pill-action border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)]">الكل</button>
+            </div>
+          </div>
+
+          <!-- Drivers & Cash Box Table -->
+          <div class="ts-card overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-start text-xs">
+                <thead class="ts-table-head font-bold">
+                  <tr>
+                    <th class="px-4 py-3 text-start">الموصل / المركبة</th>
+                    <th class="px-4 py-3 text-start">الهاتف والمنطقة</th>
+                    <th class="px-4 py-3 text-start">نظام العمولة</th>
+                    <th class="px-4 py-3 text-center">الطلبات الموصلة</th>
+                    <th class="px-4 py-3 text-end">مستحقات الموصل</th>
+                    <th class="px-4 py-3 text-end">حصة الإدارة</th>
+                    <th class="px-4 py-3 text-end">صندوق COD (معلّق)</th>
+                    <th class="px-4 py-3 text-end">صافي التسليم للإدارة</th>
+                    <th class="px-4 py-3 text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="d in drivers" :key="d.id">
+                    <tr class="ts-table-row">
+                      <td class="px-4 py-3">
+                        <div class="flex items-center gap-2">
+                          <span class="px-2 py-0.5 rounded-md font-latin font-bold text-[10px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]"
+                            x-text="d.code || 'DRV'"></span>
+                          <div>
+                            <p class="font-extrabold text-[var(--ts-text-primary)]" x-text="d.full_name"></p>
+                            <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                              x-text="`${vehicleTypeLabel(d.vehicle_type)}${d.vehicle_plate ? ' • ' + d.vehicle_plate : ''}`"></p>
+                          </div>
+                        </div>
+                        <span :class="d.is_active ? 'text-emerald-700' : 'text-[var(--ts-error)]'"
+                          class="text-[10px] font-bold" x-text="d.is_active ? '● نشط' : '● موقوف'"></span>
+                      </td>
+                      <td class="px-4 py-3">
+                        <div class="flex items-center gap-1.5">
+                          <span dir="ltr" class="font-latin font-bold" x-text="d.phone"></span>
+                          <a :href="supplierWhatsAppUrl(d.phone)" target="_blank" rel="noopener noreferrer"
+                            class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25">واتساب</a>
+                        </div>
+                        <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                          x-text="`${d.governorate || '—'}${d.district ? ' / ' + d.district : ''}`"></p>
+                      </td>
+                      <td class="px-4 py-3">
+                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]"
+                          x-text="driverCommissionLabel(d)"></span>
+                      </td>
+                      <td class="px-4 py-3 text-center">
+                        <span class="font-latin font-extrabold text-sm text-[var(--ts-primary)]" x-text="d.delivered_orders_count || 0"></span>
+                        <span x-show="(d.active_orders_count || 0) > 0"
+                          class="block text-[10px] text-amber-700 font-bold"
+                          x-text="`+${d.active_orders_count} قيد التوصيل`"></span>
+                      </td>
+                      <td class="px-4 py-3 text-end font-latin">
+                        <span class="font-extrabold text-emerald-700" x-text="formatMoney(d.total_driver_earnings)"></span>
+                        <span x-show="Number(d.unsettled_driver_earnings || 0) > 0"
+                          class="block text-[10px] text-[var(--ts-text-secondary)]"
+                          x-text="`معلّق: ${formatMoney(d.unsettled_driver_earnings)}`"></span>
+                      </td>
+                      <td class="px-4 py-3 text-end font-latin font-bold text-[var(--ts-primary)]"
+                        x-text="formatMoney(d.total_platform_share)"></td>
+                      <td class="px-4 py-3 text-end font-latin">
+                        <span class="font-extrabold"
+                          :class="Number(d.unsettled_cod_cashbox || 0) > 0 ? 'text-amber-700' : 'text-[var(--ts-text-secondary)]'"
+                          x-text="formatMoney(d.unsettled_cod_cashbox)"></span>
+                        <span x-show="(d.unsettled_orders_count || 0) > 0"
+                          class="block text-[10px] text-amber-700"
+                          x-text="`${d.unsettled_cod_orders_count || 0} COD / ${d.unsettled_orders_count || 0} طلب`"></span>
+                      </td>
+                      <td class="px-4 py-3 text-end font-latin">
+                        <span class="font-extrabold"
+                          :class="Number(d.unsettled_net_to_admin || 0) > 0 ? 'text-[var(--ts-primary)]' : (Number(d.unsettled_net_to_admin || 0) < 0 ? 'text-emerald-700' : 'text-[var(--ts-text-secondary)]')"
+                          x-text="formatMoney(Math.abs(Number(d.unsettled_net_to_admin || 0)))"></span>
+                        <span class="block text-[10px]"
+                          :class="Number(d.unsettled_net_to_admin || 0) > 0 ? 'text-amber-700 font-bold' : (Number(d.unsettled_net_to_admin || 0) < 0 ? 'text-emerald-700 font-bold' : 'text-[var(--ts-text-secondary)]')"
+                          x-text="Number(d.unsettled_net_to_admin || 0) > 0 ? 'يسلّم للإدارة' : (Number(d.unsettled_net_to_admin || 0) < 0 ? 'يُصرف للموصل' : 'مُصفّى ✓')"></span>
+                      </td>
+                      <td class="px-4 py-3 text-center">
+                        <div class="flex flex-wrap justify-center gap-1.5">
+                          <button type="button" @click="openDriverReport(d)"
+                            class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">التقرير والكشف</button>
+                          <button type="button" x-show="can('drivers.settle') && (d.unsettled_orders_count || 0) > 0"
+                            @click="openSettlementModal(d)"
+                            class="ts-pill-action bg-amber-500 text-white font-bold">تصفية الصندوق</button>
+                          <button type="button" x-show="can('drivers.write')" @click="openDriverModal(d)"
+                            class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">تعديل</button>
+                          <button type="button" x-show="can('drivers.write')" @click="deleteDriver(d)"
+                            class="ts-pill-action bg-[var(--ts-error-soft)] text-[var(--ts-error)]">حذف</button>
+                        </div>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+            <div x-show="!drivers.length" class="py-12 text-center text-xs text-[var(--ts-text-secondary)]">
+              لا يوجد موصلو طلبات مسجّلون بعد — اضغط «+ إضافة موصل جديد» للبدء.
+            </div>
+          </div>
+
+          <!-- Recent End-of-Day Settlements History -->
+          <div class="ts-card p-5 space-y-3 text-xs">
+            <div class="flex items-center justify-between">
+              <h4 class="text-sm font-extrabold text-[var(--ts-text-primary)]">سجل تصفيات الصناديق اليومية (استلام العُهد من الموصلين)</h4>
+              <span class="text-[11px] text-[var(--ts-text-secondary)]" x-text="`${driverSettlementsHistory.length} سند تصفية`"></span>
+            </div>
+            <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+              <table class="w-full text-start">
+                <thead class="ts-table-head font-bold text-[11px]">
+                  <tr>
+                    <th class="px-3 py-2 text-start">رقم السند</th>
+                    <th class="px-3 py-2 text-start">الموصل</th>
+                    <th class="px-3 py-2 text-center">الطلبات</th>
+                    <th class="px-3 py-2 text-end">تحصيل COD</th>
+                    <th class="px-3 py-2 text-end">مستحقات الموصل</th>
+                    <th class="px-3 py-2 text-end">حصة الإدارة</th>
+                    <th class="px-3 py-2 text-end">المستلم فعلياً</th>
+                    <th class="px-3 py-2 text-start">طريقة التصفية / المستلم</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="st in driverSettlementsHistory" :key="st.id">
+                    <tr class="ts-table-row">
+                      <td class="px-3 py-2 font-latin font-bold text-[var(--ts-primary)]">
+                        <span x-text="st.reference_no"></span>
+                        <span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="formatDate(st.settled_at)"></span>
+                      </td>
+                      <td class="px-3 py-2 font-bold" x-text="st.driver_name"></td>
+                      <td class="px-3 py-2 text-center font-latin font-bold" x-text="`${st.orders_count} (${st.cod_orders_count} COD)`"></td>
+                      <td class="px-3 py-2 text-end font-latin font-bold text-amber-700" x-text="formatMoney(st.cod_collected_total)"></td>
+                      <td class="px-3 py-2 text-end font-latin font-bold text-emerald-700" x-text="formatMoney(st.driver_earnings_total)"></td>
+                      <td class="px-3 py-2 text-end font-latin text-[var(--ts-primary)]" x-text="formatMoney(st.platform_share_total)"></td>
+                      <td class="px-3 py-2 text-end font-latin font-extrabold">
+                        <span x-text="formatMoney(st.actual_cash_received)"></span>
+                        <span x-show="Number(st.variance_amount || 0) !== 0"
+                          class="block text-[10px] font-bold"
+                          :class="Number(st.variance_amount) < 0 ? 'text-[var(--ts-error)]' : 'text-emerald-700'"
+                          x-text="`فرق: ${formatMoney(st.variance_amount)}`"></span>
+                      </td>
+                      <td class="px-3 py-2 text-[11px] text-[var(--ts-text-secondary)]">
+                        <span class="font-bold text-[var(--ts-text-primary)]"
+                          x-text="st.settlement_mode === 'gross_handover' ? 'تسليم كامل الصندوق' : 'مقاصة (خصم مستحقات الموصل)'"></span>
+                        <span class="block" x-text="`بواسطة: ${st.settled_by_name || '—'}${st.notes ? ' • ' + st.notes : ''}`"></span>
+                      </td>
+                    </tr>
+                  </template>
+                  <tr x-show="!driverSettlementsHistory.length">
+                    <td colspan="8" class="px-3 py-6 text-center text-[var(--ts-text-secondary)]">لم تُسجّل أي عمليات تصفية صندوق بعد</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -5114,10 +5462,27 @@
         </template>
       </div>
 
-      <!-- Driver & Tracking -->
+      <!-- Driver, Delivery Split & Tracking -->
       <div class="p-4 rounded-[20px] border border-[var(--ts-border)] space-y-3 text-xs">
-        <h4 class="font-extrabold text-[var(--ts-text-primary)]">بيانات المندوب والتتبع</h4>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="font-extrabold text-[var(--ts-text-primary)]">موصل الطلب وتقسيم رسوم التوصيل والتتبع</h4>
+          <span x-show="selectedOrderDetail?.data?.driver_settled"
+            class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700"
+            x-text="`تمت التصفية • ${selectedOrderDetail?.data?.settlement_reference_no || ''}`"></span>
+        </div>
+
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+          <div class="md-field md-field--static sm:col-span-2">
+            <select x-model="deliveryForm.driver_id" @change="onOrderDriverSelected()"
+              :disabled="selectedOrderDetail?.data?.driver_settled"
+              class="md-input">
+              <option value="">— اختر موصل طلبات مسجّل (كابتن) —</option>
+              <template x-for="d in drivers" :key="d.id">
+                <option :value="d.id" x-text="`${d.full_name}${d.code ? ' (' + d.code + ')' : ''} — ${d.phone}${d.governorate ? ' • ' + d.governorate : ''}`"></option>
+              </template>
+            </select>
+            <label class="md-label">الموصل المسجّل (الكابتن)</label>
+          </div>
           <div class="md-field">
             <input type="text" x-model="deliveryForm.assigned_driver_name" placeholder=" " class="md-input">
             <label class="md-label">اسم المندوب</label>
@@ -5127,15 +5492,45 @@
             <label class="md-label">هاتف المندوب</label>
           </div>
           <div class="md-field">
+            <input type="number" min="0" step="1" x-model="deliveryForm.driver_delivery_fee"
+              :disabled="selectedOrderDetail?.data?.driver_settled"
+              placeholder=" " class="md-input font-latin">
+            <label class="md-label">حصة الموصل من التوصيل (اتركه فارغاً للحساب التلقائي)</label>
+          </div>
+          <div class="md-field">
             <input type="text" x-model="deliveryForm.tracking_number" placeholder=" " class="md-input font-latin">
             <label class="md-label">رقم التتبع</label>
           </div>
-          <div class="md-field">
+          <div class="md-field sm:col-span-2">
             <input type="text" x-model="deliveryForm.admin_notes" placeholder=" " class="md-input">
             <label class="md-label">ملاحظات داخلية</label>
           </div>
         </div>
-        <button @click="saveOrderDelivery()" class="ts-btn-secondary">حفظ التوصيل</button>
+
+        <!-- Live Delivery Fee Split & COD Cashbox Preview -->
+        <div class="p-3 rounded-[14px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+          <div>
+            <span class="text-[var(--ts-text-secondary)] block">رسوم التوصيل</span>
+            <span class="font-latin font-extrabold" x-text="formatMoney(orderDeliverySplitPreview().shipping)"></span>
+          </div>
+          <div>
+            <span class="text-emerald-700 block font-bold">حصة الموصل</span>
+            <span class="font-latin font-extrabold text-emerald-700"
+              x-text="`${formatMoney(orderDeliverySplitPreview().driverFee)} (${orderDeliverySplitPreview().driverPct}%)`"></span>
+          </div>
+          <div>
+            <span class="text-[var(--ts-primary)] block font-bold">حصة الإدارة</span>
+            <span class="font-latin font-extrabold text-[var(--ts-primary)]"
+              x-text="`${formatMoney(orderDeliverySplitPreview().platformFee)} (${orderDeliverySplitPreview().platformPct}%)`"></span>
+          </div>
+          <div>
+            <span class="text-amber-700 block font-bold">قيد الصندوق (COD)</span>
+            <span class="font-latin font-extrabold text-amber-700"
+              x-text="selectedOrderDetail?.data?.payment_method === 'cash' ? formatMoney(selectedOrderDetail?.data?.total) : '0 (مدفوع مسبقاً)'"></span>
+          </div>
+        </div>
+
+        <button @click="saveOrderDelivery()" class="ts-btn-secondary">حفظ التوصيل وتوزيع الرسوم</button>
       </div>
 
       <!-- History Timeline -->
@@ -6443,11 +6838,378 @@
           <label class="md-label">أقصى أيام توصيل</label>
         </div>
       </div>
+
+      <!-- Variable Delivery Split for this Zone -->
+      <div class="p-3.5 rounded-[16px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-2.5">
+        <p class="font-extrabold text-[var(--ts-text-primary)]">تقسيم رسوم التوصيل لهذه المنطقة (اختياري)</p>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="md-field md-field--static">
+            <select x-model="zoneForm.driver_share_type" class="md-input">
+              <option value="percentage">نسبة مئوية للموصل (%)</option>
+              <option value="fixed">مبلغ ثابت للموصل (ر.ي)</option>
+            </select>
+            <label class="md-label">نوع التوزيع</label>
+          </div>
+          <div class="md-field">
+            <input type="number" min="0" step="1" x-model="zoneForm.driver_share_value" placeholder=" " class="md-input font-latin">
+            <label class="md-label"
+              x-text="zoneForm.driver_share_type === 'fixed' ? 'مبلغ الموصل (اتركه فارغاً للافتراضي)' : `نسبة الموصل % (الافتراضي ${deliverySplitPolicy.driver_share_percent}%)`"></label>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1">
+          <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 font-extrabold font-latin"
+            x-text="`حصة الموصل: ${formatMoney(zoneSplitPreview().driverFee)} (${zoneSplitPreview().driverPct}%)`"></span>
+          <span class="px-2.5 py-1 rounded-full bg-[var(--ts-primary-soft)] text-[var(--ts-primary)] font-extrabold font-latin"
+            x-text="`حصة الإدارة: ${formatMoney(zoneSplitPreview().platformFee)} (${zoneSplitPreview().platformPct}%)`"></span>
+        </div>
+      </div>
+
       <label class="flex items-center gap-2 font-bold"><input type="checkbox" x-model="zoneForm.is_active"
           class="accent-[#654321]"> مفعلة</label>
       <div class="flex justify-end gap-2">
         <button @click="showZoneModal = false" class="ts-btn-secondary">إلغاء</button>
         <button @click="saveZone()" class="ts-btn-primary">حفظ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Driver Create/Edit Modal -->
+  <div x-show="showDriverModal" x-cloak
+    class="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-3">
+        <h3 class="text-base font-extrabold"
+          x-text="driverForm.id ? 'تعديل بيانات الموصل (الكابتن)' : 'إضافة موصل طلبات جديد'"></h3>
+        <button type="button" @click="showDriverModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div class="md-field">
+          <input type="text" x-model="driverForm.full_name" placeholder=" " class="md-input">
+          <label class="md-label">اسم الموصل الكامل *</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="driverForm.phone" placeholder=" " class="md-input font-latin">
+          <label class="md-label">رقم الهاتف (واتساب) *</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="driverForm.code" placeholder=" " class="md-input font-latin">
+          <label class="md-label">كود الموصل (تلقائي إن تُرك فارغاً)</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="driverForm.national_id" placeholder=" " class="md-input font-latin">
+          <label class="md-label">رقم الهوية / البطاقة (اختياري)</label>
+        </div>
+        <div class="md-field md-field--static">
+          <select x-model="driverForm.vehicle_type" class="md-input">
+            <option value="motorcycle">دراجة نارية</option>
+            <option value="car">سيارة</option>
+            <option value="van">باص / فان</option>
+            <option value="bicycle">دراجة هوائية</option>
+            <option value="other">أخرى</option>
+          </select>
+          <label class="md-label">نوع المركبة</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="driverForm.vehicle_plate" placeholder=" " class="md-input font-latin">
+          <label class="md-label">رقم اللوحة (اختياري)</label>
+        </div>
+        <div class="md-field md-field--static">
+          <select x-model="driverForm.governorate" class="md-input">
+            <option value="">اختر المحافظة</option>
+            <template x-for="g in governorates()" :key="g">
+              <option :value="g" x-text="g"></option>
+            </template>
+          </select>
+          <label class="md-label">المحافظة / نطاق العمل</label>
+        </div>
+        <div class="md-field">
+          <input type="text" x-model="driverForm.district" placeholder=" " class="md-input">
+          <label class="md-label">المديرية / الحي (اختياري)</label>
+        </div>
+      </div>
+
+      <!-- Custom Commission Override -->
+      <div class="p-3.5 rounded-[16px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-2.5">
+        <p class="font-extrabold text-[var(--ts-text-primary)]">سياسة عمولة الموصل من رسوم التوصيل</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="md-field md-field--static">
+            <select x-model="driverForm.commission_mode" class="md-input">
+              <option value="inherit">تلقائي (حسب المنطقة / النسبة الافتراضية)</option>
+              <option value="percentage">نسبة مئوية مخصصة لهذا الموصل (%)</option>
+              <option value="fixed">مبلغ ثابت مخصص لكل طلب (ر.ي)</option>
+            </select>
+            <label class="md-label">نوع العمولة</label>
+          </div>
+          <div class="md-field" x-show="driverForm.commission_mode !== 'inherit'">
+            <input type="number" min="0" step="1" x-model="driverForm.commission_value" placeholder=" " class="md-input font-latin">
+            <label class="md-label"
+              x-text="driverForm.commission_mode === 'fixed' ? 'مبلغ الموصل لكل طلب (ر.ي)' : 'نسبة الموصل (%)'"></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="md-field">
+        <input type="text" x-model="driverForm.notes" placeholder=" " class="md-input">
+        <label class="md-label">ملاحظات إضافية</label>
+      </div>
+
+      <label class="flex items-center gap-2 font-bold cursor-pointer">
+        <input type="checkbox" x-model="driverForm.is_active" class="accent-[#654321]"> موصل نشط (متاح لإسناد الطلبات)
+      </label>
+
+      <div x-show="driverFormError" x-cloak
+        class="p-3 rounded-[14px] bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/40 text-[var(--ts-error)] font-bold">
+        <span x-text="driverFormError"></span>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showDriverModal = false" class="ts-btn-secondary">إلغاء</button>
+        <button type="button" @click="saveDriver()" :disabled="savingDriver" class="ts-btn-primary disabled:opacity-60"
+          x-text="savingDriver ? 'جاري الحفظ...' : 'حفظ الموصل'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Driver Detailed Report & Per-Order Cash Box Statement Modal -->
+  <div x-show="showDriverReportModal" x-cloak
+    class="fixed inset-0 z-[75] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+    <div class="ts-card max-w-5xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ts-border)] pb-3">
+        <div>
+          <h3 class="text-base font-extrabold text-[var(--ts-text-primary)]"
+            x-text="`تقرير وكشف صندوق الموصل: ${activeDriverReport?.driver?.full_name || ''}`"></h3>
+          <p class="text-[11px] text-[var(--ts-text-secondary)]"
+            x-text="`${activeDriverReport?.driver?.code || ''} • ${activeDriverReport?.driver?.phone || ''} • ${vehicleTypeLabel(activeDriverReport?.driver?.vehicle_type)} • ${driverCommissionLabel(activeDriverReport?.driver)}`"></p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 no-print">
+          <button type="button" x-show="can('drivers.settle') && (activeDriverReport?.cashbox?.unsettled_orders_count || 0) > 0"
+            @click="openSettlementModal(activeDriverReport.driver)"
+            class="ts-btn-primary text-xs bg-amber-600 hover:bg-amber-700">تصفية الصندوق (آخر اليوم)</button>
+          <button type="button" @click="exportDriverReportCsv()" class="ts-btn-secondary text-xs">تصدير Excel/CSV</button>
+          <button type="button" @click="printDriverReport()" class="ts-btn-secondary text-xs">طباعة الكشف</button>
+          <button type="button" @click="showDriverReportModal = false"
+            class="w-8 h-8 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+        </div>
+      </div>
+
+      <!-- Live Unsettled Cash Box Banner -->
+      <div class="p-4 rounded-[20px] border border-amber-300/70 bg-amber-50/60 dark:bg-amber-900/15 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="font-extrabold text-amber-900 dark:text-amber-200">ملخص الصندوق الحالي (غير المصفّى — واجب التسليم للإدارة آخر اليوم)</span>
+          <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-900 dark:text-amber-200"
+            x-text="`${activeDriverReport?.cashbox?.unsettled_orders_count ?? 0} طلب (${activeDriverReport?.cashbox?.unsettled_cod_orders_count ?? 0} دفع عند الاستلام)`"></span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+            <span class="text-[10px] text-[var(--ts-text-secondary)] block">إجمالي تحصيل الدفع عند الاستلام (الصندوق)</span>
+            <span class="text-base font-extrabold font-latin text-amber-700"
+              x-text="formatMoney(activeDriverReport?.cashbox?.unsettled_cod_cashbox)"></span>
+          </div>
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+            <span class="text-[10px] text-[var(--ts-text-secondary)] block">مستحقات الموصل من التوصيل</span>
+            <span class="text-base font-extrabold font-latin text-emerald-700"
+              x-text="formatMoney(activeDriverReport?.cashbox?.unsettled_driver_earnings)"></span>
+          </div>
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+            <span class="text-[10px] text-[var(--ts-text-secondary)] block">حصة الإدارة من التوصيل</span>
+            <span class="text-base font-extrabold font-latin text-[var(--ts-primary)]"
+              x-text="formatMoney(activeDriverReport?.cashbox?.unsettled_platform_share)"></span>
+          </div>
+          <div class="p-3 rounded-[14px] bg-[var(--ts-surface)] border border-[var(--ts-primary)]/40">
+            <span class="text-[10px] text-[var(--ts-text-secondary)] block"
+              x-text="Number(activeDriverReport?.cashbox?.net_handover_to_admin || 0) >= 0 ? 'الصافي المطلوب تسليمه للإدارة (بعد خصم مستحقاته)' : 'الصافي المستحق للموصل من الإدارة'"></span>
+            <span class="text-base font-extrabold font-latin"
+              :class="Number(activeDriverReport?.cashbox?.net_handover_to_admin || 0) >= 0 ? 'text-[var(--ts-primary)]' : 'text-emerald-700'"
+              x-text="formatMoney(Math.abs(Number(activeDriverReport?.cashbox?.net_handover_to_admin || 0)))"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Report Period Filter -->
+      <div class="flex flex-wrap items-center gap-2 no-print">
+        <input type="date" x-model="driverReportFromDate" @change="fetchDriverReport(activeDriverReport.driver.id)" class="ts-filter-input font-latin">
+        <input type="date" x-model="driverReportToDate" @change="fetchDriverReport(activeDriverReport.driver.id)" class="ts-filter-input font-latin">
+        <select x-model="driverReportSettlementStatus" @change="fetchDriverReport(activeDriverReport.driver.id)" class="ts-filter-input">
+          <option value="all">جميع الطلبات الموصلة</option>
+          <option value="unsettled">في الصندوق (غير مصفّاة) فقط</option>
+          <option value="settled">المصفّاة فقط</option>
+        </select>
+        <span class="ms-auto text-[11px] font-bold text-[var(--ts-text-secondary)]"
+          x-text="`إجمالي الفترة: ${activeDriverReport?.period_summary?.delivered_orders_count ?? 0} طلب • مستحقات الموصل: ${formatMoney(activeDriverReport?.period_summary?.driver_earnings_total)} • COD: ${formatMoney(activeDriverReport?.period_summary?.cod_collected_total)}`"></span>
+      </div>
+
+      <!-- Per-Order Ledger Table -->
+      <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+        <table class="w-full text-start">
+          <thead class="ts-table-head font-bold text-[11px]">
+            <tr>
+              <th class="px-3 py-2 text-start">رقم الطلب / التاريخ</th>
+              <th class="px-3 py-2 text-start">العميل والمنطقة</th>
+              <th class="px-3 py-2 text-center">الدفع</th>
+              <th class="px-3 py-2 text-end">إجمالي الطلب</th>
+              <th class="px-3 py-2 text-end">رسوم التوصيل</th>
+              <th class="px-3 py-2 text-end">حصة الموصل</th>
+              <th class="px-3 py-2 text-end">حصة الإدارة</th>
+              <th class="px-3 py-2 text-end">في الصندوق (COD)</th>
+              <th class="px-3 py-2 text-center">حالة الصندوق</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="o in (activeDriverReport?.orders || [])" :key="o.id">
+              <tr class="ts-table-row">
+                <td class="px-3 py-2">
+                  <span class="font-latin font-bold text-[var(--ts-primary)]" x-text="o.order_number"></span>
+                  <span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="formatDate(o.delivered_at)"></span>
+                </td>
+                <td class="px-3 py-2">
+                  <span class="font-bold" x-text="o.customer_name"></span>
+                  <span class="block text-[10px] text-[var(--ts-text-secondary)]" x-text="`${o.governorate || '—'}${o.district ? ' / ' + o.district : ''}`"></span>
+                </td>
+                <td class="px-3 py-2 text-center">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                    :class="o.payment_method === 'cash' ? 'bg-amber-500/15 text-amber-800' : 'bg-emerald-500/15 text-emerald-700'"
+                    x-text="o.payment_method === 'cash' ? 'دفع عند الاستلام' : 'مدفوع مسبقاً'"></span>
+                </td>
+                <td class="px-3 py-2 text-end font-latin font-bold" x-text="formatMoney(o.total)"></td>
+                <td class="px-3 py-2 text-end font-latin" x-text="formatMoney(o.shipping_cost)"></td>
+                <td class="px-3 py-2 text-end font-latin font-extrabold text-emerald-700" x-text="formatMoney(o.driver_delivery_fee)"></td>
+                <td class="px-3 py-2 text-end font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(o.platform_delivery_fee)"></td>
+                <td class="px-3 py-2 text-end font-latin font-extrabold text-amber-700" x-text="formatMoney(o.cod_box_amount)"></td>
+                <td class="px-3 py-2 text-center">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                    :class="o.driver_settled ? 'bg-emerald-500/15 text-emerald-700' : 'bg-amber-500/20 text-amber-900'"
+                    x-text="o.driver_settled ? (o.settlement_reference_no || 'مُصفّى ✓') : 'في الصندوق'"></span>
+                </td>
+              </tr>
+            </template>
+            <tr x-show="!(activeDriverReport?.orders || []).length">
+              <td colspan="9" class="px-3 py-8 text-center text-[var(--ts-text-secondary)]">لا توجد طلبات موصلة في هذه الفترة</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Settlements History for this Driver -->
+      <div x-show="(activeDriverReport?.settlements || []).length > 0" class="space-y-2">
+        <h4 class="font-extrabold text-[var(--ts-text-primary)]">سجل تصفيات الصندوق السابقة لهذا الموصل</h4>
+        <div class="overflow-x-auto rounded-2xl border border-[var(--ts-border)]">
+          <table class="w-full text-start">
+            <thead class="ts-table-head font-bold text-[11px]">
+              <tr>
+                <th class="px-3 py-2 text-start">رقم السند</th>
+                <th class="px-3 py-2 text-center">الطلبات</th>
+                <th class="px-3 py-2 text-end">تحصيل COD</th>
+                <th class="px-3 py-2 text-end">مستحقات الموصل</th>
+                <th class="px-3 py-2 text-end">المستلم فعلياً</th>
+                <th class="px-3 py-2 text-start">بواسطة / ملاحظات</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="st in (activeDriverReport?.settlements || [])" :key="st.id">
+                <tr class="ts-table-row">
+                  <td class="px-3 py-2 font-latin font-bold text-[var(--ts-primary)]" x-text="`${st.reference_no} (${st.settlement_date})`"></td>
+                  <td class="px-3 py-2 text-center font-latin" x-text="st.orders_count"></td>
+                  <td class="px-3 py-2 text-end font-latin text-amber-700 font-bold" x-text="formatMoney(st.cod_collected_total)"></td>
+                  <td class="px-3 py-2 text-end font-latin text-emerald-700 font-bold" x-text="formatMoney(st.driver_earnings_total)"></td>
+                  <td class="px-3 py-2 text-end font-latin font-extrabold" x-text="formatMoney(st.actual_cash_received)"></td>
+                  <td class="px-3 py-2 text-[11px]" x-text="`${st.settled_by_name || '—'}${st.notes ? ' • ' + st.notes : ''}`"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- End-of-Day Cash Box Settlement Modal -->
+  <div x-show="showSettlementModal" x-cloak
+    class="fixed inset-0 z-[80] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-3">
+        <div>
+          <h3 class="text-base font-extrabold text-[var(--ts-text-primary)]">تصفية صندوق الموصل (تسليم آخر اليوم)</h3>
+          <p class="text-[11px] text-[var(--ts-text-secondary)]"
+            x-text="`${settlementForm.driver_name || ''} ${settlementForm.driver_code ? '(' + settlementForm.driver_code + ')' : ''}`"></p>
+        </div>
+        <button type="button" @click="showSettlementModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <div class="p-3 rounded-[14px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+          <span class="text-[10px] text-[var(--ts-text-secondary)] block">الطلبات غير المصفّاة</span>
+          <span class="font-latin font-extrabold text-sm"
+            x-text="`${settlementForm.cashbox?.unsettled_orders_count ?? 0} طلب (${settlementForm.cashbox?.unsettled_cod_orders_count ?? 0} COD)`"></span>
+        </div>
+        <div class="p-3 rounded-[14px] bg-amber-50/70 dark:bg-amber-900/15 border border-amber-300/50">
+          <span class="text-[10px] text-amber-800 block font-bold">إجمالي الصندوق (COD)</span>
+          <span class="font-latin font-extrabold text-sm text-amber-700"
+            x-text="formatMoney(settlementForm.cashbox?.unsettled_cod_cashbox)"></span>
+        </div>
+        <div class="p-3 rounded-[14px] bg-emerald-50/70 dark:bg-emerald-900/15 border border-emerald-300/50">
+          <span class="text-[10px] text-emerald-800 block font-bold">مستحقات الموصل</span>
+          <span class="font-latin font-extrabold text-sm text-emerald-700"
+            x-text="formatMoney(settlementForm.cashbox?.unsettled_driver_earnings)"></span>
+        </div>
+        <div class="p-3 rounded-[14px] bg-[var(--ts-primary-soft)]/60 border border-[var(--ts-primary)]/25">
+          <span class="text-[10px] text-[var(--ts-primary)] block font-bold">حصة الإدارة من التوصيل</span>
+          <span class="font-latin font-extrabold text-sm text-[var(--ts-primary)]"
+            x-text="formatMoney(settlementForm.cashbox?.unsettled_platform_share)"></span>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <label class="font-extrabold text-[var(--ts-text-primary)] block">طريقة تسوية الصندوق</label>
+        <div class="grid grid-cols-1 gap-2">
+          <label class="flex items-start gap-2.5 p-3 rounded-[14px] border cursor-pointer transition"
+            :class="settlementForm.settlement_mode === 'net_deduct' ? 'border-[var(--ts-primary)] bg-[var(--ts-primary-soft)]/50' : 'border-[var(--ts-border)]'">
+            <input type="radio" value="net_deduct" x-model="settlementForm.settlement_mode" @change="onSettlementModeChanged()" class="mt-0.5 accent-[#654321]">
+            <div>
+              <p class="font-bold">مقاصة صافية (خصم مستحقات الموصل من الصندوق وتسليم الصافي للإدارة)</p>
+              <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`الصافي المتوقع: ${formatMoney(settlementForm.cashbox?.net_handover_to_admin)}`"></p>
+            </div>
+          </label>
+          <label class="flex items-start gap-2.5 p-3 rounded-[14px] border cursor-pointer transition"
+            :class="settlementForm.settlement_mode === 'gross_handover' ? 'border-[var(--ts-primary)] bg-[var(--ts-primary-soft)]/50' : 'border-[var(--ts-border)]'">
+            <input type="radio" value="gross_handover" x-model="settlementForm.settlement_mode" @change="onSettlementModeChanged()" class="mt-0.5 accent-[#654321]">
+            <div>
+              <p class="font-bold">تسليم كامل رصيد الصندوق (COD) وصرف مستحقات الموصل منفصلاً</p>
+              <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`المبلغ المطلوب تسليمه: ${formatMoney(settlementForm.cashbox?.gross_handover_to_admin)}`"></p>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="md-field">
+          <input type="number" step="1" x-model="settlementForm.actual_cash_received" placeholder=" " class="md-input font-latin">
+          <label class="md-label">المبلغ الفعلي المستلم (ر.ي)</label>
+        </div>
+        <div class="md-field">
+          <input type="date" x-model="settlementForm.settlement_date" placeholder=" " class="md-input font-latin">
+          <label class="md-label">تاريخ التصفية</label>
+        </div>
+      </div>
+
+      <div x-show="Math.abs(Number(settlementForm.actual_cash_received || 0) - settlementExpectedHandover()) > 0.01"
+        class="p-2.5 rounded-[12px] bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[11px]"
+        x-text="`تنبيه: يوجد فرق (عجز/زيادة) بقيمة ${formatMoney(Number(settlementForm.actual_cash_received || 0) - settlementExpectedHandover())} عن المبلغ المتوقع (${formatMoney(settlementExpectedHandover())})`"></div>
+
+      <div class="md-field">
+        <input type="text" x-model="settlementForm.notes" placeholder=" " class="md-input">
+        <label class="md-label">ملاحظات سند التصفية (اختياري)</label>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showSettlementModal = false" class="ts-btn-secondary">إلغاء</button>
+        <button type="button" @click="submitDriverSettlement()" :disabled="savingSettlement"
+          class="ts-btn-primary disabled:opacity-60"
+          x-text="savingSettlement ? 'جاري اعتماد التصفية...' : 'اعتماد وتصفية الصندوق'"></button>
       </div>
     </div>
   </div>

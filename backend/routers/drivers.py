@@ -1,0 +1,875 @@
+"""Delivery drivers (captains), variable delivery split policy, COD cash box & end-of-day settlements router."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+import re
+from typing import Any, Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from backend.db import adapt_jsonb, db
+from backend.helpers import (
+    compute_delivery_fee_split,
+    load_default_delivery_split,
+    serialize_row,
+    serialize_rows,
+)
+from backend.security import StaffPrincipal, require_permission
+
+router = APIRouter(prefix="/api/drivers", tags=["Delivery Drivers & Cash Box"])
+
+_VEHICLE_TYPES = {"motorcycle", "car", "van", "bicycle", "other"}
+_COMMISSION_MODES = {"inherit", "percentage", "fixed"}
+_SETTLEMENT_MODES = {"net_deduct", "gross_handover"}
+_AVAILABILITY_STATUSES = {"available", "busy", "offline"}
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+class DeliveryPricingSplitPayload(BaseModel):
+    driver_share_percent: float = Field(..., ge=0, le=100)
+
+
+class DriverPayload(BaseModel):
+    code: Optional[str] = None
+    full_name: str = Field(..., min_length=2)
+    phone: str = Field(..., min_length=6)
+    national_id: Optional[str] = None
+    vehicle_type: str = Field(default="motorcycle")
+    vehicle_plate: Optional[str] = None
+    governorate: Optional[str] = None
+    district: Optional[str] = None
+    address: Optional[str] = None
+    commission_mode: str = Field(default="inherit")
+    commission_value: Optional[float] = Field(default=None, ge=0)
+    availability_status: str = Field(default="offline")
+    notes: Optional[str] = None
+    is_active: bool = True
+
+
+class DriverSettlementCreatePayload(BaseModel):
+    order_ids: Optional[list[str]] = None
+    settlement_mode: str = Field(default="net_deduct")
+    actual_cash_received: Optional[float] = None
+    settlement_date: Optional[str] = None
+    notes: Optional[str] = None
+
+
+def _clean_text(val: Optional[str]) -> Optional[str]:
+    if val is None:
+        return None
+    s = val.strip()
+    return s if s else None
+
+
+def _validate_driver_payload(payload: DriverPayload) -> dict[str, Any]:
+    full_name = (payload.full_name or "").strip()
+    phone = (payload.phone or "").strip()
+    if len(full_name) < 2:
+        raise HTTPException(status_code=400, detail="يرجى إدخال اسم الموصل")
+    if len(phone) < 6:
+        raise HTTPException(status_code=400, detail="يرجى إدخال رقم هاتف صحيح للموصل")
+
+    vehicle_type = (payload.vehicle_type or "motorcycle").strip().lower()
+    if vehicle_type not in _VEHICLE_TYPES:
+        raise HTTPException(status_code=400, detail="نوع المركبة غير صالح")
+
+    comm_mode = (payload.commission_mode or "inherit").strip().lower()
+    if comm_mode not in _COMMISSION_MODES:
+        raise HTTPException(status_code=400, detail="نوع عمولة الموصل غير صالح")
+
+    comm_val = payload.commission_value
+    if comm_mode == "inherit":
+        comm_val = None
+    else:
+        if comm_val is None:
+            raise HTTPException(status_code=400, detail="يرجى إدخال قيمة نسبة أو مبلغ الموصل")
+        comm_val = round(float(comm_val), 2)
+        if comm_mode == "percentage" and (comm_val < 0 or comm_val > 100):
+            raise HTTPException(status_code=400, detail="نسبة الموصل يجب أن تكون بين 0% و 100%")
+        if comm_mode == "fixed" and comm_val < 0:
+            raise HTTPException(status_code=400, detail="المبلغ الثابت للموصل يجب أن يكون >= 0")
+
+    avail = (payload.availability_status or "offline").strip().lower()
+    if avail not in _AVAILABILITY_STATUSES:
+        avail = "offline"
+
+    return {
+        "code": _clean_text(payload.code),
+        "full_name": full_name,
+        "phone": phone,
+        "national_id": _clean_text(payload.national_id),
+        "vehicle_type": vehicle_type,
+        "vehicle_plate": _clean_text(payload.vehicle_plate),
+        "governorate": _clean_text(payload.governorate),
+        "district": _clean_text(payload.district),
+        "address": _clean_text(payload.address),
+        "commission_mode": comm_mode,
+        "commission_value": comm_val,
+        "availability_status": avail,
+        "notes": _clean_text(payload.notes),
+        "is_active": bool(payload.is_active),
+    }
+
+
+def _generate_driver_code(conn: Any) -> str:
+    row = conn.execute("SELECT COUNT(*)::int AS cnt FROM public.delivery_drivers").fetchone()
+    base_num = int((row or {}).get("cnt") or 0) + 1
+    for attempt in range(50):
+        candidate = f"DRV-{base_num + attempt:03d}"
+        exists = conn.execute("SELECT 1 FROM public.delivery_drivers WHERE code = %s", (candidate,)).fetchone()
+        if not exists:
+            return candidate
+    return f"DRV-{uuid.uuid4().hex[:6].upper()}"
+
+
+def _generate_settlement_ref(conn: Any, settle_date: date) -> str:
+    prefix = f"STL-{settle_date.strftime('%Y%m%d')}-"
+    row = conn.execute(
+        "SELECT COUNT(*)::int AS cnt FROM public.driver_settlements WHERE reference_no LIKE %s",
+        (f"{prefix}%",),
+    ).fetchone()
+    seq = int((row or {}).get("cnt") or 0) + 1
+    for attempt in range(50):
+        candidate = f"{prefix}{seq + attempt:04d}"
+        exists = conn.execute(
+            "SELECT 1 FROM public.driver_settlements WHERE reference_no = %s",
+            (candidate,),
+        ).fetchone()
+        if not exists:
+            return candidate
+    return f"{prefix}{uuid.uuid4().hex[:4].upper()}"
+
+
+def _parse_optional_dates(
+    from_date: Optional[str],
+    to_date: Optional[str],
+) -> tuple[datetime | None, datetime | None]:
+    dt_from: datetime | None = None
+    dt_to: datetime | None = None
+    try:
+        if from_date and from_date.strip():
+            dt_from = datetime.fromisoformat(from_date.strip().replace("Z", "+00:00"))
+            if dt_from.tzinfo is None:
+                dt_from = dt_from.replace(tzinfo=timezone.utc)
+        if to_date and to_date.strip():
+            raw = to_date.strip()
+            dt_to = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt_to.tzinfo is None:
+                dt_to = dt_to.replace(tzinfo=timezone.utc)
+            if len(raw) == 10:
+                dt_to = dt_to.replace(hour=23, minute=59, second=59, microsecond=999999)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="صيغة التاريخ غير صالحة (YYYY-MM-DD)") from exc
+    if dt_from and dt_to and dt_from > dt_to:
+        raise HTTPException(status_code=400, detail="تاريخ البداية يجب أن يكون أقدم من تاريخ النهاية")
+    return dt_from, dt_to
+
+
+def _effective_order_cod_sql(alias: str = "o") -> str:
+    return f"""(CASE WHEN {alias}.payment_method = 'cash' THEN COALESCE(NULLIF({alias}.cod_amount, 0), {alias}.total, 0) ELSE 0 END)"""
+
+
+# ==================== GLOBAL DELIVERY SPLIT POLICY ====================
+@router.get("/pricing-split")
+def get_delivery_pricing_split(
+    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+) -> dict:
+    db.ensure_drivers_schema()
+    split = load_default_delivery_split(db, actor_id=staff.id)
+    sample = compute_delivery_fee_split(500.0, default_driver_percent=split["driver_share_percent"])
+    return {"success": True, "data": {**split, "sample_500": sample}}
+
+
+@router.put("/pricing-split")
+def update_delivery_pricing_split(
+    payload: DeliveryPricingSplitPayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.write")),
+) -> dict:
+    db.ensure_drivers_schema()
+    driver_pct = round(float(payload.driver_share_percent), 2)
+    platform_pct = round(max(0.0, 100.0 - driver_pct), 2)
+    value = {
+        "driver_share_percent": driver_pct,
+        "platform_share_percent": platform_pct,
+    }
+    db.execute(
+        """
+        INSERT INTO public.store_settings (key, value, updated_by, updated_at)
+        VALUES ('delivery_pricing_split', %s, %s, NOW())
+        ON CONFLICT (key) DO UPDATE
+        SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+        """,
+        (adapt_jsonb(value), staff.id),
+        actor_id=staff.id,
+    )
+    db.audit(staff.id, "delivery_pricing_split.updated", "store_settings", "delivery_pricing_split", new_data=value)
+    sample = compute_delivery_fee_split(500.0, default_driver_percent=driver_pct)
+    return {"success": True, "data": {**value, "sample_500": sample}}
+
+
+# ==================== SETTLEMENTS HISTORY (GLOBAL) ====================
+@router.get("/settlements/history")
+def list_all_driver_settlements(
+    driver_id: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+) -> dict:
+    db.ensure_drivers_schema()
+    dt_from, dt_to = _parse_optional_dates(from_date, to_date)
+    conditions = ["1=1"]
+    params: list[Any] = []
+    if driver_id and driver_id.strip():
+        conditions.append("ds.driver_id = %s")
+        params.append(driver_id.strip())
+    if dt_from:
+        conditions.append("ds.settled_at >= %s")
+        params.append(dt_from)
+    if dt_to:
+        conditions.append("ds.settled_at <= %s")
+        params.append(dt_to)
+
+    rows = db.query(
+        f"""
+        SELECT
+          ds.*,
+          d.code AS driver_code,
+          d.full_name AS driver_name,
+          d.phone AS driver_phone,
+          pr.full_name AS settled_by_name
+        FROM public.driver_settlements ds
+        JOIN public.delivery_drivers d ON d.id = ds.driver_id
+        LEFT JOIN public.profiles pr ON pr.id = ds.settled_by
+        WHERE {' AND '.join(conditions)}
+        ORDER BY ds.settled_at DESC
+        LIMIT %s
+        """,
+        (*params, limit),
+        actor_id=staff.id,
+    )
+    return {"success": True, "data": serialize_rows(rows)}
+
+
+# ==================== DRIVERS LIST & EXECUTIVE KPI SUMMARY ====================
+@router.get("")
+def list_drivers(
+    search: Optional[str] = None,
+    is_active: Optional[bool] = None,
+    governorate: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+) -> dict:
+    db.ensure_drivers_schema()
+    dt_from, dt_to = _parse_optional_dates(from_date, to_date)
+    default_split = load_default_delivery_split(db, actor_id=staff.id)
+
+    driver_conds = ["1=1"]
+    driver_params: list[Any] = []
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        driver_conds.append(
+            "(d.full_name ILIKE %s OR d.phone ILIKE %s OR COALESCE(d.code, '') ILIKE %s OR COALESCE(d.vehicle_plate, '') ILIKE %s OR COALESCE(d.governorate, '') ILIKE %s)"
+        )
+        driver_params.extend([like] * 5)
+    if is_active is not None:
+        driver_conds.append("d.is_active = %s")
+        driver_params.append(is_active)
+    if governorate and governorate.strip():
+        driver_conds.append("d.governorate = %s")
+        driver_params.append(governorate.strip())
+
+    period_conds = ["o.status = 'delivered'"]
+    period_params: list[Any] = []
+    if dt_from:
+        period_conds.append("COALESCE(o.delivered_at, o.updated_at, o.created_at) >= %s")
+        period_params.append(dt_from)
+    if dt_to:
+        period_conds.append("COALESCE(o.delivered_at, o.updated_at, o.created_at) <= %s")
+        period_params.append(dt_to)
+    period_where = " AND ".join(period_conds)
+    cod_expr = _effective_order_cod_sql("o")
+
+    rows = db.query(
+        f"""
+        WITH period_stats AS (
+          SELECT
+            o.driver_id,
+            COUNT(*)::int AS delivered_orders_count,
+            COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS cod_orders_count,
+            COALESCE(SUM(o.shipping_cost), 0)::numeric(12,2) AS total_shipping_fees,
+            COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS total_driver_earnings,
+            COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS total_platform_share,
+            COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS period_cod_total
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL AND {period_where}
+          GROUP BY o.driver_id
+        ),
+        cashbox_stats AS (
+          SELECT
+            o.driver_id,
+            COUNT(*)::int AS unsettled_orders_count,
+            COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS unsettled_cod_orders_count,
+            COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS unsettled_cod_cashbox,
+            COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS unsettled_driver_earnings,
+            COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS unsettled_platform_share
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL
+            AND o.status = 'delivered'
+            AND COALESCE(o.driver_settled, false) = false
+          GROUP BY o.driver_id
+        ),
+        active_stats AS (
+          SELECT
+            o.driver_id,
+            COUNT(*)::int AS active_orders_count
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL
+            AND o.status IN ('pending', 'confirmed', 'processing', 'shipped')
+          GROUP BY o.driver_id
+        ),
+        settlement_stats AS (
+          SELECT
+            ds.driver_id,
+            COUNT(*)::int AS settlements_count,
+            COALESCE(SUM(ds.cod_collected_total), 0)::numeric(12,2) AS settled_cod_total,
+            COALESCE(SUM(ds.driver_earnings_total), 0)::numeric(12,2) AS settled_earnings_total,
+            COALESCE(SUM(ds.actual_cash_received), 0)::numeric(12,2) AS settled_cash_received_total,
+            MAX(ds.settled_at) AS last_settled_at
+          FROM public.driver_settlements ds
+          GROUP BY ds.driver_id
+        )
+        SELECT
+          d.*,
+          COALESCE(ps.delivered_orders_count, 0)::int AS delivered_orders_count,
+          COALESCE(ps.cod_orders_count, 0)::int AS cod_orders_count,
+          COALESCE(ps.total_shipping_fees, 0)::numeric(12,2) AS total_shipping_fees,
+          COALESCE(ps.total_driver_earnings, 0)::numeric(12,2) AS total_driver_earnings,
+          COALESCE(ps.total_platform_share, 0)::numeric(12,2) AS total_platform_share,
+          COALESCE(ps.period_cod_total, 0)::numeric(12,2) AS period_cod_total,
+          COALESCE(cb.unsettled_orders_count, 0)::int AS unsettled_orders_count,
+          COALESCE(cb.unsettled_cod_orders_count, 0)::int AS unsettled_cod_orders_count,
+          COALESCE(cb.unsettled_cod_cashbox, 0)::numeric(12,2) AS unsettled_cod_cashbox,
+          COALESCE(cb.unsettled_driver_earnings, 0)::numeric(12,2) AS unsettled_driver_earnings,
+          COALESCE(cb.unsettled_platform_share, 0)::numeric(12,2) AS unsettled_platform_share,
+          (COALESCE(cb.unsettled_cod_cashbox, 0) - COALESCE(cb.unsettled_driver_earnings, 0))::numeric(12,2) AS unsettled_net_to_admin,
+          COALESCE(act.active_orders_count, 0)::int AS active_orders_count,
+          COALESCE(st.settlements_count, 0)::int AS settlements_count,
+          COALESCE(st.settled_cod_total, 0)::numeric(12,2) AS settled_cod_total,
+          COALESCE(st.settled_earnings_total, 0)::numeric(12,2) AS settled_earnings_total,
+          COALESCE(st.settled_cash_received_total, 0)::numeric(12,2) AS settled_cash_received_total,
+          st.last_settled_at
+        FROM public.delivery_drivers d
+        LEFT JOIN period_stats ps ON ps.driver_id = d.id
+        LEFT JOIN cashbox_stats cb ON cb.driver_id = d.id
+        LEFT JOIN active_stats act ON act.driver_id = d.id
+        LEFT JOIN settlement_stats st ON st.driver_id = d.id
+        WHERE {' AND '.join(driver_conds)}
+        ORDER BY d.is_active DESC, COALESCE(cb.unsettled_cod_cashbox, 0) DESC, d.created_at DESC
+        """,
+        (*period_params, *driver_params),
+        actor_id=staff.id,
+    )
+
+    items = serialize_rows(rows)
+    summary = {
+        "total_drivers": len(items),
+        "active_drivers": sum(1 for r in items if r.get("is_active")),
+        "delivered_orders_count": sum(int(r.get("delivered_orders_count") or 0) for r in items),
+        "active_orders_count": sum(int(r.get("active_orders_count") or 0) for r in items),
+        "total_shipping_fees": round(sum(float(r.get("total_shipping_fees") or 0) for r in items), 2),
+        "total_driver_earnings": round(sum(float(r.get("total_driver_earnings") or 0) for r in items), 2),
+        "total_platform_share": round(sum(float(r.get("total_platform_share") or 0) for r in items), 2),
+        "unsettled_orders_count": sum(int(r.get("unsettled_orders_count") or 0) for r in items),
+        "unsettled_cod_cashbox": round(sum(float(r.get("unsettled_cod_cashbox") or 0) for r in items), 2),
+        "unsettled_driver_earnings": round(sum(float(r.get("unsettled_driver_earnings") or 0) for r in items), 2),
+        "unsettled_net_to_admin": round(sum(float(r.get("unsettled_net_to_admin") or 0) for r in items), 2),
+        "settled_cash_received_total": round(sum(float(r.get("settled_cash_received_total") or 0) for r in items), 2),
+    }
+    return {
+        "success": True,
+        "data": items,
+        "summary": summary,
+        "default_split": default_split,
+    }
+
+
+@router.post("")
+def create_driver(
+    payload: DriverPayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.write")),
+) -> dict:
+    db.ensure_drivers_schema()
+    clean = _validate_driver_payload(payload)
+    with db.transaction(actor_id=staff.id) as conn:
+        code = clean["code"] or _generate_driver_code(conn)
+        row = conn.execute(
+            """
+            INSERT INTO public.delivery_drivers (
+              code, full_name, phone, national_id, vehicle_type, vehicle_plate,
+              governorate, district, address, commission_mode, commission_value,
+              availability_status, notes, is_active
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                code,
+                clean["full_name"],
+                clean["phone"],
+                clean["national_id"],
+                clean["vehicle_type"],
+                clean["vehicle_plate"],
+                clean["governorate"],
+                clean["district"],
+                clean["address"],
+                clean["commission_mode"],
+                clean["commission_value"],
+                clean["availability_status"],
+                clean["notes"],
+                clean["is_active"],
+            ),
+        ).fetchone()
+    db.audit(staff.id, "driver.created", "delivery_driver", row["id"], new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.put("/{driver_id}")
+def update_driver(
+    driver_id: str,
+    payload: DriverPayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.write")),
+) -> dict:
+    db.ensure_drivers_schema()
+    clean = _validate_driver_payload(payload)
+    row = db.query_one(
+        """
+        UPDATE public.delivery_drivers
+        SET
+          code = COALESCE(%s, code),
+          full_name = %s,
+          phone = %s,
+          national_id = %s,
+          vehicle_type = %s,
+          vehicle_plate = %s,
+          governorate = %s,
+          district = %s,
+          address = %s,
+          commission_mode = %s,
+          commission_value = %s,
+          availability_status = %s,
+          notes = %s,
+          is_active = %s,
+          updated_at = NOW()
+        WHERE id = %s
+        RETURNING *
+        """,
+        (
+            clean["code"],
+            clean["full_name"],
+            clean["phone"],
+            clean["national_id"],
+            clean["vehicle_type"],
+            clean["vehicle_plate"],
+            clean["governorate"],
+            clean["district"],
+            clean["address"],
+            clean["commission_mode"],
+            clean["commission_value"],
+            clean["availability_status"],
+            clean["notes"],
+            clean["is_active"],
+            driver_id,
+        ),
+        actor_id=staff.id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="الموصل غير موجود")
+    db.audit(staff.id, "driver.updated", "delivery_driver", driver_id, new_data=row)
+    return {"success": True, "data": serialize_row(row)}
+
+
+@router.delete("/{driver_id}")
+def delete_driver(
+    driver_id: str,
+    staff: StaffPrincipal = Depends(require_permission("drivers.write")),
+) -> dict:
+    db.ensure_drivers_schema()
+    has_settlements = db.query_one(
+        "SELECT 1 FROM public.driver_settlements WHERE driver_id = %s LIMIT 1",
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    if has_settlements:
+        raise HTTPException(
+            status_code=400,
+            detail="لا يمكن حذف الموصل لوجود سندات تصفية مالية مرتبطة به؛ يمكنك إيقاف تفعيله بدلاً من الحذف",
+        )
+    has_unsettled = db.query_one(
+        """
+        SELECT 1 FROM public.orders
+        WHERE driver_id = %s AND status = 'delivered' AND COALESCE(driver_settled, false) = false
+        LIMIT 1
+        """,
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    if has_unsettled:
+        raise HTTPException(
+            status_code=400,
+            detail="لا يمكن حذف الموصل لوجود طلبات موصلة غير مصفّاة في صندوقه؛ قم بالتصفية أولاً",
+        )
+    deleted = db.query_one(
+        "DELETE FROM public.delivery_drivers WHERE id = %s RETURNING id, code, full_name",
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="الموصل غير موجود")
+    db.audit(staff.id, "driver.deleted", "delivery_driver", driver_id, old_data=deleted)
+    return {"success": True, "id": driver_id}
+
+
+# ==================== DRIVER DETAILED STATEMENT & CASH BOX REPORT ====================
+@router.get("/{driver_id}/report")
+def get_driver_report(
+    driver_id: str,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    settlement_status: str = Query(default="all"),
+    staff: StaffPrincipal = Depends(require_permission("drivers.read")),
+) -> dict:
+    db.ensure_drivers_schema()
+    driver = db.query_one(
+        "SELECT * FROM public.delivery_drivers WHERE id = %s",
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    if not driver:
+        raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+    dt_from, dt_to = _parse_optional_dates(from_date, to_date)
+    clean_status = (settlement_status or "all").strip().lower()
+    if clean_status not in ("all", "unsettled", "settled"):
+        raise HTTPException(status_code=400, detail="حالة التصفية غير صالحة")
+
+    default_split = load_default_delivery_split(db, actor_id=staff.id)
+    cod_expr = _effective_order_cod_sql("o")
+
+    # 1. Live Unsettled Cash Box across ALL unsettled delivered orders (never misses prior day cash)
+    cashbox_row = db.query_one(
+        f"""
+        SELECT
+          COUNT(*)::int AS unsettled_orders_count,
+          COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS unsettled_cod_orders_count,
+          COUNT(*) FILTER (WHERE o.payment_method <> 'cash')::int AS unsettled_prepaid_orders_count,
+          COALESCE(SUM(o.shipping_cost), 0)::numeric(12,2) AS unsettled_shipping_fees,
+          COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS unsettled_driver_earnings,
+          COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS unsettled_platform_share,
+          COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS unsettled_cod_cashbox
+        FROM public.orders o
+        WHERE o.driver_id = %s
+          AND o.status = 'delivered'
+          AND COALESCE(o.driver_settled, false) = false
+        """,
+        (driver_id,),
+        actor_id=staff.id,
+    ) or {}
+    cb_cod = float(cashbox_row.get("unsettled_cod_cashbox") or 0)
+    cb_drv = float(cashbox_row.get("unsettled_driver_earnings") or 0)
+    cashbox = {
+        "unsettled_orders_count": int(cashbox_row.get("unsettled_orders_count") or 0),
+        "unsettled_cod_orders_count": int(cashbox_row.get("unsettled_cod_orders_count") or 0),
+        "unsettled_prepaid_orders_count": int(cashbox_row.get("unsettled_prepaid_orders_count") or 0),
+        "unsettled_shipping_fees": round(float(cashbox_row.get("unsettled_shipping_fees") or 0), 2),
+        "unsettled_driver_earnings": round(cb_drv, 2),
+        "unsettled_platform_share": round(float(cashbox_row.get("unsettled_platform_share") or 0), 2),
+        "unsettled_cod_cashbox": round(cb_cod, 2),
+        "net_handover_to_admin": round(cb_cod - cb_drv, 2),
+        "gross_handover_to_admin": round(cb_cod, 2),
+    }
+
+    # 2. Filtered Delivered Orders Ledger
+    order_conds = ["o.driver_id = %s", "o.status = 'delivered'"]
+    order_params: list[Any] = [driver_id]
+    if dt_from:
+        order_conds.append("COALESCE(o.delivered_at, o.updated_at, o.created_at) >= %s")
+        order_params.append(dt_from)
+    if dt_to:
+        order_conds.append("COALESCE(o.delivered_at, o.updated_at, o.created_at) <= %s")
+        order_params.append(dt_to)
+    if clean_status == "unsettled":
+        order_conds.append("COALESCE(o.driver_settled, false) = false")
+    elif clean_status == "settled":
+        order_conds.append("COALESCE(o.driver_settled, false) = true")
+
+    orders = db.query(
+        f"""
+        SELECT
+          o.id,
+          o.order_number,
+          o.status,
+          o.payment_method,
+          o.payment_status,
+          o.subtotal,
+          o.shipping_cost,
+          o.discount,
+          o.total,
+          o.driver_delivery_fee,
+          o.platform_delivery_fee,
+          o.driver_fee_percent,
+          {cod_expr}::numeric(12,2) AS cod_box_amount,
+          o.cod_collected,
+          o.cod_collected_at,
+          COALESCE(o.driver_settled, false) AS driver_settled,
+          o.driver_settlement_id,
+          ds.reference_no AS settlement_reference_no,
+          COALESCE(o.delivered_at, o.updated_at, o.created_at) AS delivered_at,
+          o.created_at,
+          COALESCE(o.shipping_address->>'full_name', p.full_name, 'عميل') AS customer_name,
+          COALESCE(o.shipping_address->>'phone', p.phone, '') AS customer_phone,
+          COALESCE(o.shipping_address->>'city', '') AS governorate,
+          COALESCE(o.shipping_address->>'state', '') AS district
+        FROM public.orders o
+        LEFT JOIN public.profiles p ON p.id = o.user_id
+        LEFT JOIN public.driver_settlements ds ON ds.id = o.driver_settlement_id
+        WHERE {' AND '.join(order_conds)}
+        ORDER BY COALESCE(o.delivered_at, o.updated_at, o.created_at) DESC
+        """,
+        tuple(order_params),
+        actor_id=staff.id,
+    )
+    orders_out = serialize_rows(orders)
+
+    period_cod = round(sum(float(o.get("cod_box_amount") or 0) for o in orders_out), 2)
+    period_drv = round(sum(float(o.get("driver_delivery_fee") or 0) for o in orders_out), 2)
+    period_plat = round(sum(float(o.get("platform_delivery_fee") or 0) for o in orders_out), 2)
+    period_summary = {
+        "delivered_orders_count": len(orders_out),
+        "cod_orders_count": sum(1 for o in orders_out if o.get("payment_method") == "cash"),
+        "prepaid_orders_count": sum(1 for o in orders_out if o.get("payment_method") != "cash"),
+        "total_orders_amount": round(sum(float(o.get("total") or 0) for o in orders_out), 2),
+        "total_shipping_fees": round(sum(float(o.get("shipping_cost") or 0) for o in orders_out), 2),
+        "driver_earnings_total": period_drv,
+        "platform_share_total": period_plat,
+        "cod_collected_total": period_cod,
+        "net_to_admin": round(period_cod - period_drv, 2),
+    }
+
+    # 3. Active In-Flight Orders assigned to this driver
+    active_orders = db.query(
+        """
+        SELECT
+          o.id, o.order_number, o.status, o.payment_method, o.total, o.shipping_cost,
+          o.driver_delivery_fee, o.platform_delivery_fee, o.created_at,
+          COALESCE(o.shipping_address->>'full_name', p.full_name, 'عميل') AS customer_name,
+          COALESCE(o.shipping_address->>'city', '') AS governorate,
+          COALESCE(o.shipping_address->>'state', '') AS district
+        FROM public.orders o
+        LEFT JOIN public.profiles p ON p.id = o.user_id
+        WHERE o.driver_id = %s
+          AND o.status IN ('pending', 'confirmed', 'processing', 'shipped')
+        ORDER BY o.created_at DESC
+        """,
+        (driver_id,),
+        actor_id=staff.id,
+    )
+
+    # 4. Historical Settlements for this driver
+    settlements = db.query(
+        """
+        SELECT ds.*, pr.full_name AS settled_by_name
+        FROM public.driver_settlements ds
+        LEFT JOIN public.profiles pr ON pr.id = ds.settled_by
+        WHERE ds.driver_id = %s
+        ORDER BY ds.settled_at DESC
+        LIMIT 50
+        """,
+        (driver_id,),
+        actor_id=staff.id,
+    )
+
+    return {
+        "success": True,
+        "driver": serialize_row(driver),
+        "default_split": default_split,
+        "cashbox": cashbox,
+        "period_summary": period_summary,
+        "orders": orders_out,
+        "active_orders": serialize_rows(active_orders),
+        "settlements": serialize_rows(settlements),
+    }
+
+
+# ==================== END-OF-DAY CASH BOX SETTLEMENT ====================
+@router.post("/{driver_id}/settlements")
+def create_driver_settlement(
+    driver_id: str,
+    payload: DriverSettlementCreatePayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.settle")),
+) -> dict:
+    """Settle unsettled delivered orders in a driver's Cash Box (End-of-Day Handover to Management)."""
+    db.ensure_drivers_schema()
+    mode = (payload.settlement_mode or "net_deduct").strip().lower()
+    if mode not in _SETTLEMENT_MODES:
+        raise HTTPException(status_code=400, detail="طريقة التصفية غير صالحة (net_deduct أو gross_handover)")
+
+    settle_date = date.today()
+    if payload.settlement_date and payload.settlement_date.strip():
+        try:
+            settle_date = date.fromisoformat(payload.settlement_date.strip()[:10])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="صيغة تاريخ التصفية غير صالحة (YYYY-MM-DD)") from exc
+
+    clean_order_ids: list[str] | None = None
+    if payload.order_ids is not None:
+        clean_order_ids = []
+        for raw_oid in payload.order_ids:
+            val = str(raw_oid or "").strip()
+            if not val:
+                continue
+            if not _UUID_RE.match(val):
+                raise HTTPException(status_code=400, detail="معرّف أحد الطلبات غير صالح")
+            if val not in clean_order_ids:
+                clean_order_ids.append(val)
+
+    cod_expr = _effective_order_cod_sql("o")
+    with db.transaction(actor_id=staff.id) as conn:
+        driver = conn.execute(
+            "SELECT id, code, full_name, phone FROM public.delivery_drivers WHERE id = %s",
+            (driver_id,),
+        ).fetchone()
+        if not driver:
+            raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+        if clean_order_ids:
+            orders = conn.execute(
+                f"""
+                SELECT
+                  o.id, o.order_number, o.payment_method, o.payment_status,
+                  o.shipping_cost, o.driver_delivery_fee, o.platform_delivery_fee,
+                  {cod_expr}::numeric(12,2) AS cod_box_amount
+                FROM public.orders o
+                WHERE o.driver_id = %s
+                  AND o.status = 'delivered'
+                  AND COALESCE(o.driver_settled, false) = false
+                  AND o.id = ANY(%s::uuid[])
+                FOR UPDATE
+                """,
+                (driver_id, clean_order_ids),
+            ).fetchall()
+        else:
+            orders = conn.execute(
+                f"""
+                SELECT
+                  o.id, o.order_number, o.payment_method, o.payment_status,
+                  o.shipping_cost, o.driver_delivery_fee, o.platform_delivery_fee,
+                  {cod_expr}::numeric(12,2) AS cod_box_amount
+                FROM public.orders o
+                WHERE o.driver_id = %s
+                  AND o.status = 'delivered'
+                  AND COALESCE(o.driver_settled, false) = false
+                FOR UPDATE
+                """,
+                (driver_id,),
+            ).fetchall()
+
+        if not orders:
+            raise HTTPException(
+                status_code=400,
+                detail="لا توجد طلبات موصلة غير مصفّاة في صندوق هذا الموصل",
+            )
+
+        orders_count = len(orders)
+        cod_orders_count = sum(1 for o in orders if (o.get("payment_method") or "").lower() == "cash")
+        total_shipping_fees = round(sum(float(o.get("shipping_cost") or 0) for o in orders), 2)
+        driver_earnings_total = round(sum(float(o.get("driver_delivery_fee") or 0) for o in orders), 2)
+        platform_share_total = round(sum(float(o.get("platform_delivery_fee") or 0) for o in orders), 2)
+        cod_collected_total = round(sum(float(o.get("cod_box_amount") or 0) for o in orders), 2)
+
+        expected_handover = (
+            round(cod_collected_total - driver_earnings_total, 2)
+            if mode == "net_deduct"
+            else round(cod_collected_total, 2)
+        )
+        actual_received = (
+            round(float(payload.actual_cash_received), 2)
+            if payload.actual_cash_received is not None
+            else expected_handover
+        )
+        variance_amount = round(actual_received - expected_handover, 2)
+        ref_no = _generate_settlement_ref(conn, settle_date)
+
+        settlement = conn.execute(
+            """
+            INSERT INTO public.driver_settlements (
+              reference_no, driver_id, settlement_date, settlement_mode,
+              orders_count, cod_orders_count, total_shipping_fees,
+              driver_earnings_total, platform_share_total, cod_collected_total,
+              net_handover_to_admin, actual_cash_received, variance_amount,
+              notes, settled_by, settled_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            RETURNING *
+            """,
+            (
+                ref_no,
+                driver_id,
+                settle_date,
+                mode,
+                orders_count,
+                cod_orders_count,
+                total_shipping_fees,
+                driver_earnings_total,
+                platform_share_total,
+                cod_collected_total,
+                expected_handover,
+                actual_received,
+                variance_amount,
+                _clean_text(payload.notes),
+                staff.id,
+            ),
+        ).fetchone()
+
+        settled_ids = [o["id"] for o in orders]
+        conn.execute(
+            """
+            UPDATE public.orders
+            SET
+              driver_settled = true,
+              driver_settlement_id = %s,
+              payment_status = CASE
+                WHEN payment_method = 'cash' AND payment_status = 'pending' THEN 'paid'
+                ELSE payment_status
+              END,
+              payment_verified_at = CASE
+                WHEN payment_method = 'cash' AND payment_verified_at IS NULL THEN NOW()
+                ELSE payment_verified_at
+              END,
+              payment_verified_by = CASE
+                WHEN payment_method = 'cash' AND payment_verified_by IS NULL THEN %s
+                ELSE payment_verified_by
+              END,
+              updated_at = NOW()
+            WHERE id = ANY(%s::uuid[])
+            """,
+            (settlement["id"], staff.id, settled_ids),
+        )
+
+    out = serialize_row(settlement) or {}
+    out["driver_name"] = driver["full_name"]
+    out["driver_code"] = driver.get("code")
+    out["settled_by_name"] = staff.full_name
+    out["order_numbers"] = [o.get("order_number") for o in orders]
+    db.audit(
+        staff.id,
+        "driver.settlement_created",
+        "driver_settlement",
+        settlement["id"],
+        new_data=out,
+    )
+    return {"success": True, "data": out}

@@ -102,6 +102,51 @@ CREATE TABLE IF NOT EXISTS public.suppliers (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS public.delivery_drivers (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  code TEXT UNIQUE,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  national_id TEXT,
+  vehicle_type TEXT NOT NULL DEFAULT 'motorcycle',
+  vehicle_plate TEXT,
+  governorate TEXT,
+  district TEXT,
+  address TEXT,
+  commission_mode TEXT NOT NULL DEFAULT 'inherit',
+  commission_value NUMERIC(12,2),
+  user_id UUID UNIQUE REFERENCES public.profiles(id) ON DELETE SET NULL,
+  availability_status TEXT NOT NULL DEFAULT 'offline',
+  last_lat DOUBLE PRECISION,
+  last_lng DOUBLE PRECISION,
+  last_location_at TIMESTAMPTZ,
+  notes TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.driver_settlements (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  reference_no TEXT UNIQUE NOT NULL,
+  driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE RESTRICT,
+  settlement_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  settlement_mode TEXT NOT NULL DEFAULT 'net_deduct',
+  orders_count INTEGER NOT NULL DEFAULT 0,
+  cod_orders_count INTEGER NOT NULL DEFAULT 0,
+  total_shipping_fees NUMERIC(12,2) NOT NULL DEFAULT 0,
+  driver_earnings_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+  platform_share_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cod_collected_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+  net_handover_to_admin NUMERIC(12,2) NOT NULL DEFAULT 0,
+  actual_cash_received NUMERIC(12,2) NOT NULL DEFAULT 0,
+  variance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  notes TEXT,
+  settled_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  settled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS public.products (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   name TEXT NOT NULL,

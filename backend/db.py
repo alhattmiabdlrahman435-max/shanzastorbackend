@@ -72,6 +72,7 @@ class DatabaseManager:
         self._pool: ConnectionPool | None = None
         self._suppliers_schema_ensured: bool = False
         self._brand_categories_schema_ensured: bool = False
+        self._drivers_schema_ensured: bool = False
         self._schema_lock = threading.Lock()
 
     def ensure_suppliers_schema(self) -> None:
@@ -184,6 +185,147 @@ class DatabaseManager:
                 self._brand_categories_schema_ensured = True
             except Exception:
                 logger.exception("Failed to auto-ensure brand_categories schema")
+
+    def ensure_drivers_schema(self) -> None:
+        """Idempotently ensure delivery_drivers, driver_settlements, shipping split, and order COD columns exist."""
+        if self._drivers_schema_ensured or self.mode != "postgres":
+            return
+        with self._schema_lock:
+            if self._drivers_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        """
+                        SELECT
+                          to_regclass('public.delivery_drivers') IS NOT NULL AS has_drivers,
+                          to_regclass('public.driver_settlements') IS NOT NULL AS has_settlements,
+                          EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public' AND table_name = 'shipping_zones' AND column_name = 'driver_share_value'
+                          ) AS has_zone_split,
+                          EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'driver_settlement_id'
+                          ) AS has_order_cols
+                        """
+                    ).fetchone()
+                    if not (
+                        check
+                        and check.get("has_drivers")
+                        and check.get("has_settlements")
+                        and check.get("has_zone_split")
+                        and check.get("has_order_cols")
+                    ):
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS public.delivery_drivers (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              code TEXT UNIQUE,
+                              full_name TEXT NOT NULL,
+                              phone TEXT NOT NULL,
+                              national_id TEXT,
+                              vehicle_type TEXT NOT NULL DEFAULT 'motorcycle',
+                              vehicle_plate TEXT,
+                              governorate TEXT,
+                              district TEXT,
+                              address TEXT,
+                              commission_mode TEXT NOT NULL DEFAULT 'inherit',
+                              commission_value NUMERIC(12,2),
+                              user_id UUID UNIQUE REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              availability_status TEXT NOT NULL DEFAULT 'offline',
+                              last_lat DOUBLE PRECISION,
+                              last_lng DOUBLE PRECISION,
+                              last_location_at TIMESTAMPTZ,
+                              notes TEXT,
+                              is_active BOOLEAN NOT NULL DEFAULT true,
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_delivery_drivers_active
+                              ON public.delivery_drivers(is_active, created_at DESC);
+
+                            CREATE TABLE IF NOT EXISTS public.driver_settlements (
+                              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                              reference_no TEXT UNIQUE NOT NULL,
+                              driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE RESTRICT,
+                              settlement_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                              settlement_mode TEXT NOT NULL DEFAULT 'net_deduct',
+                              orders_count INTEGER NOT NULL DEFAULT 0,
+                              cod_orders_count INTEGER NOT NULL DEFAULT 0,
+                              total_shipping_fees NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              driver_earnings_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              platform_share_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              cod_collected_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              net_handover_to_admin NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              actual_cash_received NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              variance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              notes TEXT,
+                              settled_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              settled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_driver_settlements_driver_date
+                              ON public.driver_settlements(driver_id, settled_at DESC);
+
+                            ALTER TABLE public.shipping_zones
+                              ADD COLUMN IF NOT EXISTS driver_share_type TEXT NOT NULL DEFAULT 'percentage',
+                              ADD COLUMN IF NOT EXISTS driver_share_value NUMERIC(12,2);
+
+                            ALTER TABLE public.orders
+                              ADD COLUMN IF NOT EXISTS driver_id UUID REFERENCES public.delivery_drivers(id) ON DELETE SET NULL,
+                              ADD COLUMN IF NOT EXISTS driver_delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              ADD COLUMN IF NOT EXISTS platform_delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              ADD COLUMN IF NOT EXISTS driver_fee_percent NUMERIC(5,2),
+                              ADD COLUMN IF NOT EXISTS cod_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+                              ADD COLUMN IF NOT EXISTS cod_collected BOOLEAN NOT NULL DEFAULT false,
+                              ADD COLUMN IF NOT EXISTS cod_collected_at TIMESTAMPTZ,
+                              ADD COLUMN IF NOT EXISTS driver_settled BOOLEAN NOT NULL DEFAULT false,
+                              ADD COLUMN IF NOT EXISTS driver_settlement_id UUID REFERENCES public.driver_settlements(id) ON DELETE SET NULL,
+                              ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+
+                            CREATE INDEX IF NOT EXISTS idx_orders_driver_id
+                              ON public.orders(driver_id) WHERE driver_id IS NOT NULL;
+                            CREATE INDEX IF NOT EXISTS idx_orders_driver_unsettled
+                              ON public.orders(driver_id, status, driver_settled)
+                              WHERE driver_id IS NOT NULL;
+
+                            ALTER TABLE public.delivery_drivers ENABLE ROW LEVEL SECURITY;
+                            ALTER TABLE public.driver_settlements ENABLE ROW LEVEL SECURITY;
+
+                            DO $$
+                            BEGIN
+                              IF to_regprocedure('public.is_staff()') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Staff read delivery drivers" ON public.delivery_drivers;
+                                CREATE POLICY "Staff read delivery drivers" ON public.delivery_drivers
+                                  FOR SELECT USING (public.is_staff() OR user_id = public.current_actor_id());
+                                DROP POLICY IF EXISTS "Staff read driver settlements" ON public.driver_settlements;
+                                CREATE POLICY "Staff read driver settlements" ON public.driver_settlements
+                                  FOR SELECT USING (public.is_staff());
+                              END IF;
+                              IF to_regprocedure('public.has_role(text[])') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Managers write delivery drivers" ON public.delivery_drivers;
+                                CREATE POLICY "Managers write delivery drivers" ON public.delivery_drivers
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+                                DROP POLICY IF EXISTS "Operators settle driver cashbox" ON public.driver_settlements;
+                                CREATE POLICY "Operators settle driver cashbox" ON public.driver_settlements
+                                  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']))
+                                  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']));
+                              END IF;
+                            END $$;
+
+                            INSERT INTO public.store_settings (key, value)
+                            VALUES (
+                              'delivery_pricing_split',
+                              '{"driver_share_percent": 80, "platform_share_percent": 20}'::jsonb
+                            )
+                            ON CONFLICT (key) DO NOTHING;
+                            """
+                        )
+                self._drivers_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure drivers schema")
 
     @property
     def mode(self) -> str:
@@ -339,6 +481,8 @@ class DatabaseManager:
             "product_variations",
             "inventory_movements",
             "shipping_zones",
+            "delivery_drivers",
+            "driver_settlements",
             "payment_accounts",
             "coupons",
             "coupon_usages",
@@ -366,6 +510,7 @@ class DatabaseManager:
             try:
                 self.ensure_suppliers_schema()
                 self.ensure_brand_categories_schema()
+                self.ensure_drivers_schema()
                 ver_row = self.query_one("SELECT version() AS ver")
                 info["postgres_version"] = ver_row["ver"] if ver_row else None
                 info["connected"] = True

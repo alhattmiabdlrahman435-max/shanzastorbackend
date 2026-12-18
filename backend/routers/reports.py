@@ -660,6 +660,102 @@ def _build_shipping_section(
     }
 
 
+def _build_drivers_section(
+    staff: StaffPrincipal,
+    dt_from: datetime,
+    dt_to: datetime,
+) -> dict[str, Any]:
+    db.ensure_drivers_schema()
+    cod_expr = "(CASE WHEN o.payment_method = 'cash' THEN COALESCE(NULLIF(o.cod_amount, 0), o.total, 0) ELSE 0 END)"
+    by_driver = db.query(
+        f"""
+        WITH period_stats AS (
+          SELECT
+            o.driver_id,
+            COUNT(*)::int AS delivered_orders,
+            COUNT(*) FILTER (WHERE o.payment_method = 'cash')::int AS cod_orders,
+            COALESCE(SUM(o.shipping_cost), 0)::numeric(12,2) AS shipping_fees,
+            COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS driver_earnings,
+            COALESCE(SUM(o.platform_delivery_fee), 0)::numeric(12,2) AS platform_share,
+            COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS cod_collected
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL
+            AND o.status = 'delivered'
+            AND COALESCE(o.delivered_at, o.updated_at, o.created_at) >= %s
+            AND COALESCE(o.delivered_at, o.updated_at, o.created_at) <= %s
+          GROUP BY o.driver_id
+        ),
+        unsettled AS (
+          SELECT
+            o.driver_id,
+            COUNT(*)::int AS unsettled_orders,
+            COALESCE(SUM({cod_expr}), 0)::numeric(12,2) AS unsettled_cod_cashbox,
+            COALESCE(SUM(o.driver_delivery_fee), 0)::numeric(12,2) AS unsettled_driver_earnings
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL
+            AND o.status = 'delivered'
+            AND COALESCE(o.driver_settled, false) = false
+          GROUP BY o.driver_id
+        )
+        SELECT
+          d.id,
+          d.code,
+          d.full_name,
+          d.phone,
+          d.vehicle_type,
+          d.governorate,
+          d.is_active,
+          COALESCE(ps.delivered_orders, 0)::int AS delivered_orders,
+          COALESCE(ps.cod_orders, 0)::int AS cod_orders,
+          COALESCE(ps.shipping_fees, 0)::numeric(12,2) AS shipping_fees,
+          COALESCE(ps.driver_earnings, 0)::numeric(12,2) AS driver_earnings,
+          COALESCE(ps.platform_share, 0)::numeric(12,2) AS platform_share,
+          COALESCE(ps.cod_collected, 0)::numeric(12,2) AS cod_collected,
+          COALESCE(u.unsettled_orders, 0)::int AS unsettled_orders,
+          COALESCE(u.unsettled_cod_cashbox, 0)::numeric(12,2) AS unsettled_cod_cashbox,
+          COALESCE(u.unsettled_driver_earnings, 0)::numeric(12,2) AS unsettled_driver_earnings,
+          (COALESCE(u.unsettled_cod_cashbox, 0) - COALESCE(u.unsettled_driver_earnings, 0))::numeric(12,2) AS unsettled_net_to_admin
+        FROM public.delivery_drivers d
+        LEFT JOIN period_stats ps ON ps.driver_id = d.id
+        LEFT JOIN unsettled u ON u.driver_id = d.id
+        ORDER BY COALESCE(ps.delivered_orders, 0) DESC, COALESCE(u.unsettled_cod_cashbox, 0) DESC, d.full_name ASC
+        """,
+        (dt_from, dt_to),
+        actor_id=staff.id,
+    )
+    rows = serialize_rows(by_driver)
+    settlements_summary = db.query_one(
+        """
+        SELECT
+          COUNT(*)::int AS settlements_count,
+          COALESCE(SUM(cod_collected_total), 0)::numeric(12,2) AS settled_cod_total,
+          COALESCE(SUM(driver_earnings_total), 0)::numeric(12,2) AS settled_driver_earnings,
+          COALESCE(SUM(platform_share_total), 0)::numeric(12,2) AS settled_platform_share,
+          COALESCE(SUM(actual_cash_received), 0)::numeric(12,2) AS actual_cash_received
+        FROM public.driver_settlements
+        WHERE settled_at >= %s AND settled_at <= %s
+        """,
+        (dt_from, dt_to),
+        actor_id=staff.id,
+    ) or {}
+    return {
+        "summary": {
+            "total_drivers": len(rows),
+            "active_drivers": sum(1 for r in rows if r.get("is_active")),
+            "delivered_orders": sum(int(r.get("delivered_orders") or 0) for r in rows),
+            "shipping_fees": round(sum(float(r.get("shipping_fees") or 0) for r in rows), 2),
+            "driver_earnings": round(sum(float(r.get("driver_earnings") or 0) for r in rows), 2),
+            "platform_share": round(sum(float(r.get("platform_share") or 0) for r in rows), 2),
+            "cod_collected": round(sum(float(r.get("cod_collected") or 0) for r in rows), 2),
+            "unsettled_cod_cashbox": round(sum(float(r.get("unsettled_cod_cashbox") or 0) for r in rows), 2),
+            "unsettled_driver_earnings": round(sum(float(r.get("unsettled_driver_earnings") or 0) for r in rows), 2),
+            "unsettled_net_to_admin": round(sum(float(r.get("unsettled_net_to_admin") or 0) for r in rows), 2),
+            **serialize_value(settlements_summary),
+        },
+        "by_driver": rows,
+    }
+
+
 def _build_catalog_section(
     staff: StaffPrincipal,
     dt_from: datetime,
@@ -1552,6 +1648,8 @@ def get_comprehensive_report(
         sections["payments"] = _build_payments_section(staff, dt_from, dt_to, filters)
     if staff.can("shipping.read"):
         sections["shipping"] = _build_shipping_section(staff, dt_from, dt_to, filters)
+    if staff.can("drivers.read"):
+        sections["drivers"] = _build_drivers_section(staff, dt_from, dt_to)
     if staff.can("catalog.read"):
         sections["catalog"] = _build_catalog_section(staff, dt_from, dt_to, filters)
     if staff.can("inventory.read"):

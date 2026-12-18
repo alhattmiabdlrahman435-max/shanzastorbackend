@@ -19,6 +19,8 @@ ALTER TABLE public.inventory_movements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.wishlist ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cart_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shipping_zones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.delivery_drivers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.driver_settlements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coupons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coupon_usages ENABLE ROW LEVEL SECURITY;
@@ -127,6 +129,24 @@ DROP POLICY IF EXISTS "Managers write shipping zones" ON public.shipping_zones;
 CREATE POLICY "Managers write shipping zones" ON public.shipping_zones
   FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
   WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+DROP POLICY IF EXISTS "Staff read delivery drivers" ON public.delivery_drivers;
+CREATE POLICY "Staff read delivery drivers" ON public.delivery_drivers
+  FOR SELECT USING (public.is_staff() OR user_id = public.current_actor_id());
+
+DROP POLICY IF EXISTS "Managers write delivery drivers" ON public.delivery_drivers;
+CREATE POLICY "Managers write delivery drivers" ON public.delivery_drivers
+  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager']))
+  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager']));
+
+DROP POLICY IF EXISTS "Staff read driver settlements" ON public.driver_settlements;
+CREATE POLICY "Staff read driver settlements" ON public.driver_settlements
+  FOR SELECT USING (public.is_staff());
+
+DROP POLICY IF EXISTS "Operators settle driver cashbox" ON public.driver_settlements;
+CREATE POLICY "Operators settle driver cashbox" ON public.driver_settlements
+  FOR ALL USING (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']))
+  WITH CHECK (public.has_role(ARRAY['super_admin', 'store_manager', 'order_operator']));
 
 DROP POLICY IF EXISTS "Public read active payment accounts" ON public.payment_accounts;
 CREATE POLICY "Public read active payment accounts" ON public.payment_accounts

@@ -91,6 +91,7 @@ function shanzaApp() {
       orders: true,
       payments: true,
       shipping: true,
+      drivers: true,
       catalog: true,
       inventory: true,
       marketing: true,
@@ -198,6 +199,29 @@ function shanzaApp() {
     zonesSearch: '',
     showZoneModal: false,
     zoneForm: {},
+    deliverySplitPolicy: { driver_share_percent: 80, platform_share_percent: 20 },
+    savingDeliverySplit: false,
+
+    drivers: [],
+    driversSummary: {},
+    driversSearch: '',
+    driversGovernorateFilter: '',
+    driversFromDate: '',
+    driversToDate: '',
+    driverSettlementsHistory: [],
+    showDriverModal: false,
+    driverForm: {},
+    driverFormError: '',
+    savingDriver: false,
+    showDriverReportModal: false,
+    driverReportLoading: false,
+    activeDriverReport: null,
+    driverReportFromDate: '',
+    driverReportToDate: '',
+    driverReportSettlementStatus: 'all',
+    showSettlementModal: false,
+    settlementForm: {},
+    savingSettlement: false,
 
     banners: [],
     showBannerModal: false,
@@ -609,6 +633,7 @@ function shanzaApp() {
         this.loadDashboard(),
         this.loadCategoriesAndBrands(),
         this.loadSuppliers(),
+        this.loadDrivers().catch(() => {}),
         this.api('/api/settings').then((r) => { this.storeSettings = r.data || []; }).catch(() => {}),
       ]);
       this.setActiveTab('overview');
@@ -622,7 +647,7 @@ function shanzaApp() {
       try {
         if (tab === 'overview') await this.loadDashboard();
         else if (tab === 'reports') await this.loadComprehensiveReport();
-        else if (tab === 'orders') await this.loadOrders();
+        else if (tab === 'orders') await Promise.all([this.loadOrders(), this.loadDrivers().catch(() => {})]);
         else if (tab === 'payments') await Promise.all([this.loadTransfers(), this.loadPaymentAccounts()]);
         else if (tab === 'products') await Promise.all([this.loadProducts(), this.loadCategoriesAndBrands(), this.loadSuppliers()]);
         else if (tab === 'inventory') await Promise.all([this.loadMovements(), this.loadProducts()]);
@@ -630,6 +655,7 @@ function shanzaApp() {
         else if (tab === 'suppliers') await this.loadSuppliers();
         else if (tab === 'supplier_products') await this.loadSupplierProductsTab();
         else if (tab === 'shipping') await this.loadShippingZones();
+        else if (tab === 'drivers') await this.loadDriversTab();
         else if (tab === 'banners') await this.loadBanners();
         else if (tab === 'coupons') await this.loadCoupons();
         else if (tab === 'flash_sales') await Promise.all([this.loadFlashSales(), this.loadProducts()]);
@@ -1220,9 +1246,16 @@ function shanzaApp() {
         status: (res.allowed_next_statuses && res.allowed_next_statuses[0]) || '',
         note: '',
       };
+      if (!this.drivers.length && this.can('drivers.read')) {
+        this.loadDrivers().catch(() => {});
+      }
       this.deliveryForm = {
+        driver_id: res.data.driver_id || '',
         assigned_driver_name: res.data.assigned_driver_name || '',
         assigned_driver_phone: res.data.assigned_driver_phone || '',
+        driver_delivery_fee: res.data.driver_fee_percent != null || Number(res.data.driver_delivery_fee || 0) > 0
+          ? Number(res.data.driver_delivery_fee || 0)
+          : '',
         tracking_number: res.data.tracking_number || '',
         admin_notes: res.data.admin_notes || '',
       };
@@ -1450,15 +1483,75 @@ function shanzaApp() {
       await Promise.all([this.openOrderDrawer(orderId), this.loadOrders(), this.loadDashboard()]);
     },
 
+    onOrderDriverSelected() {
+      const did = this.deliveryForm?.driver_id;
+      if (!did) return;
+      const drv = (this.drivers || []).find((d) => d.id === did);
+      if (drv) {
+        this.deliveryForm.assigned_driver_name = drv.full_name || '';
+        this.deliveryForm.assigned_driver_phone = drv.phone || '';
+        // Recompute default suggested fee when switching driver
+        this.deliveryForm.driver_delivery_fee = '';
+      }
+    },
+
+    orderDeliverySplitPreview() {
+      const order = this.selectedOrderDetail?.data;
+      const shipping = Number(order?.shipping_cost || 0);
+      const rawOverride = this.deliveryForm?.driver_delivery_fee;
+      if (rawOverride !== '' && rawOverride !== null && rawOverride !== undefined) {
+        const drvFee = Math.max(0, Number(rawOverride) || 0);
+        const platFee = Math.max(0, Math.round((shipping - drvFee) * 100) / 100);
+        const pct = shipping > 0 ? Math.min(100, Math.round((drvFee / shipping) * 10000) / 100) : 0;
+        return { shipping, driverFee: drvFee, platformFee: platFee, driverPct: pct, platformPct: Math.max(0, Math.round((100 - pct) * 100) / 100) };
+      }
+      const did = this.deliveryForm?.driver_id;
+      const drv = did ? (this.drivers || []).find((d) => d.id === did) : null;
+      if (drv && drv.commission_mode === 'fixed' && drv.commission_value != null) {
+        const drvFee = Math.min(shipping, Math.max(0, Number(drv.commission_value)));
+        const platFee = Math.max(0, Math.round((shipping - drvFee) * 100) / 100);
+        const pct = shipping > 0 ? Math.round((drvFee / shipping) * 10000) / 100 : 0;
+        return { shipping, driverFee: drvFee, platformFee: platFee, driverPct: pct, platformPct: Math.max(0, Math.round((100 - pct) * 100) / 100) };
+      }
+      if (drv && drv.commission_mode === 'percentage' && drv.commission_value != null) {
+        const pct = Math.max(0, Math.min(100, Number(drv.commission_value)));
+        const drvFee = Math.round(shipping * (pct / 100) * 100) / 100;
+        const platFee = Math.max(0, Math.round((shipping - drvFee) * 100) / 100);
+        return { shipping, driverFee: drvFee, platformFee: platFee, driverPct: pct, platformPct: Math.max(0, Math.round((100 - pct) * 100) / 100) };
+      }
+      const sug = this.selectedOrderDetail?.suggested_delivery_split;
+      if (sug) {
+        return {
+          shipping,
+          driverFee: Number(sug.driver_delivery_fee || 0),
+          platformFee: Number(sug.platform_delivery_fee || 0),
+          driverPct: Number(sug.driver_fee_percent ?? 80),
+          platformPct: Number(sug.platform_fee_percent ?? 20),
+        };
+      }
+      const pct = Number(this.deliverySplitPolicy?.driver_share_percent ?? 80);
+      const drvFee = Math.round(shipping * (pct / 100) * 100) / 100;
+      return { shipping, driverFee: drvFee, platformFee: Math.max(0, Math.round((shipping - drvFee) * 100) / 100), driverPct: pct, platformPct: Math.max(0, Math.round((100 - pct) * 100) / 100) };
+    },
+
     async saveOrderDelivery() {
       if (!this.selectedOrderDetail) return;
       const orderId = this.selectedOrderDetail.data.id;
+      const rawFee = this.deliveryForm.driver_delivery_fee;
+      const body = {
+        driver_id: this.deliveryForm.driver_id || '',
+        assigned_driver_name: this.deliveryForm.assigned_driver_name || null,
+        assigned_driver_phone: this.deliveryForm.assigned_driver_phone || null,
+        driver_delivery_fee: (rawFee === '' || rawFee === null || rawFee === undefined) ? null : Number(rawFee),
+        tracking_number: this.deliveryForm.tracking_number || null,
+        admin_notes: this.deliveryForm.admin_notes || null,
+      };
       await this.api(`/api/orders/${orderId}/delivery`, {
         method: 'PUT',
-        body: JSON.stringify(this.deliveryForm),
+        body: JSON.stringify(body),
       });
-      this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات التوصيل والمندوب' : 'Delivery details saved');
-      await this.openOrderDrawer(orderId);
+      this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات التوصيل والموصل وتقسيم الرسوم' : 'Delivery details saved');
+      await Promise.all([this.openOrderDrawer(orderId), this.loadOrders(), this.loadDrivers().catch(() => {})]);
     },
 
     openManualOrderModal() {
@@ -3014,11 +3107,65 @@ function shanzaApp() {
       });
     },
 
-    // ==================== 6. SHIPPING ZONES ====================
+    // ==================== 6. SHIPPING ZONES & VARIABLE DELIVERY SPLIT ====================
     async loadShippingZones() {
       const qs = this.zonesSearch ? `?search=${encodeURIComponent(this.zonesSearch)}` : '';
       const res = await this.api(`/api/shipping/zones${qs}`);
       this.shippingZones = res.data;
+      if (res.default_split) {
+        this.deliverySplitPolicy = { ...res.default_split };
+      }
+    },
+
+    async saveDeliverySplitPolicy() {
+      const pct = Number(this.deliverySplitPolicy?.driver_share_percent);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        this.showToast(this.lang === 'ar' ? 'نسبة الموصل يجب أن تكون بين 0% و 100%' : 'Driver % must be 0-100', 'error');
+        return;
+      }
+      this.savingDeliverySplit = true;
+      try {
+        const res = await this.api('/api/drivers/pricing-split', {
+          method: 'PUT',
+          body: JSON.stringify({ driver_share_percent: pct }),
+        });
+        if (res?.data) {
+          this.deliverySplitPolicy = {
+            driver_share_percent: Number(res.data.driver_share_percent),
+            platform_share_percent: Number(res.data.platform_share_percent),
+          };
+        }
+        this.showToast(this.lang === 'ar' ? 'تم تحديث سياسة تقسيم رسوم التوصيل بنجاح' : 'Delivery split updated');
+        if (this.activeTab === 'shipping') await this.loadShippingZones();
+        if (this.activeTab === 'drivers') await this.loadDrivers();
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingDeliverySplit = false;
+      }
+    },
+
+    zoneSplitPreview() {
+      const fee = Math.max(0, Number(this.zoneForm?.shipping_fee || 0));
+      const mode = this.zoneForm?.driver_share_type || 'percentage';
+      const rawVal = this.zoneForm?.driver_share_value;
+      const hasCustom = rawVal !== '' && rawVal !== null && rawVal !== undefined;
+      const defaultPct = Number(this.deliverySplitPolicy?.driver_share_percent ?? 80);
+      if (fee <= 0) return { driverFee: 0, platformFee: 0, driverPct: defaultPct, platformPct: 100 - defaultPct };
+      if (!hasCustom) {
+        const drv = Math.round(fee * (defaultPct / 100) * 100) / 100;
+        return { driverFee: drv, platformFee: Math.max(0, Math.round((fee - drv) * 100) / 100), driverPct: defaultPct, platformPct: Math.round((100 - defaultPct) * 100) / 100 };
+      }
+      const val = Math.max(0, Number(rawVal) || 0);
+      if (mode === 'fixed') {
+        const drv = Math.min(fee, val);
+        const plat = Math.max(0, Math.round((fee - drv) * 100) / 100);
+        const pct = Math.round((drv / fee) * 10000) / 100;
+        return { driverFee: drv, platformFee: plat, driverPct: pct, platformPct: Math.max(0, Math.round((100 - pct) * 100) / 100) };
+      }
+      const pct = Math.min(100, val);
+      const drv = Math.round(fee * (pct / 100) * 100) / 100;
+      return { driverFee: drv, platformFee: Math.max(0, Math.round((fee - drv) * 100) / 100), driverPct: pct, platformPct: Math.max(0, Math.round((100 - pct) * 100) / 100) };
     },
 
     groupedShippingZones() {
@@ -3042,7 +3189,14 @@ function shanzaApp() {
 
     openZoneModal(z = null, presetGovernorate = null) {
       if (z) {
-        this.zoneForm = { ...z, district: z.district || '', districtsList: [], districtInput: '' };
+        this.zoneForm = {
+          ...z,
+          district: z.district || '',
+          driver_share_type: z.driver_share_type || 'percentage',
+          driver_share_value: z.driver_share_value != null ? z.driver_share_value : '',
+          districtsList: [],
+          districtInput: '',
+        };
       } else {
         const defaultGov = presetGovernorate || 'صنعاء';
         const existingForGov = (this.shippingZones || []).find((x) => x.governorate === defaultGov);
@@ -3051,7 +3205,9 @@ function shanzaApp() {
           district: '',
           districtInput: '',
           districtsList: [],
-          shipping_fee: existingForGov ? existingForGov.shipping_fee : 1000,
+          shipping_fee: existingForGov ? existingForGov.shipping_fee : 500,
+          driver_share_type: existingForGov?.driver_share_type || 'percentage',
+          driver_share_value: existingForGov?.driver_share_value != null ? existingForGov.driver_share_value : '',
           free_shipping_threshold: existingForGov ? existingForGov.free_shipping_threshold : 35000,
           estimated_days_min: existingForGov ? existingForGov.estimated_days_min : 1,
           estimated_days_max: existingForGov ? existingForGov.estimated_days_max : 3,
@@ -3100,6 +3256,9 @@ function shanzaApp() {
       const f = this.zoneForm;
       const isEdit = Boolean(f.id);
       const freeThreshold = f.free_shipping_threshold === '' || f.free_shipping_threshold === null ? null : Number(f.free_shipping_threshold);
+      const rawShareVal = f.driver_share_value;
+      const driverShareValue = (rawShareVal === '' || rawShareVal === null || rawShareVal === undefined) ? null : Number(rawShareVal);
+      const driverShareType = f.driver_share_type || 'percentage';
       if (isEdit) {
         await this.api(`/api/shipping/zones/${f.id}`, {
           method: 'PUT',
@@ -3107,6 +3266,8 @@ function shanzaApp() {
             governorate: (f.governorate || '').trim(),
             district: (f.district || '').trim() || null,
             shipping_fee: Number(f.shipping_fee || 0),
+            driver_share_type: driverShareType,
+            driver_share_value: driverShareValue,
             free_shipping_threshold: freeThreshold,
             estimated_days_min: Number(f.estimated_days_min ?? 1),
             estimated_days_max: Number(f.estimated_days_max ?? 3),
@@ -3122,6 +3283,8 @@ function shanzaApp() {
             governorate: (f.governorate || '').trim(),
             districts,
             shipping_fee: Number(f.shipping_fee || 0),
+            driver_share_type: driverShareType,
+            driver_share_value: driverShareValue,
             free_shipping_threshold: freeThreshold,
             estimated_days_min: Number(f.estimated_days_min ?? 1),
             estimated_days_max: Number(f.estimated_days_max ?? 3),
@@ -3130,8 +3293,294 @@ function shanzaApp() {
         });
       }
       this.showZoneModal = false;
-      this.showToast(this.lang === 'ar' ? 'تم حفظ منطقة الشحن' : 'Shipping zone saved');
+      this.showToast(this.lang === 'ar' ? 'تم حفظ منطقة الشحن وتسعير التوصيل' : 'Shipping zone saved');
       await this.loadShippingZones();
+    },
+
+    // ==================== 6B. DELIVERY DRIVERS, CASH BOX & SETTLEMENTS ====================
+    vehicleTypeLabel(code) {
+      const entry = window.SHANZA_I18N?.VEHICLE_TYPES?.[code];
+      if (!entry) return code || '—';
+      return this.lang === 'ar' ? entry.ar : entry.en;
+    },
+
+    driverCommissionLabel(drv) {
+      if (!drv) return '—';
+      if (drv.commission_mode === 'percentage' && drv.commission_value != null) {
+        return `${Number(drv.commission_value)}% للموصل`;
+      }
+      if (drv.commission_mode === 'fixed' && drv.commission_value != null) {
+        return `${this.formatMoney(drv.commission_value)} ثابت/طلب`;
+      }
+      const defPct = Number(this.deliverySplitPolicy?.driver_share_percent ?? 80);
+      return `حسب المنطقة / افتراضي (${defPct}%)`;
+    },
+
+    async loadDriversTab() {
+      await Promise.all([this.loadDrivers(), this.loadDriverSettlementsHistory()]);
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async loadDrivers() {
+      const params = new URLSearchParams();
+      if (this.driversSearch?.trim()) params.set('search', this.driversSearch.trim());
+      if (this.driversGovernorateFilter?.trim()) params.set('governorate', this.driversGovernorateFilter.trim());
+      if (this.driversFromDate?.trim()) params.set('from_date', this.driversFromDate.trim());
+      if (this.driversToDate?.trim()) params.set('to_date', this.driversToDate.trim());
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await this.api(`/api/drivers${qs}`);
+      this.drivers = res.data || [];
+      this.driversSummary = res.summary || {};
+      if (res.default_split) {
+        this.deliverySplitPolicy = { ...res.default_split };
+      }
+    },
+
+    async loadDriverSettlementsHistory() {
+      const params = new URLSearchParams({ limit: '30' });
+      if (this.driversFromDate?.trim()) params.set('from_date', this.driversFromDate.trim());
+      if (this.driversToDate?.trim()) params.set('to_date', this.driversToDate.trim());
+      const res = await this.api(`/api/drivers/settlements/history?${params.toString()}`);
+      this.driverSettlementsHistory = res.data || [];
+    },
+
+    setDriversQuickRange(range) {
+      const today = new Date();
+      const fmt = (d) => d.toISOString().slice(0, 10);
+      if (range === 'today') {
+        const t = fmt(today);
+        this.driversFromDate = t;
+        this.driversToDate = t;
+      } else if (range === '7d') {
+        const start = new Date(today.getTime() - 6 * 86400000);
+        this.driversFromDate = fmt(start);
+        this.driversToDate = fmt(today);
+      } else if (range === '30d') {
+        const start = new Date(today.getTime() - 29 * 86400000);
+        this.driversFromDate = fmt(start);
+        this.driversToDate = fmt(today);
+      } else {
+        this.driversFromDate = '';
+        this.driversToDate = '';
+      }
+      this.loadDriversTab();
+    },
+
+    openDriverModal(drv = null) {
+      this.driverFormError = '';
+      if (drv) {
+        this.driverForm = {
+          ...drv,
+          commission_mode: drv.commission_mode || 'inherit',
+          commission_value: drv.commission_value != null ? drv.commission_value : '',
+          vehicle_type: drv.vehicle_type || 'motorcycle',
+          is_active: drv.is_active !== false,
+        };
+      } else {
+        this.driverForm = {
+          code: '',
+          full_name: '',
+          phone: '',
+          national_id: '',
+          vehicle_type: 'motorcycle',
+          vehicle_plate: '',
+          governorate: 'صنعاء',
+          district: '',
+          address: '',
+          commission_mode: 'inherit',
+          commission_value: '',
+          notes: '',
+          is_active: true,
+        };
+      }
+      this.showDriverModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async saveDriver() {
+      const f = this.driverForm;
+      this.driverFormError = '';
+      if (!String(f.full_name || '').trim()) {
+        this.driverFormError = 'يرجى إدخال اسم الموصل الكامل';
+        return;
+      }
+      if (!String(f.phone || '').trim() || String(f.phone || '').trim().length < 6) {
+        this.driverFormError = 'يرجى إدخال رقم هاتف صحيح للموصل';
+        return;
+      }
+      const mode = f.commission_mode || 'inherit';
+      let commVal = null;
+      if (mode !== 'inherit') {
+        if (f.commission_value === '' || f.commission_value === null || f.commission_value === undefined) {
+          this.driverFormError = 'يرجى إدخال قيمة نسبة أو مبلغ الموصل';
+          return;
+        }
+        commVal = Number(f.commission_value);
+      }
+      this.savingDriver = true;
+      try {
+        const isEdit = Boolean(f.id);
+        await this.api(isEdit ? `/api/drivers/${f.id}` : '/api/drivers', {
+          method: isEdit ? 'PUT' : 'POST',
+          body: JSON.stringify({
+            code: (f.code || '').trim() || null,
+            full_name: String(f.full_name || '').trim(),
+            phone: String(f.phone || '').trim(),
+            national_id: (f.national_id || '').trim() || null,
+            vehicle_type: f.vehicle_type || 'motorcycle',
+            vehicle_plate: (f.vehicle_plate || '').trim() || null,
+            governorate: (f.governorate || '').trim() || null,
+            district: (f.district || '').trim() || null,
+            address: (f.address || '').trim() || null,
+            commission_mode: mode,
+            commission_value: commVal,
+            notes: (f.notes || '').trim() || null,
+            is_active: f.is_active !== false,
+          }),
+        });
+        this.showDriverModal = false;
+        this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات الموصل بنجاح' : 'Driver saved');
+        await this.loadDrivers();
+      } catch (e) {
+        this.driverFormError = e.message || 'تعذر حفظ بيانات الموصل';
+      } finally {
+        this.savingDriver = false;
+      }
+    },
+
+    async deleteDriver(drv) {
+      this.askConfirm({
+        title: this.lang === 'ar' ? 'حذف موصل الطلبات' : 'Delete Driver',
+        message: this.lang === 'ar' ? `هل تريد حذف الموصل "${drv.full_name}"؟` : `Delete driver "${drv.full_name}"?`,
+        onConfirm: async () => {
+          await this.api(`/api/drivers/${drv.id}`, { method: 'DELETE' });
+          this.showToast(this.lang === 'ar' ? 'تم حذف الموصل' : 'Driver deleted');
+          await this.loadDrivers();
+        },
+      });
+    },
+
+    async openDriverReport(drv) {
+      if (!drv || !drv.id) return;
+      this.driverReportFromDate = this.driversFromDate || '';
+      this.driverReportToDate = this.driversToDate || '';
+      this.driverReportSettlementStatus = 'all';
+      this.showDriverReportModal = true;
+      await this.fetchDriverReport(drv.id);
+    },
+
+    async fetchDriverReport(driverId) {
+      this.driverReportLoading = true;
+      try {
+        const params = new URLSearchParams();
+        if (this.driverReportFromDate) params.set('from_date', this.driverReportFromDate);
+        if (this.driverReportToDate) params.set('to_date', this.driverReportToDate);
+        if (this.driverReportSettlementStatus) params.set('settlement_status', this.driverReportSettlementStatus);
+        const res = await this.api(`/api/drivers/${driverId}/report?${params.toString()}`);
+        this.activeDriverReport = res;
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.driverReportLoading = false;
+        this.$nextTick(() => lucide.createIcons());
+      }
+    },
+
+    async openSettlementModal(drv) {
+      if (!drv || !drv.id) return;
+      // Fetch fresh live cashbox state before settling
+      const res = await this.api(`/api/drivers/${drv.id}/report?settlement_status=unsettled`);
+      this.activeDriverReport = res;
+      const cb = res.cashbox || {};
+      if (!cb.unsettled_orders_count) {
+        this.showToast(this.lang === 'ar' ? 'لا توجد طلبات موصلة غير مصفّاة في صندوق هذا الموصل حالياً' : 'No unsettled delivered orders', 'warning');
+        return;
+      }
+      const mode = 'net_deduct';
+      const expected = Number(cb.net_handover_to_admin || 0);
+      this.settlementForm = {
+        driver_id: drv.id,
+        driver_name: res.driver?.full_name || drv.full_name,
+        driver_code: res.driver?.code || drv.code || '',
+        cashbox: cb,
+        settlement_mode: mode,
+        actual_cash_received: expected,
+        settlement_date: new Date().toISOString().slice(0, 10),
+        notes: '',
+      };
+      this.showSettlementModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    settlementExpectedHandover() {
+      const cb = this.settlementForm?.cashbox || {};
+      return this.settlementForm?.settlement_mode === 'gross_handover'
+        ? Number(cb.gross_handover_to_admin || 0)
+        : Number(cb.net_handover_to_admin || 0);
+    },
+
+    onSettlementModeChanged() {
+      this.settlementForm.actual_cash_received = this.settlementExpectedHandover();
+    },
+
+    async submitDriverSettlement() {
+      const f = this.settlementForm;
+      if (!f || !f.driver_id) return;
+      this.savingSettlement = true;
+      try {
+        const res = await this.api(`/api/drivers/${f.driver_id}/settlements`, {
+          method: 'POST',
+          body: JSON.stringify({
+            settlement_mode: f.settlement_mode || 'net_deduct',
+            actual_cash_received: f.actual_cash_received === '' || f.actual_cash_received === null ? null : Number(f.actual_cash_received),
+            settlement_date: f.settlement_date || null,
+            notes: (f.notes || '').trim() || null,
+          }),
+        });
+        this.showSettlementModal = false;
+        this.showToast(`تمت تصفية الصندوق بنجاح • سند رقم ${res?.data?.reference_no || ''}`);
+        await Promise.all([
+          this.loadDrivers(),
+          this.loadDriverSettlementsHistory(),
+          this.showDriverReportModal ? this.fetchDriverReport(f.driver_id) : Promise.resolve(),
+        ]);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.savingSettlement = false;
+      }
+    },
+
+    exportDriverReportCsv() {
+      const rep = this.activeDriverReport;
+      if (!rep || !rep.driver) return;
+      const headers = ['رقم الطلب', 'تاريخ التسليم', 'العميل', 'المحافظة', 'طريقة الدفع', 'إجمالي الطلب', 'رسوم التوصيل', 'حصة الموصل', 'حصة الإدارة', 'قيد الصندوق COD', 'حالة التصفية', 'رقم سند التصفية'];
+      const rows = (rep.orders || []).map((o) => [
+        o.order_number || o.id,
+        o.delivered_at || '',
+        o.customer_name || '',
+        `${o.governorate || ''}${o.district ? ' - ' + o.district : ''}`,
+        o.payment_method === 'cash' ? 'دفع عند الاستلام' : (o.payment_method || ''),
+        Number(o.total || 0),
+        Number(o.shipping_cost || 0),
+        Number(o.driver_delivery_fee || 0),
+        Number(o.platform_delivery_fee || 0),
+        Number(o.cod_box_amount || 0),
+        o.driver_settled ? 'مُصفّى' : 'في الصندوق',
+        o.settlement_reference_no || '',
+      ]);
+      const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `driver-report-${rep.driver.code || rep.driver.id}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+
+    printDriverReport() {
+      window.print();
     },
 
     async toggleZoneActive(z) {

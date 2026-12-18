@@ -26,6 +26,7 @@ from backend.routers import (
     catalog,
     customers,
     dashboard,
+    drivers,
     in_app_messages,
     marketing,
     mobile_auth,
@@ -49,6 +50,7 @@ async def lifespan(_: FastAPI):
     realtime_hub.set_loop(asyncio.get_running_loop())
     db.ensure_suppliers_schema()
     db.ensure_brand_categories_schema()
+    db.ensure_drivers_schema()
     yield
     db.close()
 
@@ -151,6 +153,9 @@ _VALIDATION_FIELD_LABELS: dict[str, str] = {
     "supplier_id": "المورد",
     "code": "كود الخصم",
     "governorate": "المحافظة",
+    "full_name": "الاسم الكامل",
+    "driver_share_percent": "نسبة الموصل من التوصيل",
+    "driver_share_value": "حصة الموصل من التوصيل",
 }
 
 
@@ -191,6 +196,7 @@ for router in (
     orders.router,
     payments.router,
     shipping.router,
+    drivers.router,
     marketing.router,
     in_app_messages.router,
     customers.router,

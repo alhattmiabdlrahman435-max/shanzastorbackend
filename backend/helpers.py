@@ -247,3 +247,103 @@ def brand_matches_category(
         ancestor = parent_of.get(ancestor)
 
     return False
+
+
+DEFAULT_DRIVER_SHARE_PERCENT = 80.0
+
+
+def load_default_delivery_split(db_mgr: Any, *, actor_id: str | None = None) -> dict[str, float]:
+    """Load global variable delivery fee split from store_settings (default 80% driver / 20% admin)."""
+    driver_pct = DEFAULT_DRIVER_SHARE_PERCENT
+    try:
+        row = db_mgr.query_one(
+            "SELECT value FROM public.store_settings WHERE key = 'delivery_pricing_split' LIMIT 1",
+            actor_id=actor_id,
+        )
+        val = row.get("value") if isinstance(row, dict) else None
+        if isinstance(val, dict) and val.get("driver_share_percent") is not None:
+            driver_pct = max(0.0, min(100.0, float(val["driver_share_percent"])))
+    except Exception:
+        pass
+    driver_pct = round(driver_pct, 2)
+    return {
+        "driver_share_percent": driver_pct,
+        "platform_share_percent": round(max(0.0, 100.0 - driver_pct), 2),
+    }
+
+
+def compute_delivery_fee_split(
+    shipping_cost: float,
+    *,
+    driver_mode: str | None = None,
+    driver_value: float | None = None,
+    zone_mode: str | None = None,
+    zone_value: float | None = None,
+    default_driver_percent: float = DEFAULT_DRIVER_SHARE_PERCENT,
+    explicit_driver_fee: float | None = None,
+) -> dict[str, Any]:
+    """Compute exact (driver_delivery_fee, platform_delivery_fee, driver_fee_percent, split_source).
+
+    Priority:
+    1. Explicit per-order override (explicit_driver_fee)
+    2. Driver-specific commission override (driver_mode in ('percentage', 'fixed'))
+    3. Shipping-zone split configuration (zone_value is not None)
+    4. Global store default split (default_driver_percent, default 80% driver / 20% management)
+    """
+    fee = round(max(0.0, float(shipping_cost or 0.0)), 2)
+    default_pct = round(max(0.0, min(100.0, float(default_driver_percent))), 2)
+
+    if explicit_driver_fee is not None:
+        driver_fee = round(max(0.0, float(explicit_driver_fee)), 2)
+        platform_fee = round(max(0.0, fee - driver_fee), 2)
+        driver_pct = round((driver_fee / fee) * 100.0, 2) if fee > 0 else 0.0
+        return {
+            "shipping_cost": fee,
+            "driver_delivery_fee": driver_fee,
+            "platform_delivery_fee": platform_fee,
+            "driver_fee_percent": min(100.0, driver_pct),
+            "platform_fee_percent": round(max(0.0, 100.0 - min(100.0, driver_pct)), 2),
+            "split_source": "order_override",
+        }
+
+    if fee <= 0:
+        return {
+            "shipping_cost": 0.0,
+            "driver_delivery_fee": 0.0,
+            "platform_delivery_fee": 0.0,
+            "driver_fee_percent": default_pct,
+            "platform_fee_percent": round(max(0.0, 100.0 - default_pct), 2),
+            "split_source": "free_shipping",
+        }
+
+    mode = "percentage"
+    val = default_pct
+    source = "global_default"
+
+    if driver_mode in ("percentage", "fixed") and driver_value is not None:
+        mode = driver_mode
+        val = float(driver_value)
+        source = "driver_override"
+    elif zone_value is not None:
+        mode = zone_mode if zone_mode in ("percentage", "fixed") else "percentage"
+        val = float(zone_value)
+        source = "shipping_zone"
+
+    if mode == "fixed":
+        driver_fee = round(max(0.0, min(fee, val)), 2)
+        platform_fee = round(max(0.0, fee - driver_fee), 2)
+        driver_pct = round((driver_fee / fee) * 100.0, 2) if fee > 0 else 0.0
+    else:
+        pct = max(0.0, min(100.0, val))
+        driver_fee = round(fee * (pct / 100.0), 2)
+        platform_fee = round(max(0.0, fee - driver_fee), 2)
+        driver_pct = round(pct, 2)
+
+    return {
+        "shipping_cost": fee,
+        "driver_delivery_fee": driver_fee,
+        "platform_delivery_fee": platform_fee,
+        "driver_fee_percent": driver_pct,
+        "platform_fee_percent": round(max(0.0, 100.0 - driver_pct), 2),
+        "split_source": source,
+    }

@@ -23,6 +23,13 @@ CREATE INDEX IF NOT EXISTS idx_orders_user_created
 CREATE INDEX IF NOT EXISTS idx_orders_status_created
   ON public.orders(status, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_orders_driver_unsettled
+  ON public.orders(driver_id, status, driver_settled)
+  WHERE driver_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_driver_settlements_driver_date
+  ON public.driver_settlements(driver_id, settled_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_order_items_order_id
   ON public.order_items(order_id);
 

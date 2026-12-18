@@ -228,6 +228,8 @@ CREATE TABLE IF NOT EXISTS public.shipping_zones (
   governorate TEXT NOT NULL,
   district TEXT,
   shipping_fee NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (shipping_fee >= 0),
+  driver_share_type TEXT NOT NULL DEFAULT 'percentage',
+  driver_share_value NUMERIC(12,2),
   free_shipping_threshold NUMERIC(12,2) CHECK (free_shipping_threshold IS NULL OR free_shipping_threshold >= 0),
   estimated_days_min INTEGER NOT NULL DEFAULT 1 CHECK (estimated_days_min >= 0),
   estimated_days_max INTEGER NOT NULL DEFAULT 3 CHECK (estimated_days_max >= estimated_days_min),
@@ -235,6 +237,61 @@ CREATE TABLE IF NOT EXISTS public.shipping_zones (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.shipping_zones
+  ADD COLUMN IF NOT EXISTS driver_share_type TEXT NOT NULL DEFAULT 'percentage',
+  ADD COLUMN IF NOT EXISTS driver_share_value NUMERIC(12,2);
+
+CREATE TABLE IF NOT EXISTS public.delivery_drivers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code TEXT UNIQUE,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  national_id TEXT,
+  vehicle_type TEXT NOT NULL DEFAULT 'motorcycle',
+  vehicle_plate TEXT,
+  governorate TEXT,
+  district TEXT,
+  address TEXT,
+  commission_mode TEXT NOT NULL DEFAULT 'inherit',
+  commission_value NUMERIC(12,2),
+  user_id UUID UNIQUE REFERENCES public.profiles(id) ON DELETE SET NULL,
+  availability_status TEXT NOT NULL DEFAULT 'offline',
+  last_lat DOUBLE PRECISION,
+  last_lng DOUBLE PRECISION,
+  last_location_at TIMESTAMPTZ,
+  notes TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_drivers_active
+  ON public.delivery_drivers(is_active, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.driver_settlements (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_no TEXT UNIQUE NOT NULL,
+  driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE RESTRICT,
+  settlement_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  settlement_mode TEXT NOT NULL DEFAULT 'net_deduct',
+  orders_count INTEGER NOT NULL DEFAULT 0,
+  cod_orders_count INTEGER NOT NULL DEFAULT 0,
+  total_shipping_fees NUMERIC(12,2) NOT NULL DEFAULT 0,
+  driver_earnings_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+  platform_share_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cod_collected_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+  net_handover_to_admin NUMERIC(12,2) NOT NULL DEFAULT 0,
+  actual_cash_received NUMERIC(12,2) NOT NULL DEFAULT 0,
+  variance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  notes TEXT,
+  settled_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  settled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_driver_settlements_driver_date
+  ON public.driver_settlements(driver_id, settled_at DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_shipping_zones_gov_district
   ON public.shipping_zones(governorate, COALESCE(district, ''));
@@ -298,8 +355,23 @@ ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'app',
   ADD COLUMN IF NOT EXISTS assigned_driver_name TEXT,
   ADD COLUMN IF NOT EXISTS assigned_driver_phone TEXT,
+  ADD COLUMN IF NOT EXISTS driver_id UUID REFERENCES public.delivery_drivers(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS driver_delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS platform_delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS driver_fee_percent NUMERIC(5,2),
+  ADD COLUMN IF NOT EXISTS cod_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cod_collected BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS cod_collected_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS driver_settled BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS driver_settlement_id UUID REFERENCES public.driver_settlements(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS tracking_number TEXT,
   ADD COLUMN IF NOT EXISTS admin_notes TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_orders_driver_id ON public.orders(driver_id) WHERE driver_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_driver_unsettled
+  ON public.orders(driver_id, status, driver_settled)
+  WHERE driver_id IS NOT NULL;
 
 -- Backfill order_number for existing orders without one
 UPDATE public.orders

@@ -82,6 +82,14 @@ window.SHANZA_I18N = {
     order_refunded: { ar: 'استرجاع مرتجع طلب', en: 'Order Refunded' },
   },
 
+  VEHICLE_TYPES: {
+    motorcycle: { ar: 'دراجة نارية', en: 'Motorcycle' },
+    car: { ar: 'سيارة', en: 'Car' },
+    van: { ar: 'باص / فان', en: 'Van' },
+    bicycle: { ar: 'دراجة هوائية', en: 'Bicycle' },
+    other: { ar: 'أخرى', en: 'Other' },
+  },
+
   TEXT: {
     ar: {
       brandName: 'SHANZA',
@@ -103,6 +111,7 @@ window.SHANZA_I18N = {
       suppliers: 'المورد',
       supplier_products: 'الموردين والأصناف',
       shipping: 'مناطق الشحن اليمنية',
+      drivers: 'موصلو الطلبات (الكباتن)',
       banners: 'البانرات الإعلانية',
       coupons: 'الكوبونات وأكواد الخصم',
       flash_sales: 'العروض الخاطفة',
@@ -152,6 +161,7 @@ window.SHANZA_I18N = {
       suppliers: 'Suppliers',
       supplier_products: 'Suppliers & Items',
       shipping: 'Yemen Shipping Zones',
+      drivers: 'Delivery Drivers',
       banners: 'Promotional Banners',
       coupons: 'Coupons & Discounts',
       flash_sales: 'Flash Sales',
