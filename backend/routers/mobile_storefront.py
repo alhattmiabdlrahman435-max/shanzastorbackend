@@ -455,6 +455,7 @@ def get_product_reviews(
 @router.get("/storefront/payment-accounts")
 def get_active_payment_accounts(request: Request) -> Response:
     def _compute() -> dict[str, Any]:
+        db.ensure_payment_accounts_schema()
         rows = db.query(
             """
             SELECT * FROM public.payment_accounts

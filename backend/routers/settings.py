@@ -59,6 +59,7 @@ _BUCKET_UPLOAD_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "product-images": ("catalog.write",),
     "category-images": ("catalog.write",),
     "brand-logos": ("catalog.write",),
+    "payment-icons": ("payments.accounts_write",),
     "banner-images": ("marketing.write",),
     "in-app-messages": ("marketing.write",),
     "payment-receipts": ("payments.verify", "orders.create"),

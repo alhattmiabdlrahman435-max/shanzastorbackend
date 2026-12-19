@@ -53,6 +53,7 @@ async def lifespan(_: FastAPI):
     realtime_hub.set_loop(asyncio.get_running_loop())
     db.ensure_suppliers_schema()
     db.ensure_brand_categories_schema()
+    db.ensure_payment_accounts_schema()
     db.ensure_drivers_schema()
     db.ensure_finance_schema()
     db.ensure_staff_permissions_schema()

@@ -165,6 +165,7 @@ function shanzaApp() {
     checkoutPaymentPolicy: { min_order_amount: 1000, cod_max_enabled: true, cod_max_amount: 5000 },
     savingCheckoutPaymentPolicy: false,
     showPaymentAccountModal: false,
+    showPaymentAccountUrlInput: false,
     paymentAccountForm: {},
     verifyModal: { open: false, order: null, payment_status: 'paid', note: '' },
 
@@ -2523,14 +2524,22 @@ function shanzaApp() {
     },
 
     openPaymentAccountModal(acc = null) {
+      this.showPaymentAccountUrlInput = false;
       this.paymentAccountForm = acc
-        ? { ...acc }
-        : { method_code: '', name_ar: '', name_en: '', account_name: 'SHANZA Store', account_number: '', instructions_ar: '', instructions_en: '', requires_receipt: true, sort_order: 10, is_active: true };
+        ? { ...acc, icon_url: acc.icon_url || '' }
+        : { method_code: '', name_ar: '', name_en: '', account_name: 'SHANZA Store', account_number: '', icon_url: '', instructions_ar: '', instructions_en: '', requires_receipt: true, sort_order: 10, is_active: true };
       this.showPaymentAccountModal = true;
     },
 
     async savePaymentAccount() {
-      const f = this.paymentAccountForm;
+      if (this.uploadState.active && this.uploadState.slot === 'payment-icons') {
+        this.showToast(this.lang === 'ar' ? 'انتظر اكتمال رفع أيقونة وسيلة الدفع...' : 'Please wait for icon upload to finish...', 'warning');
+        return;
+      }
+      const f = {
+        ...this.paymentAccountForm,
+        icon_url: (this.paymentAccountForm.icon_url || '').trim() || null,
+      };
       const isEdit = Boolean(f.id);
       await this.api(isEdit ? `/api/payments/accounts/${f.id}` : '/api/payments/accounts', {
         method: isEdit ? 'PUT' : 'POST',

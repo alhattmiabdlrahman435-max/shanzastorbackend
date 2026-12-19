@@ -28,6 +28,7 @@ ALLOWED_UPLOAD_BUCKETS: set[str] = {
     "product-images",
     "category-images",
     "brand-logos",
+    "payment-icons",
     "banner-images",
     "in-app-messages",
     "avatars",

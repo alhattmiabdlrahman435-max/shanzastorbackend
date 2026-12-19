@@ -1042,11 +1042,12 @@ def list_suppliers_payable(
             actor_id=staff.id,
         )
     )
+    db.ensure_payment_accounts_schema()
     payment_accounts = serialize_rows(
         db.query(
             """
             SELECT id, method_code, name_ar, name_en, account_name, account_number,
-                   requires_receipt, sort_order, is_active
+                   icon_url, requires_receipt, sort_order, is_active
             FROM public.payment_accounts
             ORDER BY sort_order ASC, method_code ASC
             """,

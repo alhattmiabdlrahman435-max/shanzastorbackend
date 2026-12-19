@@ -54,7 +54,7 @@
 
   <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_15">
   <script src="/static/js/i18n.js?v=20261218_15"></script>
-  <script src="/static/js/app.js?v=20261219_16"></script>
+  <script src="/static/js/app.js?v=20261219_17"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -3211,7 +3211,15 @@
                 <div
                   class="p-4 rounded-[20px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] space-y-2.5 text-xs">
                   <div class="flex items-center justify-between gap-2">
-                    <span class="font-extrabold text-sm text-[var(--ts-text-primary)]" x-text="acc.name_ar"></span>
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <div x-show="acc.icon_url"
+                        class="w-10 h-10 rounded-xl overflow-hidden bg-white p-1 border border-[var(--ts-border)] shrink-0 flex items-center justify-center">
+                        <img :src="displayMediaUrl(acc.icon_url, 'payment-icons')"
+                          :alt="acc.name_ar || acc.method_code"
+                          class="w-full h-full object-contain">
+                      </div>
+                      <span class="font-extrabold text-sm text-[var(--ts-text-primary)] truncate" x-text="acc.name_ar"></span>
+                    </div>
                     <span :class="acc.is_active ? 'ts-badge ts-badge-success' : 'ts-badge ts-badge-neutral'"
                       x-text="acc.is_active ? 'مفعل' : 'متوقف'"></span>
                   </div>
@@ -8319,8 +8327,13 @@
   <!-- Payment Account Modal -->
   <div x-show="showPaymentAccountModal" x-cloak
     class="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="ts-card max-w-lg w-full p-6 space-y-4 text-xs">
-      <h3 class="text-base font-extrabold">حساب / وسيلة دفع</h3>
+    <div class="ts-card max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+      <div class="flex items-center justify-between border-b border-[var(--ts-border)] pb-3">
+        <h3 class="text-base font-extrabold"
+          x-text="paymentAccountForm.id ? 'تعديل حساب / وسيلة دفع' : 'إضافة حساب / وسيلة دفع'"></h3>
+        <button type="button" @click="showPaymentAccountModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center text-[var(--ts-text-secondary)] font-bold">✕</button>
+      </div>
       <div class="md-field">
         <input type="text" x-model="paymentAccountForm.method_code" placeholder=" " class="md-input font-latin">
         <label class="md-label">رمز الوسيلة (kuraimi, one_cash...)</label>
@@ -8343,6 +8356,50 @@
           <label class="md-label">رقم الحساب / المحفظة</label>
         </div>
       </div>
+
+      <!-- Payment Account Icon / Bank or Wallet Logo Upload -->
+      <div
+        class="p-3.5 rounded-[18px] border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] flex items-center gap-4">
+        <div class="w-16 h-16 rounded-[14px] overflow-hidden bg-white p-1.5 border border-[var(--ts-border)] shrink-0 relative flex items-center justify-center">
+          <img x-show="paymentAccountForm.icon_url"
+            :src="displayMediaUrl(paymentAccountForm.icon_url, 'payment-icons')"
+            class="w-full h-full object-contain">
+          <i x-show="!paymentAccountForm.icon_url" data-lucide="landmark" class="w-7 h-7 text-[var(--ts-text-tertiary)]"></i>
+          <div x-show="uploadState.active && uploadState.slot === 'payment-icons'"
+            class="absolute inset-0 bg-black/60 flex flex-col items-center justify-center text-white text-[10px] font-bold">
+            <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+            <span x-text="`${uploadState.percent || 0}%`"></span>
+          </div>
+        </div>
+        <div class="flex-1 space-y-2">
+          <div>
+            <p class="font-bold text-[var(--ts-text-primary)]">أيقونة / شعار المحفظة أو البنك</p>
+            <p class="text-[11px] text-[var(--ts-text-secondary)]">تظهر بجانب اسم الوسيلة عند اختيار طريقة الدفع في التطبيق</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <label class="ts-pill-action bg-[var(--ts-primary)] text-[var(--ts-on-primary)] cursor-pointer"
+              :class="(uploadState.active && uploadState.slot === 'payment-icons') ? 'opacity-60 pointer-events-none' : ''">
+              <span x-text="(uploadState.active && uploadState.slot === 'payment-icons') ? `${uploadState.percent || 0}%` : 'رفع أيقونة'"></span>
+              <input type="file" accept="image/*" class="hidden"
+                :disabled="uploadState.active && uploadState.slot === 'payment-icons'"
+                @change="uploadImageFile($event, paymentAccountForm, 'icon_url', 'payment-icons')">
+            </label>
+            <button type="button" x-show="paymentAccountForm.icon_url" @click="paymentAccountForm.icon_url = ''"
+              class="ts-pill-action bg-[var(--ts-error-soft)] text-[var(--ts-error)]">إزالة</button>
+            <button type="button" @click="showPaymentAccountUrlInput = !showPaymentAccountUrlInput"
+              class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">رابط</button>
+          </div>
+          <p x-show="uploadState.slot === 'payment-icons' && (uploadState.error || uploadState.message)"
+            class="text-[11px] font-semibold"
+            :class="uploadState.error ? 'text-red-600' : 'text-emerald-700'"
+            x-text="uploadState.error || uploadState.message"></p>
+        </div>
+      </div>
+      <div x-show="showPaymentAccountUrlInput" class="md-field">
+        <input type="text" x-model="paymentAccountForm.icon_url" placeholder=" " class="md-input font-latin">
+        <label class="md-label">رابط صورة الأيقونة الخارجي</label>
+      </div>
+
       <div class="md-field">
         <textarea x-model="paymentAccountForm.instructions_ar" rows="2" placeholder=" " class="md-input"></textarea>
         <label class="md-label">تعليمات التحويل بالعربية</label>

@@ -35,6 +35,7 @@ class PaymentAccountPayload(BaseModel):
     name_en: str = Field(..., min_length=2)
     account_name: Optional[str] = None
     account_number: Optional[str] = None
+    icon_url: Optional[str] = None
     instructions_ar: Optional[str] = None
     instructions_en: Optional[str] = None
     requires_receipt: bool = True
@@ -230,6 +231,7 @@ def verify_transfer(
 
 @router.get("/accounts")
 def list_payment_accounts(staff: StaffPrincipal = Depends(require_permission("payments.read"))) -> dict:
+    db.ensure_payment_accounts_schema()
     rows = db.query(
         "SELECT * FROM public.payment_accounts ORDER BY sort_order ASC, method_code ASC",
         actor_id=staff.id,
@@ -242,13 +244,15 @@ def create_payment_account(
     payload: PaymentAccountPayload,
     staff: StaffPrincipal = Depends(require_permission("payments.accounts_write")),
 ) -> dict:
+    db.ensure_payment_accounts_schema()
+    clean_icon_url = (payload.icon_url or "").strip() or None
     row = db.query_one(
         """
         INSERT INTO public.payment_accounts (
-          method_code, name_ar, name_en, account_name, account_number,
+          method_code, name_ar, name_en, account_name, account_number, icon_url,
           instructions_ar, instructions_en, requires_receipt, sort_order, is_active
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING *
         """,
         (
@@ -257,6 +261,7 @@ def create_payment_account(
             payload.name_en.strip(),
             payload.account_name,
             payload.account_number,
+            clean_icon_url,
             payload.instructions_ar,
             payload.instructions_en,
             payload.requires_receipt,
@@ -276,11 +281,13 @@ def update_payment_account(
     payload: PaymentAccountPayload,
     staff: StaffPrincipal = Depends(require_permission("payments.accounts_write")),
 ) -> dict:
+    db.ensure_payment_accounts_schema()
+    clean_icon_url = (payload.icon_url or "").strip() or None
     row = db.query_one(
         """
         UPDATE public.payment_accounts
         SET method_code = %s, name_ar = %s, name_en = %s, account_name = %s, account_number = %s,
-            instructions_ar = %s, instructions_en = %s, requires_receipt = %s,
+            icon_url = %s, instructions_ar = %s, instructions_en = %s, requires_receipt = %s,
             sort_order = %s, is_active = %s, updated_at = NOW()
         WHERE id = %s
         RETURNING *
@@ -291,6 +298,7 @@ def update_payment_account(
             payload.name_en.strip(),
             payload.account_name,
             payload.account_number,
+            clean_icon_url,
             payload.instructions_ar,
             payload.instructions_en,
             payload.requires_receipt,

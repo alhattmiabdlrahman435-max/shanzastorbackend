@@ -75,6 +75,7 @@ class DatabaseManager:
         self._drivers_schema_ensured: bool = False
         self._finance_schema_ensured: bool = False
         self._staff_perms_schema_ensured: bool = False
+        self._payment_accounts_schema_ensured: bool = False
         self._schema_lock = threading.Lock()
 
     def ensure_suppliers_schema(self) -> None:
@@ -187,6 +188,33 @@ class DatabaseManager:
                 self._brand_categories_schema_ensured = True
             except Exception:
                 logger.exception("Failed to auto-ensure brand_categories schema")
+
+    def ensure_payment_accounts_schema(self) -> None:
+        """Idempotently ensure public.payment_accounts has icon_url column (once per process)."""
+        if self._payment_accounts_schema_ensured or self.mode != "postgres":
+            return
+        with self._schema_lock:
+            if self._payment_accounts_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        """
+                        SELECT EXISTS (
+                          SELECT 1 FROM information_schema.columns
+                          WHERE table_schema = 'public'
+                            AND table_name = 'payment_accounts'
+                            AND column_name = 'icon_url'
+                        ) AS has_icon_url
+                        """
+                    ).fetchone()
+                    if not (check and check.get("has_icon_url")):
+                        conn.execute(
+                            "ALTER TABLE public.payment_accounts ADD COLUMN IF NOT EXISTS icon_url TEXT;"
+                        )
+                self._payment_accounts_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure payment_accounts schema")
 
     def ensure_drivers_schema(self) -> None:
         """Idempotently ensure delivery_drivers, driver_settlements, shipping split, and order COD columns exist."""
@@ -791,6 +819,7 @@ class DatabaseManager:
             try:
                 self.ensure_suppliers_schema()
                 self.ensure_brand_categories_schema()
+                self.ensure_payment_accounts_schema()
                 self.ensure_drivers_schema()
                 ver_row = self.query_one("SELECT version() AS ver")
                 info["postgres_version"] = ver_row["ver"] if ver_row else None

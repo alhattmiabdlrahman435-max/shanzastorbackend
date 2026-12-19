@@ -324,6 +324,7 @@ CREATE TABLE IF NOT EXISTS public.payment_accounts (
   name_en TEXT NOT NULL,
   account_name TEXT,
   account_number TEXT,
+  icon_url TEXT,
   instructions_ar TEXT,
   instructions_en TEXT,
   requires_receipt BOOLEAN NOT NULL DEFAULT true,
@@ -331,6 +332,7 @@ CREATE TABLE IF NOT EXISTS public.payment_accounts (
   is_active BOOLEAN NOT NULL DEFAULT true,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE public.payment_accounts ADD COLUMN IF NOT EXISTS icon_url TEXT;
 
 -- ==================== 8. COUPONS EXPANSION & USAGES ====================
 ALTER TABLE public.coupons

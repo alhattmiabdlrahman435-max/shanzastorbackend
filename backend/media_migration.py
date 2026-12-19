@@ -100,6 +100,7 @@ def rewrite_database_media_references(conn: psycopg.Connection, url_map: dict[st
         ("public.product_variations", "image_url"),
         ("public.categories", "image_url"),
         ("public.brands", "logo_url"),
+        ("public.payment_accounts", "icon_url"),
         ("public.banners", "image_url"),
         ("public.in_app_messages", "portrait_image_url"),
         ("public.in_app_messages", "landscape_image_url"),
