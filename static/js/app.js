@@ -397,7 +397,12 @@ function shanzaApp() {
     r2Status: null,
     r2Busy: false,
     r2Form: {
+      provider: 'cloudinary',
       enabled: true,
+      cloudinary_url: '',
+      cloudinary_cloud_name: '',
+      cloudinary_api_key: '',
+      cloudinary_api_secret: '',
       r2_account_id: '',
       s3_endpoint_url: '',
       s3_bucket: 'shanza-media',
@@ -5381,7 +5386,12 @@ function shanzaApp() {
       if (!data) return;
       this.r2Status = data;
       this.r2Form = {
+        provider: data.provider || 'cloudinary',
         enabled: data.enabled !== false,
+        cloudinary_url: '',
+        cloudinary_cloud_name: data.cloudinary_cloud_name || '',
+        cloudinary_api_key: data.cloudinary_api_key || '',
+        cloudinary_api_secret: '',
         r2_account_id: data.r2_account_id || '',
         s3_endpoint_url: data.s3_endpoint_url || '',
         s3_bucket: data.s3_bucket || 'shanza-media',
@@ -5393,17 +5403,46 @@ function shanzaApp() {
       };
     },
 
+    onCloudinaryUrlInput() {
+      let raw = String(this.r2Form.cloudinary_url || '').trim().replace(/^['"]|['"]$/g, '');
+      if (raw.toUpperCase().startsWith('CLOUDINARY_URL=')) {
+        raw = raw.slice(raw.indexOf('=') + 1).trim().replace(/^['"]|['"]$/g, '');
+      }
+      const match = raw.match(/^cloudinary:\/\/([^:@\s]+):([^@\s]+)@([^\s/?#]+)/i);
+      if (!match) return;
+      this.r2Form.cloudinary_api_key = decodeURIComponent(match[1]);
+      this.r2Form.cloudinary_api_secret = decodeURIComponent(match[2]);
+      this.r2Form.cloudinary_cloud_name = match[3].trim();
+    },
+
     async saveR2Settings() {
       this.r2Busy = true;
       try {
         const f = this.r2Form;
-        const enteredSecret = String(f.s3_secret_access_key || '').trim();
-        const secretPayload = f.clear_secret
-          ? ''
-          : (enteredSecret || (this.r2Status?.has_secret_key ? '***' : ''));
-        const res = await this.api('/api/settings/r2-storage', {
-          method: 'PUT',
-          body: JSON.stringify({
+        const provider = f.provider === 'r2' ? 'r2' : 'cloudinary';
+        let bodyPayload;
+        if (provider === 'cloudinary') {
+          this.onCloudinaryUrlInput();
+          const enteredClSecret = String(f.cloudinary_api_secret || '').trim();
+          const clSecretPayload = f.clear_secret
+            ? ''
+            : (enteredClSecret || (this.r2Status?.has_cloudinary_secret ? '***' : ''));
+          bodyPayload = {
+            provider: 'cloudinary',
+            enabled: Boolean(f.enabled),
+            cloudinary_url: String(f.cloudinary_url || '').trim(),
+            cloudinary_cloud_name: String(f.cloudinary_cloud_name || '').trim(),
+            cloudinary_api_key: String(f.cloudinary_api_key || '').trim(),
+            cloudinary_api_secret: clSecretPayload,
+            clear_secret: Boolean(f.clear_secret),
+          };
+        } else {
+          const enteredSecret = String(f.s3_secret_access_key || '').trim();
+          const secretPayload = f.clear_secret
+            ? ''
+            : (enteredSecret || (this.r2Status?.has_secret_key ? '***' : ''));
+          bodyPayload = {
+            provider: 'r2',
             enabled: Boolean(f.enabled),
             r2_account_id: String(f.r2_account_id || '').trim(),
             s3_endpoint_url: String(f.s3_endpoint_url || '').trim(),
@@ -5413,7 +5452,11 @@ function shanzaApp() {
             s3_public_base_url: String(f.s3_public_base_url || '').trim(),
             s3_region: String(f.s3_region || 'auto').trim() || 'auto',
             clear_secret: Boolean(f.clear_secret),
-          }),
+          };
+        }
+        const res = await this.api('/api/settings/r2-storage', {
+          method: 'PUT',
+          body: JSON.stringify(bodyPayload),
         });
         const ok = Boolean(res?.probe?.reachable);
         this.showToast(res.message || (ok ? 'تم الربط بنجاح' : 'تم الحفظ'), ok ? 'success' : 'warning');
@@ -5429,11 +5472,20 @@ function shanzaApp() {
     },
 
     async startR2Migration() {
-      const startCount = Number(this.systemStatus?.storage?.pg_media_files_count || this.r2Status?.pg_media_files_count || 0);
+      const startCount = Number(
+        this.systemStatus?.storage?.migratable_media_count
+        ?? this.systemStatus?.storage?.pg_media_files_count
+        ?? this.r2Status?.migratable_media_count
+        ?? this.r2Status?.pg_media_files_count
+        ?? 0
+      );
       if (startCount <= 0) {
-        this.showToast('لا توجد صور مخزنة داخل قاعدة Neon تحتاج ترحيل حالياً', 'success');
+        this.showToast('لا توجد صور عامة مخزنة داخل قاعدة Neon تحتاج ترحيل حالياً', 'success');
         return;
       }
+      const providerLabel = (this.systemStatus?.storage?.cloud_provider || this.r2Form.provider) === 'cloudinary'
+        ? 'Cloudinary (25 GB مجاني)'
+        : 'Cloudflare R2';
       this.r2Migrate = {
         running: true,
         totalStart: startCount,
@@ -5445,11 +5497,11 @@ function shanzaApp() {
       };
       try {
         let safetyLoops = 0;
-        while (safetyLoops < 50) {
+        while (safetyLoops < 60) {
           safetyLoops += 1;
           const res = await this.api('/api/settings/r2-storage/migrate', {
             method: 'POST',
-            body: JSON.stringify({ batch_size: 15, optimize_webp: true, prune_migrated: true }),
+            body: JSON.stringify({ batch_size: 10, optimize_webp: true, prune_migrated: true }),
           });
           this.r2Migrate.migrated += Number(res.migrated || 0);
           this.r2Migrate.failed += Number(res.failed || 0);
@@ -5467,7 +5519,7 @@ function shanzaApp() {
           this.api('/api/settings/r2-storage').then((r) => this.syncR2FormFromApi(r.data)).catch(() => {}),
         ]);
         if (this.r2Migrate.failed === 0) {
-          this.showToast(`تم ترحيل ${this.r2Migrate.migrated} صورة إلى Cloudflare R2 وتحرير ${this.r2Migrate.reclaimedMb} MB من Neon بنجاح!`);
+          this.showToast(`تم ترحيل ${this.r2Migrate.migrated} صورة إلى ${providerLabel} وتحرير ${this.r2Migrate.reclaimedMb} MB من Neon بنجاح!`);
         } else {
           this.showToast(`تم ترحيل ${this.r2Migrate.migrated} صورة (فشل ${this.r2Migrate.failed}) — راجع التفاصيل`, 'warning');
         }
@@ -5485,12 +5537,18 @@ function shanzaApp() {
         this.systemStatus = res.data;
         if (probeR2) {
           const probe = res.data?.storage?.r2_probe;
+          const provName = probe?.provider === 'cloudinary' ? 'Cloudinary (25 GB مجاني)' : 'Cloudflare R2';
           if (probe?.configured && probe?.reachable) {
-            this.showToast(this.lang === 'ar' ? 'تم التحقق: اتصال Cloudflare R2 يعمل بنجاح' : 'Cloudflare R2 reachable');
+            this.showToast(this.lang === 'ar' ? `تم التحقق: اتصال ${provName} يعمل بنجاح` : `${provName} reachable`);
           } else if (probe?.configured) {
-            this.showToast(probe?.error || (this.lang === 'ar' ? 'تعذر الوصول إلى R2' : 'R2 unreachable'), 'error');
+            this.showToast(probe?.error || (this.lang === 'ar' ? `تعذر الوصول إلى ${provName}` : `${provName} unreachable`), 'error');
           } else {
-            this.showToast(this.lang === 'ar' ? 'لم يتم ضبط متغيرات R2_ACCOUNT_ID / S3 بعد' : 'R2 env vars not configured yet', 'warning');
+            this.showToast(
+              this.lang === 'ar'
+                ? 'لم يتم ربط التخزين السحابي بعد — اربط Cloudinary مجاناً (25 GB بدون بطاقة) أدناه'
+                : 'Cloud media storage not configured yet',
+              'warning'
+            );
           }
         }
       } catch (e) {

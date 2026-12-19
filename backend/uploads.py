@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import base64
 import hashlib
 import hmac
 import io
@@ -14,7 +15,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
@@ -61,11 +62,26 @@ def invalidate_runtime_s3_config() -> None:
     _RUNTIME_S3_CACHE["cfg"] = None
 
 
-def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object]:
-    """Return active S3/R2 config: environment variables take priority, then dashboard store_settings['r2_storage']."""
+def parse_cloudinary_url(raw_url: str) -> tuple[str, str, str]:
+    """Parse `cloudinary://api_key:api_secret@cloud_name` (or `CLOUDINARY_URL=...`) -> (cloud_name, api_key, api_secret)."""
+    raw = str(raw_url or "").strip().strip('"').strip("'")
+    if raw.upper().startswith("CLOUDINARY_URL="):
+        raw = raw.split("=", 1)[1].strip().strip('"').strip("'")
+    if not raw.startswith("cloudinary://"):
+        return "", "", ""
+    parsed = urlparse(raw)
+    cloud = (parsed.hostname or "").strip()
+    key = unquote(parsed.username or "").strip()
+    secret = unquote(parsed.password or "").strip()
+    return cloud, key, secret
+
+
+def resolve_runtime_cloud_storage_config(*, bypass_cache: bool = False) -> dict[str, object]:
+    """Return active external cloud media storage config (Cloudinary 25GB Free OR Cloudflare R2/S3 10GB)."""
     if settings.s3_storage_enabled:
         return {
             "enabled": True,
+            "provider": "r2",
             "source": "env",
             "endpoint_url": settings.s3_endpoint_url.rstrip("/"),
             "bucket": settings.s3_bucket,
@@ -74,6 +90,25 @@ def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object
             "region": settings.s3_region or "auto",
             "public_base_url": settings.s3_public_base_url.rstrip("/"),
             "r2_account_id": "",
+            "cloud_name": "",
+            "api_key": "",
+            "api_secret": "",
+        }
+    if getattr(settings, "cloudinary_storage_enabled", False):
+        return {
+            "enabled": True,
+            "provider": "cloudinary",
+            "source": "env",
+            "endpoint_url": "",
+            "bucket": "",
+            "access_key_id": "",
+            "secret_access_key": "",
+            "region": "auto",
+            "public_base_url": f"https://res.cloudinary.com/{settings.cloudinary_cloud_name}",
+            "r2_account_id": "",
+            "cloud_name": settings.cloudinary_cloud_name,
+            "api_key": settings.cloudinary_api_key,
+            "api_secret": settings.cloudinary_api_secret,
         }
 
     now = time.monotonic()
@@ -83,6 +118,7 @@ def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object
 
     cfg: dict[str, object] = {
         "enabled": False,
+        "provider": "none",
         "source": "none",
         "endpoint_url": "",
         "bucket": "",
@@ -91,6 +127,9 @@ def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object
         "region": "auto",
         "public_base_url": "",
         "r2_account_id": "",
+        "cloud_name": "",
+        "api_key": "",
+        "api_secret": "",
     }
     try:
         from backend.db import db
@@ -99,35 +138,198 @@ def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object
             row = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'")
             val = (row or {}).get("value")
             if isinstance(val, dict):
-                r2_acc = str(val.get("r2_account_id") or "").strip()
-                endpoint = (
-                    str(val.get("s3_endpoint_url") or "").strip()
-                    or (f"https://{r2_acc}.r2.cloudflarestorage.com" if r2_acc else "")
-                ).rstrip("/")
-                bucket = str(val.get("s3_bucket") or "").strip()
-                ak = str(val.get("s3_access_key_id") or "").strip()
-                sk = str(val.get("s3_secret_access_key") or "").strip()
-                pub = str(val.get("s3_public_base_url") or "").strip().rstrip("/")
-                region = str(val.get("s3_region") or "auto").strip() or "auto"
+                provider = str(val.get("provider") or "r2").strip().lower()
+                if provider not in ("cloudinary", "r2", "s3"):
+                    provider = "r2"
                 is_on = val.get("enabled", True) is not False
-                ready = bool(is_on and endpoint and bucket and ak and sk)
-                cfg = {
-                    "enabled": ready,
-                    "source": "dashboard" if ready else "none",
-                    "endpoint_url": endpoint,
-                    "bucket": bucket,
-                    "access_key_id": ak,
-                    "secret_access_key": sk,
-                    "region": region,
-                    "public_base_url": pub,
-                    "r2_account_id": r2_acc,
-                }
+
+                if provider == "cloudinary":
+                    cloud_name = str(val.get("cloudinary_cloud_name") or "").strip()
+                    api_key = str(val.get("cloudinary_api_key") or "").strip()
+                    api_secret = str(val.get("cloudinary_api_secret") or "").strip()
+                    ready = bool(is_on and cloud_name and api_key and api_secret)
+                    cfg = {
+                        "enabled": ready,
+                        "provider": "cloudinary" if ready else "none",
+                        "source": "dashboard" if ready else "none",
+                        "endpoint_url": "",
+                        "bucket": f"cloudinary:{cloud_name}" if cloud_name else "",
+                        "access_key_id": "",
+                        "secret_access_key": "",
+                        "region": "auto",
+                        "public_base_url": f"https://res.cloudinary.com/{cloud_name}" if cloud_name else "",
+                        "r2_account_id": "",
+                        "cloud_name": cloud_name,
+                        "api_key": api_key,
+                        "api_secret": api_secret,
+                    }
+                else:
+                    r2_acc = str(val.get("r2_account_id") or "").strip()
+                    endpoint = (
+                        str(val.get("s3_endpoint_url") or "").strip()
+                        or (f"https://{r2_acc}.r2.cloudflarestorage.com" if r2_acc else "")
+                    ).rstrip("/")
+                    bucket = str(val.get("s3_bucket") or "").strip()
+                    ak = str(val.get("s3_access_key_id") or "").strip()
+                    sk = str(val.get("s3_secret_access_key") or "").strip()
+                    pub = str(val.get("s3_public_base_url") or "").strip().rstrip("/")
+                    region = str(val.get("s3_region") or "auto").strip() or "auto"
+                    ready = bool(is_on and endpoint and bucket and ak and sk)
+                    cfg = {
+                        "enabled": ready,
+                        "provider": "r2" if ready else "none",
+                        "source": "dashboard" if ready else "none",
+                        "endpoint_url": endpoint,
+                        "bucket": bucket,
+                        "access_key_id": ak,
+                        "secret_access_key": sk,
+                        "region": region,
+                        "public_base_url": pub,
+                        "r2_account_id": r2_acc,
+                        "cloud_name": "",
+                        "api_key": "",
+                        "api_secret": "",
+                    }
     except Exception:
-        logger.debug("Runtime R2 store_settings lookup skipped")
+        logger.debug("Runtime cloud storage lookup skipped")
 
     _RUNTIME_S3_CACHE["ts"] = now
     _RUNTIME_S3_CACHE["cfg"] = dict(cfg)
     return cfg
+
+
+def resolve_runtime_s3_config(*, bypass_cache: bool = False) -> dict[str, object]:
+    """Return active S3/R2 config only (returns enabled=False when active provider is Cloudinary)."""
+    cfg = resolve_runtime_cloud_storage_config(bypass_cache=bypass_cache)
+    if cfg.get("provider") not in ("r2", "s3"):
+        return {**cfg, "enabled": False}
+    return cfg
+
+
+def _cloudinary_sign_params(params: dict[str, str], api_secret: str) -> str:
+    """Compute official Cloudinary SHA-1 upload signature over sorted non-empty parameters."""
+    to_sign = "&".join(f"{k}={v}" for k, v in sorted(params.items()) if v != "")
+    return hashlib.sha1(f"{to_sign}{api_secret}".encode("utf-8")).hexdigest()
+
+
+def _build_multipart_form_data(fields: dict[str, str], file_field: str, filename: str, content: bytes, mime: str) -> tuple[bytes, str]:
+    boundary = f"----ShanzaBoundary{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for key, val in fields.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{val}\r\n".encode("utf-8")
+        )
+    chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f"Content-Disposition: form-data; name=\"{file_field}\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: {mime}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    chunks.append(content)
+    chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _cloudinary_upload_object(
+    bucket: str,
+    filename: str,
+    content: bytes,
+    ext: str,
+    *,
+    cl_cfg: dict[str, object] | None = None,
+) -> str:
+    """Upload validated image directly to Cloudinary (25 GB Free, zero card) and return HTTPS CDN secure_url."""
+    cfg = cl_cfg or resolve_runtime_cloud_storage_config()
+    cloud_name = str(cfg.get("cloud_name") or "").strip()
+    api_key = str(cfg.get("api_key") or "").strip()
+    api_secret = str(cfg.get("api_secret") or "").strip()
+    if not (cloud_name and api_key and api_secret):
+        raise HTTPException(status_code=502, detail="إعدادات Cloudinary غير مكتملة")
+
+    mime = _EXT_MIME_TYPES.get(ext.lower(), "application/octet-stream")
+    folder = f"shanza/{bucket}"
+    public_id = Path(filename).stem
+    timestamp = str(int(time.time()))
+    signable = {
+        "folder": folder,
+        "overwrite": "true",
+        "public_id": public_id,
+        "timestamp": timestamp,
+    }
+    signature = _cloudinary_sign_params(signable, api_secret)
+    fields = {**signable, "api_key": api_key, "signature": signature}
+    body, content_type = _build_multipart_form_data(fields, "file", filename, content, mime)
+
+    url = f"https://api.cloudinary.com/v1_1/{quote(cloud_name, safe='')}/image/upload"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={"Content-Type": content_type, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
+            payload = json.loads((resp.read() or b"{}").decode("utf-8", errors="ignore"))
+            secure_url = str(payload.get("secure_url") or "").strip()
+            if not secure_url:
+                raise HTTPException(status_code=502, detail="لم يُعد Cloudinary رابط الصورة بعد الرفع")
+            return secure_url
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read()[:300].decode("utf-8", errors="ignore")
+        logger.error("Cloudinary upload failed (%s/%s): HTTP %s %s", bucket, filename, exc.code, err_body)
+        raise HTTPException(status_code=502, detail=f"تعذر رفع الصورة إلى Cloudinary (HTTP {exc.code})") from exc
+
+
+def verify_public_cdn_url(url: str) -> bool:
+    """Verify an uploaded public CDN URL (e.g. Cloudinary secure_url) responds HTTP 200 on HEAD."""
+    clean = str(url or "").strip()
+    if not clean.startswith(("https://", "http://")):
+        return False
+    req = urllib.request.Request(clean, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            return resp.status in (200, 204)
+    except Exception:
+        return False
+
+
+def check_cloudinary_storage_health(*, cl_cfg: dict[str, object] | None = None) -> dict[str, object]:
+    """Verify Cloudinary credentials via official authenticated Admin API /ping endpoint."""
+    cfg = cl_cfg or resolve_runtime_cloud_storage_config(bypass_cache=True)
+    cloud_name = str(cfg.get("cloud_name") or "").strip()
+    api_key = str(cfg.get("api_key") or "").strip()
+    api_secret = str(cfg.get("api_secret") or "").strip()
+    enabled = bool(cfg.get("enabled") and cfg.get("provider") == "cloudinary" and cloud_name and api_key and api_secret)
+    info: dict[str, object] = {
+        "configured": enabled,
+        "provider": "cloudinary",
+        "source": str(cfg.get("source") or "none"),
+        "backend": "cloudinary" if enabled else settings.media_storage_backend,
+        "bucket": f"cloudinary:{cloud_name}" if cloud_name else None,
+        "public_cdn_configured": bool(cloud_name),
+        "webp_optimization": getattr(settings, "media_webp_optimize", True),
+        "reachable": False,
+    }
+    if not enabled:
+        return info
+    auth_raw = base64.b64encode(f"{api_key}:{api_secret}".encode("utf-8")).decode("ascii")
+    ping_url = f"https://api.cloudinary.com/v1_1/{quote(cloud_name, safe='')}/ping"
+    req = urllib.request.Request(
+        ping_url,
+        method="GET",
+        headers={"Authorization": f"Basic {auth_raw}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            info["reachable"] = resp.status == 200
+            info["status_code"] = resp.status
+    except urllib.error.HTTPError as exc:
+        info["status_code"] = exc.code
+        info["error"] = f"HTTP {exc.code}"
+    except Exception as exc:
+        info["error"] = str(exc)
+    return info
 
 
 async def stream_read_upload(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -645,11 +847,16 @@ def s3_delete_object(bucket: str, filename: str, *, s3_cfg: dict[str, object] | 
 
 
 def check_r2_storage_health(*, bypass_cache: bool = True) -> dict[str, object]:
-    """Verify Cloudflare R2 / S3 configuration and live bucket reachability."""
+    """Verify active cloud media storage (Cloudinary 25GB Free OR Cloudflare R2/S3) live reachability."""
+    cloud_cfg = resolve_runtime_cloud_storage_config(bypass_cache=bypass_cache)
+    if cloud_cfg.get("enabled") and cloud_cfg.get("provider") == "cloudinary":
+        return check_cloudinary_storage_health(cl_cfg=cloud_cfg)
+
     cfg = resolve_runtime_s3_config(bypass_cache=bypass_cache)
     enabled = bool(cfg.get("enabled"))
     info: dict[str, object] = {
         "configured": enabled,
+        "provider": "r2" if enabled else "none",
         "source": str(cfg.get("source") or "none"),
         "backend": "s3" if enabled else settings.media_storage_backend,
         "bucket": str(cfg.get("bucket") or "") or None,
@@ -796,10 +1003,21 @@ def sign_media_url(raw_url: str | None, default_bucket: str = "payment-receipts"
 
 
 def save_validated_image(bucket: str, content: bytes, filename: str | None) -> dict[str, str]:
-    """Validate and save image to Cloudflare R2/S3 (env or dashboard config), PostgreSQL, Supabase, or local."""
+    """Validate and save image to Cloudinary (25GB Free), Cloudflare R2/S3, PostgreSQL, Supabase, or local."""
     clean_bucket = bucket if bucket in ALLOWED_UPLOAD_BUCKETS else "general"
     sanitized_bytes, safe_ext = validate_and_sanitize_image(content, filename)
     out_filename = f"{uuid.uuid4().hex}{safe_ext}"
+
+    cloud_cfg = resolve_runtime_cloud_storage_config()
+    if cloud_cfg.get("enabled") and cloud_cfg.get("provider") == "cloudinary" and clean_bucket not in PRIVATE_BUCKETS:
+        secure_url = _cloudinary_upload_object(clean_bucket, out_filename, sanitized_bytes, safe_ext, cl_cfg=cloud_cfg)
+        return {
+            "bucket": clean_bucket,
+            "filename": out_filename,
+            "storage_ref": secure_url,
+            "url": secure_url,
+            "path": f"cloudinary://shanza/{clean_bucket}/{out_filename}",
+        }
 
     s3_cfg = resolve_runtime_s3_config()
     if s3_cfg.get("enabled"):

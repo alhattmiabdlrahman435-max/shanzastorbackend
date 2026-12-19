@@ -28,12 +28,15 @@ from backend.uploads import (
     PRIVATE_BUCKETS,
     PUBLIC_MEDIA_URL_PREFIX,
     S3_PRIVATE_PREFIX,
+    _cloudinary_upload_object,
     _s3_upload_object,
     check_r2_storage_health,
     invalidate_runtime_s3_config,
     load_media_from_postgres,
+    parse_cloudinary_url,
     resolve_private_media_path,
     resolve_public_media_path,
+    resolve_runtime_cloud_storage_config,
     resolve_runtime_s3_config,
     s3_get_object,
     s3_head_object,
@@ -41,6 +44,7 @@ from backend.uploads import (
     stream_read_upload,
     validate_and_sanitize_image,
     verify_private_media_signature,
+    verify_public_cdn_url,
 )
 
 router = APIRouter(prefix="/api", tags=["Settings & System"])
@@ -80,11 +84,13 @@ def readiness_health() -> JSONResponse:
 
 
 def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str, Any]:
-    """Summarize Neon DB footprint, Cloudflare R2 status, and Edge/Origin cache metrics."""
+    """Summarize Neon DB footprint, Cloud Media Storage (Cloudinary 25GB / R2 10GB), and Edge/Origin cache metrics."""
     neon_quota_mb = float(settings.neon_free_quota_mb)
     db_size_bytes = 0
     media_bytes = 0
     media_count = 0
+    public_media_count = 0
+    public_media_bytes = 0
     customers_count = 0
     active_products_count = 0
 
@@ -96,6 +102,8 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
                   pg_database_size(current_database())::bigint AS db_size_bytes,
                   (SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM public.media_files) AS media_bytes,
                   (SELECT COUNT(*)::int FROM public.media_files) AS media_count,
+                  (SELECT COUNT(*)::int FROM public.media_files WHERE NOT COALESCE(is_private, false)) AS public_media_count,
+                  (SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM public.media_files WHERE NOT COALESCE(is_private, false)) AS public_media_bytes,
                   (SELECT COUNT(*)::int FROM public.profiles WHERE role = 'customer') AS customers_count,
                   (SELECT COUNT(*)::int FROM public.products WHERE is_active = true) AS active_products_count
                 """
@@ -104,6 +112,8 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
                 db_size_bytes = int(row.get("db_size_bytes") or 0)
                 media_bytes = int(row.get("media_bytes") or 0)
                 media_count = int(row.get("media_count") or 0)
+                public_media_count = int(row.get("public_media_count") or 0)
+                public_media_bytes = int(row.get("public_media_bytes") or 0)
                 customers_count = int(row.get("customers_count") or 0)
                 active_products_count = int(row.get("active_products_count") or 0)
         except Exception:
@@ -111,19 +121,36 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
 
     db_size_mb = round(db_size_bytes / (1024 * 1024), 2)
     media_mb = round(media_bytes / (1024 * 1024), 2)
+    public_media_mb = round(public_media_bytes / (1024 * 1024), 2)
     neon_usage_pct = round(min(100.0, (db_size_mb / neon_quota_mb) * 100), 1) if neon_quota_mb > 0 else 0.0
 
-    s3_cfg = resolve_runtime_s3_config(bypass_cache=probe_r2)
-    r2_ready = bool(s3_cfg.get("enabled"))
-    effective_backend = "s3" if r2_ready else settings.media_storage_backend
+    cloud_cfg = resolve_runtime_cloud_storage_config(bypass_cache=probe_r2)
+    cloud_ready = bool(cloud_cfg.get("enabled"))
+    cloud_provider = str(cloud_cfg.get("provider") or "none")
+    if cloud_ready and cloud_provider == "cloudinary":
+        effective_backend = "cloudinary"
+        free_quota_gb = 25.0
+        migratable_count = public_media_count
+        migratable_mb = public_media_mb
+    elif cloud_ready:
+        effective_backend = "s3"
+        free_quota_gb = float(settings.r2_free_quota_gb)
+        migratable_count = media_count
+        migratable_mb = media_mb
+    else:
+        effective_backend = settings.media_storage_backend
+        free_quota_gb = float(settings.r2_free_quota_gb)
+        migratable_count = public_media_count
+        migratable_mb = public_media_mb
 
     storage_info: dict[str, Any] = {
         "backend": effective_backend,
-        "r2_configured": r2_ready,
-        "r2_source": str(s3_cfg.get("source") or "none"),
-        "r2_bucket": str(s3_cfg.get("bucket") or "") or None,
-        "r2_public_cdn_url": str(s3_cfg.get("public_base_url") or "") or None,
-        "r2_free_quota_gb": settings.r2_free_quota_gb,
+        "cloud_provider": cloud_provider,
+        "r2_configured": cloud_ready,
+        "r2_source": str(cloud_cfg.get("source") or "none"),
+        "r2_bucket": str(cloud_cfg.get("bucket") or "") or None,
+        "r2_public_cdn_url": str(cloud_cfg.get("public_base_url") or "") or None,
+        "r2_free_quota_gb": free_quota_gb,
         "webp_optimization": settings.media_webp_optimize,
         "cdn_base_url": settings.cdn_base_url or None,
         "cloudflare_purge_enabled": settings.cloudflare_purge_enabled,
@@ -133,9 +160,13 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
         "neon_usage_percent": neon_usage_pct,
         "pg_media_files_count": media_count,
         "pg_media_files_mb": media_mb,
+        "pg_public_media_count": public_media_count,
+        "pg_public_media_mb": public_media_mb,
+        "migratable_media_count": migratable_count,
+        "migratable_media_mb": migratable_mb,
         "customers_count": customers_count,
         "active_products_count": active_products_count,
-        "migration_recommended": bool(media_count > 0 and r2_ready),
+        "migration_recommended": bool(migratable_count > 0 and cloud_ready),
     }
     if probe_r2:
         storage_info["r2_probe"] = check_r2_storage_health(bypass_cache=True)
@@ -189,7 +220,7 @@ def list_settings(staff: StaffPrincipal = Depends(require_permission("settings.r
 
 
 _OTP_SECRET_KEYS = {"smtp_pass", "telegram_bot_token", "whatsapp_gateway_token", "resend_api_key"}
-_R2_SECRET_KEYS = {"s3_secret_access_key", "secret_access_key"}
+_R2_SECRET_KEYS = {"s3_secret_access_key", "secret_access_key", "cloudinary_api_secret", "cloudinary_url"}
 
 
 def _scrub_audit_setting(key: str, data: Any) -> Any:
@@ -340,28 +371,67 @@ def get_r2_storage_settings(
     probe: bool = Query(default=False),
     staff: StaffPrincipal = Depends(require_permission("settings.read")),
 ) -> dict:
-    """Return masked Cloudflare R2 / S3 configuration (env or dashboard) plus DB media migration stats."""
+    """Return masked Cloud Storage config (Cloudinary 25GB Free or Cloudflare R2/S3) plus DB media migration stats."""
     row = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'", actor_id=staff.id)
     stored = row.get("value") if row and isinstance(row.get("value"), dict) else {}
-    s3_cfg = resolve_runtime_s3_config(bypass_cache=True)
+    cloud_cfg = resolve_runtime_cloud_storage_config(bypass_cache=True)
     telemetry = _collect_storage_and_cache_telemetry(probe_r2=probe)
+
+    cl_env_on = bool(getattr(settings, "cloudinary_storage_enabled", False))
+    env_locked = bool(settings.s3_storage_enabled or cl_env_on)
+    if settings.s3_storage_enabled:
+        selected_provider = "r2"
+    elif cl_env_on:
+        selected_provider = "cloudinary"
+    elif str(stored.get("provider") or "").strip().lower() in ("cloudinary", "r2"):
+        selected_provider = str(stored.get("provider")).strip().lower()
+    elif stored.get("s3_bucket") or stored.get("r2_account_id"):
+        selected_provider = "r2"
+    else:
+        selected_provider = "cloudinary"
 
     return {
         "success": True,
         "data": {
-            "source": str(s3_cfg.get("source") or "none"),
-            "configured": bool(s3_cfg.get("enabled")),
-            "env_locked": settings.s3_storage_enabled,
+            "source": str(cloud_cfg.get("source") or "none"),
+            "configured": bool(cloud_cfg.get("enabled")),
+            "provider": selected_provider,
+            "active_provider": str(cloud_cfg.get("provider") or "none"),
+            "env_locked": env_locked,
             "enabled": stored.get("enabled", True) is not False,
+            # Cloudinary (25 GB Free — Zero Credit Card)
+            "cloudinary_cloud_name": str(
+                stored.get("cloudinary_cloud_name") or (settings.cloudinary_cloud_name if cl_env_on else "")
+            ),
+            "cloudinary_api_key": str(
+                stored.get("cloudinary_api_key") or (settings.cloudinary_api_key if cl_env_on else "")
+            ),
+            "has_cloudinary_secret": bool(
+                stored.get("cloudinary_api_secret") or getattr(settings, "cloudinary_api_secret", "")
+            ),
+            # Cloudflare R2 / S3 (10 GB Free)
             "r2_account_id": str(stored.get("r2_account_id") or ""),
-            "s3_endpoint_url": str(stored.get("s3_endpoint_url") or (s3_cfg.get("endpoint_url") if settings.s3_storage_enabled else "")),
-            "s3_bucket": str(stored.get("s3_bucket") or s3_cfg.get("bucket") or ""),
-            "s3_access_key_id": str(stored.get("s3_access_key_id") or (s3_cfg.get("access_key_id") if settings.s3_storage_enabled else "")),
+            "s3_endpoint_url": str(
+                stored.get("s3_endpoint_url") or (cloud_cfg.get("endpoint_url") if settings.s3_storage_enabled else "")
+            ),
+            "s3_bucket": str(
+                stored.get("s3_bucket") or (cloud_cfg.get("bucket") if cloud_cfg.get("provider") == "r2" else "")
+            ),
+            "s3_access_key_id": str(
+                stored.get("s3_access_key_id") or (cloud_cfg.get("access_key_id") if settings.s3_storage_enabled else "")
+            ),
             "has_secret_key": bool(stored.get("s3_secret_access_key") or settings.s3_secret_access_key),
-            "s3_public_base_url": str(stored.get("s3_public_base_url") or s3_cfg.get("public_base_url") or ""),
-            "s3_region": str(stored.get("s3_region") or s3_cfg.get("region") or "auto"),
+            "s3_public_base_url": str(
+                stored.get("s3_public_base_url") or (cloud_cfg.get("public_base_url") if cloud_cfg.get("provider") == "r2" else "")
+            ),
+            "s3_region": str(stored.get("s3_region") or cloud_cfg.get("region") or "auto"),
+            # Migration Telemetry
             "pg_media_files_count": telemetry["storage"]["pg_media_files_count"],
             "pg_media_files_mb": telemetry["storage"]["pg_media_files_mb"],
+            "pg_public_media_count": telemetry["storage"]["pg_public_media_count"],
+            "pg_public_media_mb": telemetry["storage"]["pg_public_media_mb"],
+            "migratable_media_count": telemetry["storage"]["migratable_media_count"],
+            "migratable_media_mb": telemetry["storage"]["migratable_media_mb"],
             "db_size_mb": telemetry["storage"]["db_size_mb"],
             "r2_probe": telemetry["storage"].get("r2_probe"),
         },
@@ -373,54 +443,108 @@ def save_r2_storage_settings(
     payload: dict[str, Any] = Body(...),
     staff: StaffPrincipal = Depends(require_permission("settings.write")),
 ) -> dict:
-    """Save Cloudflare R2 / S3 credentials safely in store_settings, activate instantly, and probe connectivity."""
+    """Save Cloud Media Storage credentials (Cloudinary 25GB Free OR Cloudflare R2/S3) safely, activate instantly, and probe."""
     old_row = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'", actor_id=staff.id)
     old_val = old_row.get("value") if old_row and isinstance(old_row.get("value"), dict) else {}
 
-    r2_acc = str(payload.get("r2_account_id") or "").strip()
-    custom_endpoint = str(payload.get("s3_endpoint_url") or "").strip().rstrip("/")
-    if not custom_endpoint and r2_acc:
-        custom_endpoint = f"https://{r2_acc}.r2.cloudflarestorage.com"
-    if custom_endpoint and not custom_endpoint.startswith(("https://", "http://")):
-        raise HTTPException(status_code=400, detail="رابط Endpoint يجب أن يبدأ بـ https://")
-
-    bucket = str(payload.get("s3_bucket") or "").strip()
-    ak = str(payload.get("s3_access_key_id") or "").strip()
-    raw_sk = str(payload.get("s3_secret_access_key") or "").strip()
-    clear_secret = bool(payload.get("clear_secret"))
-    if clear_secret:
-        sk = ""
-    elif raw_sk and raw_sk != "***":
-        sk = raw_sk
-    else:
-        sk = str(old_val.get("s3_secret_access_key") or "").strip()
-
-    pub = str(payload.get("s3_public_base_url") or "").strip().rstrip("/")
-    if pub and not pub.startswith(("https://", "http://")):
-        raise HTTPException(status_code=400, detail="رابط النطاق العام r2.dev يجب أن يبدأ بـ https://")
-    region = str(payload.get("s3_region") or "auto").strip() or "auto"
-    enabled = payload.get("enabled", True) is not False
-
-    if enabled and (not custom_endpoint or not bucket or not ak or not sk):
-        raise HTTPException(
-            status_code=400,
-            detail="يرجى تعبئة R2 Account ID (أو Endpoint) واسم الحاوية (Bucket) و Access Key ID و Secret Access Key لتفعيل التخزين السحابي.",
+    raw_provider = str(payload.get("provider") or "").strip().lower()
+    if not raw_provider:
+        has_cl_payload = any(
+            str(payload.get(k) or "").strip()
+            for k in ("cloudinary_url", "cloudinary_cloud_name", "cloudinary_api_key", "cloudinary_api_secret")
         )
+        provider = "cloudinary" if has_cl_payload else "r2"
+    elif raw_provider in ("cloudinary", "r2", "s3"):
+        provider = "r2" if raw_provider == "s3" else raw_provider
+    else:
+        raise HTTPException(status_code=400, detail="مزود التخزين السحابي غير مدعوم (المتاح: cloudinary أو r2)")
 
-    new_val = {
-        "enabled": enabled,
-        "r2_account_id": r2_acc,
-        "s3_endpoint_url": custom_endpoint,
-        "s3_bucket": bucket,
-        "s3_access_key_id": ak,
-        "s3_secret_access_key": sk,
-        "s3_public_base_url": pub,
-        "s3_region": region,
-    }
+    enabled = payload.get("enabled", True) is not False
+    clear_secret = bool(payload.get("clear_secret"))
+
+    if provider == "cloudinary":
+        raw_cl_url = str(payload.get("cloudinary_url") or "").strip()
+        url_cloud = url_key = url_secret = ""
+        if raw_cl_url and raw_cl_url != "***":
+            url_cloud, url_key, url_secret = parse_cloudinary_url(raw_cl_url)
+            if not (url_cloud and url_key and url_secret):
+                raise HTTPException(
+                    status_code=400,
+                    detail="صيغة رابط CLOUDINARY_URL غير صحيحة — يجب أن تكون بالشكل: cloudinary://API_KEY:API_SECRET@CLOUD_NAME",
+                )
+
+        cloud_name = url_cloud or str(payload.get("cloudinary_cloud_name") or "").strip()
+        api_key = url_key or str(payload.get("cloudinary_api_key") or "").strip()
+        raw_cl_secret = url_secret or str(payload.get("cloudinary_api_secret") or "").strip()
+        if clear_secret:
+            api_secret = ""
+        elif raw_cl_secret and raw_cl_secret != "***":
+            api_secret = raw_cl_secret
+        else:
+            api_secret = str(old_val.get("cloudinary_api_secret") or "").strip()
+
+        if enabled and (not cloud_name or not api_key or not api_secret):
+            raise HTTPException(
+                status_code=400,
+                detail="يرجى لصق رابط CLOUDINARY_URL أو تعبئة Cloud Name و API Key و API Secret لتفعيل التخزين المجاني (25 GB).",
+            )
+
+        new_val = {
+            **old_val,
+            "provider": "cloudinary",
+            "enabled": enabled,
+            "cloudinary_cloud_name": cloud_name,
+            "cloudinary_api_key": api_key,
+            "cloudinary_api_secret": api_secret,
+        }
+        new_val.pop("cloudinary_url", None)
+    else:
+        r2_acc = str(payload.get("r2_account_id") or "").strip()
+        custom_endpoint = str(payload.get("s3_endpoint_url") or "").strip().rstrip("/")
+        if not custom_endpoint and r2_acc:
+            custom_endpoint = f"https://{r2_acc}.r2.cloudflarestorage.com"
+        if custom_endpoint and not custom_endpoint.startswith(("https://", "http://")):
+            raise HTTPException(status_code=400, detail="رابط Endpoint يجب أن يبدأ بـ https://")
+
+        bucket = str(payload.get("s3_bucket") or "").strip()
+        ak = str(payload.get("s3_access_key_id") or "").strip()
+        raw_sk = str(payload.get("s3_secret_access_key") or "").strip()
+        if clear_secret:
+            sk = ""
+        elif raw_sk and raw_sk != "***":
+            sk = raw_sk
+        else:
+            sk = str(old_val.get("s3_secret_access_key") or "").strip()
+
+        pub = str(payload.get("s3_public_base_url") or "").strip().rstrip("/")
+        if pub and not pub.startswith(("https://", "http://")):
+            raise HTTPException(status_code=400, detail="رابط النطاق العام r2.dev يجب أن يبدأ بـ https://")
+        region = str(payload.get("s3_region") or "auto").strip() or "auto"
+
+        if enabled and (not custom_endpoint or not bucket or not ak or not sk):
+            raise HTTPException(
+                status_code=400,
+                detail="يرجى تعبئة R2 Account ID (أو Endpoint) واسم الحاوية (Bucket) و Access Key ID و Secret Access Key لتفعيل التخزين السحابي.",
+            )
+
+        new_val = {
+            **old_val,
+            "provider": "r2",
+            "enabled": enabled,
+            "r2_account_id": r2_acc,
+            "s3_endpoint_url": custom_endpoint,
+            "s3_bucket": bucket,
+            "s3_access_key_id": ak,
+            "s3_secret_access_key": sk,
+            "s3_public_base_url": pub,
+            "s3_region": region,
+        }
+        new_val.pop("cloudinary_url", None)
+
     db.execute(
         """
         INSERT INTO public.store_settings (key, value, description, updated_by, updated_at)
-        VALUES ('r2_storage', %s, 'Cloudflare R2 / S3 Object Storage runtime configuration', %s, NOW())
+        VALUES ('r2_storage', %s, 'Cloud Media Storage (Cloudinary 25GB Free / Cloudflare R2) runtime configuration', %s, NOW())
         ON CONFLICT (key) DO UPDATE SET
           value = EXCLUDED.value,
           updated_by = EXCLUDED.updated_by,
@@ -440,18 +564,23 @@ def save_r2_storage_settings(
     )
 
     probe_result = check_r2_storage_health(bypass_cache=True)
+    provider_label = "Cloudinary (25 GB مجاني بدون بطاقة)" if provider == "cloudinary" else "Cloudflare R2"
+    if probe_result.get("reachable"):
+        msg = f"تم حفظ إعدادات {provider_label} والتحقق من الاتصال بنجاح!"
+    elif enabled:
+        msg = (
+            "تم حفظ إعدادات Cloudinary ولكن تعذر الاتصال حالياً — تحقق من Cloud Name و API Key و API Secret."
+            if provider == "cloudinary"
+            else "تم حفظ الإعدادات ولكن تعذر الوصول إلى الحاوية حالياً — تحقق من المفاتيح وصلاحية Object Read & Write."
+        )
+    else:
+        msg = "تم إيقاف التخزين السحابي والعودة إلى التخزين الاحتياطي."
+
     return {
         "success": True,
+        "provider": provider,
         "probe": probe_result,
-        "message": (
-            "تم حفظ إعدادات Cloudflare R2 والتحقق من الاتصال بنجاح!"
-            if probe_result.get("reachable")
-            else (
-                "تم حفظ الإعدادات ولكن تعذر الوصول إلى الحاوية حالياً — تحقق من المفاتيح وصلاحية Object Read & Write."
-                if enabled
-                else "تم إيقاف التخزين السحابي R2 والعودة إلى التخزين الاحتياطي."
-            )
-        ),
+        "message": msg,
     }
 
 
@@ -460,7 +589,7 @@ def migrate_pg_media_batch_to_r2(
     payload: dict[str, Any] = Body(default={}),
     staff: StaffPrincipal = Depends(require_permission("settings.write")),
 ) -> dict:
-    """Safely migrate a batch of images from public.media_files into Cloudflare R2/S3 with HEAD verification."""
+    """Safely migrate a batch of images from public.media_files into Cloudinary (25GB Free) or Cloudflare R2/S3 with HEAD verification."""
     from pathlib import Path
     from deploy.migrate_media_to_r2 import (
         build_r2_target_reference,
@@ -468,35 +597,51 @@ def migrate_pg_media_batch_to_r2(
         rewrite_database_media_references,
     )
 
-    s3_cfg = resolve_runtime_s3_config(bypass_cache=True)
-    if not s3_cfg.get("enabled"):
+    cloud_cfg = resolve_runtime_cloud_storage_config(bypass_cache=True)
+    if not cloud_cfg.get("enabled"):
         raise HTTPException(
             status_code=400,
-            detail="يرجى ضبط وتفعيل إعدادات Cloudflare R2 أولاً قبل بدء ترحيل الصور.",
+            detail="يرجى ضبط وتفعيل إعدادات التخزين السحابي (Cloudinary أو Cloudflare R2) أولاً قبل بدء ترحيل الصور.",
         )
 
+    provider = str(cloud_cfg.get("provider") or "r2")
     probe = check_r2_storage_health(bypass_cache=True)
     if not probe.get("reachable"):
+        provider_name = "Cloudinary" if provider == "cloudinary" else "حاوية R2"
         raise HTTPException(
             status_code=502,
-            detail=f"تعذر الاتصال بحاوية R2 ({probe.get('error') or 'غير متاح'}) — لن يتم حذف أي صورة من قاعدة البيانات.",
+            detail=f"تعذر الاتصال بـ {provider_name} ({probe.get('error') or 'غير متاح'}) — لن يتم حذف أي صورة من قاعدة البيانات.",
         )
 
-    batch_size = max(1, min(30, int(payload.get("batch_size") or 15)))
+    batch_size = max(1, min(30, int(payload.get("batch_size") or 12)))
     optimize_webp = payload.get("optimize_webp", True) is not False
     prune_migrated = payload.get("prune_migrated", True) is not False
-    public_base = str(s3_cfg.get("public_base_url") or "").strip().rstrip("/")
+    public_base = str(cloud_cfg.get("public_base_url") or "").strip().rstrip("/")
 
-    rows = db.query(
-        """
-        SELECT bucket, filename, content_type, is_private, size_bytes, data
-        FROM public.media_files
-        ORDER BY size_bytes DESC, created_at ASC
-        LIMIT %s
-        """,
-        (batch_size,),
-        actor_id=staff.id,
-    )
+    if provider == "cloudinary":
+        # Keep private receipts & chat attachments protected inside PostgreSQL (HMAC-signed); migrate public catalog media to Cloudinary CDN
+        rows = db.query(
+            """
+            SELECT bucket, filename, content_type, is_private, size_bytes, data
+            FROM public.media_files
+            WHERE NOT COALESCE(is_private, false)
+            ORDER BY size_bytes DESC, created_at ASC
+            LIMIT %s
+            """,
+            (batch_size,),
+            actor_id=staff.id,
+        )
+    else:
+        rows = db.query(
+            """
+            SELECT bucket, filename, content_type, is_private, size_bytes, data
+            FROM public.media_files
+            ORDER BY size_bytes DESC, created_at ASC
+            LIMIT %s
+            """,
+            (batch_size,),
+            actor_id=staff.id,
+        )
 
     migrated = 0
     failed = 0
@@ -528,13 +673,21 @@ def migrate_pg_media_batch_to_r2(
                     upload_ext = orig_ext
                     out_filename = orig_filename
 
-            _s3_upload_object(bucket, out_filename, upload_bytes, upload_ext, s3_cfg=s3_cfg)
-            if not s3_head_object(bucket, out_filename, s3_cfg=s3_cfg):
-                failed += 1
-                errors.append(f"{bucket}/{orig_filename}: فشل التحقق بعد الرفع")
-                continue
+            if provider == "cloudinary":
+                secure_url = _cloudinary_upload_object(bucket, out_filename, upload_bytes, upload_ext, cl_cfg=cloud_cfg)
+                if not verify_public_cdn_url(secure_url):
+                    failed += 1
+                    errors.append(f"{bucket}/{orig_filename}: فشل التحقق من رابط Cloudinary بعد الرفع")
+                    continue
+                target_ref = secure_url
+            else:
+                _s3_upload_object(bucket, out_filename, upload_bytes, upload_ext, s3_cfg=cloud_cfg)
+                if not s3_head_object(bucket, out_filename, s3_cfg=cloud_cfg):
+                    failed += 1
+                    errors.append(f"{bucket}/{orig_filename}: فشل التحقق بعد الرفع")
+                    continue
+                target_ref, _ = build_r2_target_reference(bucket, out_filename, public_base_url=public_base)
 
-            target_ref, _ = build_r2_target_reference(bucket, out_filename, public_base_url=public_base)
             url_map.update(collect_media_url_aliases(bucket, orig_filename, target_ref))
             if out_filename != orig_filename:
                 url_map.update(collect_media_url_aliases(bucket, out_filename, target_ref))
@@ -564,6 +717,7 @@ def migrate_pg_media_batch_to_r2(
             "media_files",
             None,
             new_data={
+                "provider": provider,
                 "migrated": migrated,
                 "failed": failed,
                 "pruned": prune_migrated,
@@ -573,20 +727,35 @@ def migrate_pg_media_batch_to_r2(
         )
 
     rem_row = db.query_one(
-        "SELECT COUNT(*)::int AS cnt, COALESCE(SUM(size_bytes), 0)::bigint AS bytes FROM public.media_files",
+        """
+        SELECT
+          COUNT(*) FILTER (WHERE NOT COALESCE(is_private, false))::int AS public_cnt,
+          COALESCE(SUM(size_bytes) FILTER (WHERE NOT COALESCE(is_private, false)), 0)::bigint AS public_bytes,
+          COUNT(*)::int AS total_cnt,
+          COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes,
+          COUNT(*) FILTER (WHERE COALESCE(is_private, false))::int AS private_cnt
+        FROM public.media_files
+        """,
         actor_id=staff.id,
     ) or {}
-    remaining_count = int(rem_row.get("cnt") or 0)
-    remaining_mb = round(int(rem_row.get("bytes") or 0) / (1024 * 1024), 2)
+    if provider == "cloudinary":
+        remaining_count = int(rem_row.get("public_cnt") or 0)
+        remaining_mb = round(int(rem_row.get("public_bytes") or 0) / (1024 * 1024), 2)
+    else:
+        remaining_count = int(rem_row.get("total_cnt") or 0)
+        remaining_mb = round(int(rem_row.get("total_bytes") or 0) / (1024 * 1024), 2)
 
     return {
         "success": True,
+        "provider": provider,
         "migrated": migrated,
         "failed": failed,
         "url_updates": url_updates,
         "reclaimed_mb": round(reclaimed_bytes / (1024 * 1024), 2),
         "remaining_in_db": remaining_count,
         "remaining_mb": remaining_mb,
+        "remaining_total_in_db": int(rem_row.get("total_cnt") or 0),
+        "remaining_private_in_db": int(rem_row.get("private_cnt") or 0),
         "done": remaining_count == 0 or (migrated == 0 and failed > 0),
         "errors": errors[:10],
     }
@@ -608,6 +777,13 @@ def update_setting(
             if merged.get(sk) == "***" and old_val.get(sk):
                 merged[sk] = old_val[sk]
         value = merged
+    elif key == "r2_storage" and isinstance(value, dict):
+        old_val = old.get("value") if old and isinstance(old.get("value"), dict) else {}
+        merged = dict(value)
+        for sk in _R2_SECRET_KEYS:
+            if merged.get(sk) == "***" and old_val.get(sk):
+                merged[sk] = old_val[sk]
+        value = merged
     row = db.query_one(
         """
         INSERT INTO public.store_settings (key, value, description, updated_by, updated_at)
@@ -622,6 +798,8 @@ def update_setting(
         (key, adapt_jsonb(value), description, staff.id),
         actor_id=staff.id,
     )
+    if key == "r2_storage":
+        invalidate_runtime_s3_config()
     db.audit(
         staff.id,
         "setting.updated",

@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_12">
-  <script src="/static/js/i18n.js?v=20261218_12"></script>
-  <script src="/static/js/app.js?v=20261218_12"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_13">
+  <script src="/static/js/i18n.js?v=20261218_13"></script>
+  <script src="/static/js/app.js?v=20261218_13"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -6307,11 +6307,11 @@
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">حالة اتصال PostgreSQL وهيكلة قاعدة البيانات</h3>
-                  <p class="text-[var(--ts-text-secondary)] mt-0.5">مراقبة استهلاك Neon (512 MB) وتخزين صور Cloudflare R2 (10 GB) وأداء كاش Edge CDN (`s-maxage`)</p>
+                  <p class="text-[var(--ts-text-secondary)] mt-0.5">مراقبة استهلاك Neon (512 MB) وتخزين الصور السحابي المجاني (Cloudinary 25 GB بدون بطاقة / R2 10 GB) وأداء كاش Edge CDN</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <button type="button" :disabled="systemActionBusy" @click="refreshSystemStatus(true)"
-                    class="ts-btn-secondary py-1.5 px-3 disabled:opacity-50">فحص اتصال R2 الفعلي</button>
+                    class="ts-btn-secondary py-1.5 px-3 disabled:opacity-50">فحص الاتصال السحابي الفعلي</button>
                   <button x-show="can('settings.write')" type="button" :disabled="systemActionBusy" @click="purgeStorefrontEdgeCache()"
                     class="ts-btn-primary py-1.5 px-3 disabled:opacity-50">تحديث كاش المتجر</button>
                 </div>
@@ -6356,15 +6356,15 @@
 
                 <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
                   <div class="flex items-center justify-between">
-                    <span class="font-bold text-[var(--ts-text-primary)]">تخزين الصور (R2 / Media)</span>
+                    <span class="font-bold text-[var(--ts-text-primary)]">تخزين الصور السحابي</span>
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
                       :class="systemStatus?.storage?.r2_configured ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'"
-                      x-text="systemStatus?.storage?.r2_configured ? 'Cloudflare R2 مفعّل' : (systemStatus?.storage?.backend || 'local')"></span>
+                      x-text="systemStatus?.storage?.r2_configured ? (systemStatus?.storage?.cloud_provider === 'cloudinary' ? 'Cloudinary مفعّل (25 GB)' : 'Cloudflare R2 مفعّل') : (systemStatus?.storage?.backend || 'local')"></span>
                   </div>
                   <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin truncate"
                     x-text="systemStatus?.storage?.r2_public_cdn_url || systemStatus?.storage?.r2_bucket || 'fallback: postgres / local'"></p>
                   <p class="text-[11px] text-[var(--ts-text-secondary)]"
-                    x-text="systemStatus?.storage?.webp_optimization ? 'ضغط WebP التلقائي: مفعّل (~50k صورة / 10GB)' : 'ضغط WebP: متوقف'"></p>
+                    x-text="systemStatus?.storage?.webp_optimization ? (systemStatus?.storage?.cloud_provider === 'cloudinary' ? 'ضغط WebP التلقائي: مفعّل (~125k صورة / 25GB)' : 'ضغط WebP التلقائي: مفعّل (~50k صورة / 10GB)') : 'ضغط WebP: متوقف'"></p>
                 </div>
 
                 <div class="p-4 rounded-[18px] bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1.5">
@@ -6383,11 +6383,11 @@
               <div x-show="systemStatus?.storage?.migration_recommended"
                 class="p-3.5 rounded-2xl bg-[var(--ts-warning-soft)] text-[var(--ts-warning)] font-semibold flex flex-wrap items-center justify-between gap-3">
                 <span>
-                  يوجد <strong class="font-latin" x-text="systemStatus?.storage?.pg_media_files_count"></strong> صورة (<span class="font-latin" x-text="`${systemStatus?.storage?.pg_media_files_mb ?? 0} MB`"></span>) مخزنة داخل Neon. اضغط زر الترحيل المباشر لنقلها إلى Cloudflare R2 وتفريغ المساحة فوراً.
+                  يوجد <strong class="font-latin" x-text="systemStatus?.storage?.migratable_media_count ?? systemStatus?.storage?.pg_media_files_count"></strong> صورة (<span class="font-latin" x-text="`${systemStatus?.storage?.migratable_media_mb ?? systemStatus?.storage?.pg_media_files_mb ?? 0} MB`"></span>) مخزنة داخل Neon. اضغط زر الترحيل المباشر لنقلها إلى <span x-text="systemStatus?.storage?.cloud_provider === 'cloudinary' ? 'Cloudinary CDN' : 'Cloudflare R2'"></span> وتفريغ المساحة فوراً.
                 </span>
                 <button x-show="can('settings.write')" type="button" :disabled="r2Migrate.running" @click="startR2Migration()"
                   class="ts-btn-primary py-1.5 px-4 text-xs disabled:opacity-50">
-                  <span x-show="!r2Migrate.running">ترحيل الصور إلى R2 الآن</span>
+                  <span x-show="!r2Migrate.running" x-text="systemStatus?.storage?.cloud_provider === 'cloudinary' ? 'ترحيل الصور إلى Cloudinary الآن' : 'ترحيل الصور إلى R2 الآن'"></span>
                   <span x-show="r2Migrate.running" x-text="`جاري الترحيل (${r2Migrate.migrated}/${r2Migrate.totalStart})...`"></span>
                 </button>
               </div>
@@ -6398,34 +6398,93 @@
               </div>
             </div>
 
-            <!-- Cloudflare R2 (10 GB Free) Live Setup & 1-Click Image Migrator Card -->
+            <!-- Unified Free Cloud Media Storage Control Center (Cloudinary 25 GB Zero-Card + Cloudflare R2 10 GB) -->
             <div id="r2ControlCenterCard" class="ts-card p-6 space-y-4">
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="space-y-1">
                   <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">ربط تخزين الصور المجاني — Cloudflare R2 (10 GB)</h3>
+                    <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">ربط تخزين الصور السحابي المجاني — بدون بطاقة بنكية</h3>
                     <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold"
                       :class="systemStatus?.storage?.r2_configured ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'"
-                      x-text="systemStatus?.storage?.r2_configured ? `مفعّل (${systemStatus?.storage?.r2_source === 'env' ? 'Vercel Env' : 'لوحة التحكم'}) ✓` : 'بانتظار إدخال مفاتيح R2'"></span>
+                      x-text="systemStatus?.storage?.r2_configured ? `${systemStatus?.storage?.cloud_provider === 'cloudinary' ? 'Cloudinary (25 GB)' : 'Cloudflare R2'} مفعّل ✓` : 'جاهز للربط المجاني'"></span>
                   </div>
                   <p class="text-[11px] text-[var(--ts-text-secondary)]">
-                    اربط حاوية Cloudflare R2 المجانية (10 GB تخزين + باندويث مجاني غير محدود) مباشرةً من هنا بدون الحاجة لإعادة نشر Vercel، ثم رحّل صور قاعدة البيانات بضغطة زر.
+                    اربط <strong>Cloudinary المجاني (25 GB بدون بطاقة بنكية + شبكة CDN عالمية ولا يتوقف أبداً)</strong> أو Cloudflare R2 مباشرةً من هنا بدون إعادة نشر، ثم رحّل صور Neon بضغطة زر.
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <a href="https://dash.cloudflare.com/48a63eb20a68b31cb839eefc21066f4f/r2/overview" target="_blank" rel="noopener noreferrer"
+                  <a x-show="r2Form.provider === 'cloudinary'" href="https://cloudinary.com/users/register_free" target="_blank" rel="noopener noreferrer"
+                    class="ts-btn-primary py-1.5 px-3 text-xs">إنشاء حساب Cloudinary مجاني (بدون بطاقة) ↗</a>
+                  <a x-show="r2Form.provider === 'cloudinary'" href="https://console.cloudinary.com/pm/developer-dashboard" target="_blank" rel="noopener noreferrer"
+                    class="ts-btn-secondary py-1.5 px-3 text-xs">لوحة مفاتيح Cloudinary ↗</a>
+                  <a x-show="r2Form.provider === 'r2'" href="https://dash.cloudflare.com/48a63eb20a68b31cb839eefc21066f4f/r2/overview" target="_blank" rel="noopener noreferrer"
                     class="ts-btn-secondary py-1.5 px-3 text-xs">فتح Cloudflare R2 ↗</a>
-                  <button x-show="can('settings.write') && !r2Form.r2_account_id" type="button"
+                  <button x-show="r2Form.provider === 'r2' && can('settings.write') && !r2Form.r2_account_id" type="button"
                     @click="r2Form.r2_account_id = '48a63eb20a68b31cb839eefc21066f4f'; if (!r2Form.s3_bucket) r2Form.s3_bucket = 'shanza-media'"
                     class="ts-btn-secondary py-1.5 px-3 text-xs">تعبئة Account ID تلقائياً</button>
                 </div>
               </div>
 
-              <div x-show="r2Status?.env_locked" class="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold">
-                تخزين Cloudflare R2 مفعّل حالياً عبر متغيرات بيئة Vercel (`R2_ACCOUNT_ID / S3_*`) وجاهز للعمل.
+              <!-- 2-Provider Selector -->
+              <div x-show="can('settings.write') && !r2Status?.env_locked" class="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] w-fit">
+                <button type="button" @click="r2Form.provider = 'cloudinary'"
+                  :class="r2Form.provider === 'cloudinary' ? 'bg-[var(--ts-primary)] text-white shadow-sm' : 'text-[var(--ts-text-secondary)] hover:text-[var(--ts-text-primary)]'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5">
+                  <span>Cloudinary — 25 GB مجاني بدون بطاقة</span>
+                  <span class="px-1.5 py-0.5 rounded-md text-[10px]"
+                    :class="r2Form.provider === 'cloudinary' ? 'bg-white/20 text-white' : 'bg-emerald-500/15 text-emerald-700'">موصى به</span>
+                </button>
+                <button type="button" @click="r2Form.provider = 'r2'"
+                  :class="r2Form.provider === 'r2' ? 'bg-[var(--ts-primary)] text-white shadow-sm' : 'text-[var(--ts-text-secondary)] hover:text-[var(--ts-text-primary)]'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition">
+                  Cloudflare R2 / S3 — 10 GB
+                </button>
               </div>
 
-              <div x-show="can('settings.write') && !r2Status?.env_locked" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-1">
+              <div x-show="r2Status?.env_locked" class="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold">
+                التخزين السحابي مفعّل حالياً عبر متغيرات بيئة Vercel (`CLOUDINARY_URL` أو `R2_ACCOUNT_ID / S3_*`) وجاهز للعمل.
+              </div>
+
+              <!-- Cloudinary (25 GB Free — Zero Card) Form -->
+              <div x-show="can('settings.write') && !r2Status?.env_locked && r2Form.provider === 'cloudinary'" class="space-y-3.5 pt-1">
+                <div class="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-[var(--ts-text-primary)] leading-relaxed">
+                  <strong>طريقة التفعيل السريع في 30 ثانية (بدون أي بطاقة بنكية):</strong>
+                  (1) افتح <strong>إنشاء حساب Cloudinary مجاني</strong> وسجّل بحساب Google.
+                  (2) من لوحة التحكم الرئيسية انسخ رابط <code class="font-latin font-bold">API Environment variable</code> (يبدأ بـ <code class="font-latin">cloudinary://</code>).
+                  (3) الصقه في المربع الأول أدناه ثم اضغط <strong>حفظ وفحص الاتصال السحابي</strong>.
+                </div>
+
+                <div class="md-field">
+                  <input type="text" x-model="r2Form.cloudinary_url"
+                    @input="onCloudinaryUrlInput()"
+                    @paste="$nextTick(() => onCloudinaryUrlInput())"
+                    placeholder=" " class="md-input font-latin" dir="ltr">
+                  <label class="md-label">لصق رابط CLOUDINARY_URL مباشرةً (يعبّئ الحقول الثلاثة تلقائياً)</label>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  <div class="md-field">
+                    <input type="text" x-model="r2Form.cloudinary_cloud_name" placeholder=" " class="md-input font-latin" dir="ltr">
+                    <label class="md-label">Cloud Name *</label>
+                  </div>
+                  <div class="md-field">
+                    <input type="text" x-model="r2Form.cloudinary_api_key" placeholder=" " class="md-input font-latin" dir="ltr">
+                    <label class="md-label">API Key *</label>
+                  </div>
+                  <div class="md-field">
+                    <input type="password" x-model="r2Form.cloudinary_api_secret"
+                      :placeholder="r2Status?.has_cloudinary_secret ? '•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)' : ' '"
+                      class="md-input font-latin" dir="ltr">
+                    <label class="md-label" x-text="r2Status?.has_cloudinary_secret ? 'API Secret (محفوظ ✓)' : 'API Secret *'"></label>
+                  </div>
+                </div>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                  تُرفع صور المنتجات والتصنيفات والبانرات إلى شبكة <span class="font-latin font-bold">res.cloudinary.com</span> العالمية مجاناً، وتبقى إيصالات الحوالات الحساسة محمية بتوقيع HMAC داخل قاعدة البيانات.
+                </p>
+              </div>
+
+              <!-- Cloudflare R2 / S3 (10 GB Free) Form -->
+              <div x-show="can('settings.write') && !r2Status?.env_locked && r2Form.provider === 'r2'" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-1">
                 <div class="md-field">
                   <input type="text" x-model="r2Form.r2_account_id" placeholder=" " class="md-input font-latin" dir="ltr">
                   <label class="md-label">Cloudflare R2 Account ID *</label>
@@ -6457,21 +6516,21 @@
               <div x-show="can('settings.write')" class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--ts-border)]">
                 <label x-show="!r2Status?.env_locked" class="inline-flex items-center gap-2 font-bold text-[var(--ts-text-primary)] cursor-pointer">
                   <input type="checkbox" x-model="r2Form.enabled" class="w-4 h-4 accent-[#654321]">
-                  <span>تفعيل التخزين السحابي Cloudflare R2 كوجهة أساسية للصور</span>
+                  <span x-text="r2Form.provider === 'cloudinary' ? 'تفعيل Cloudinary (25 GB مجاني) كوجهة أساسية للصور' : 'تفعيل Cloudflare R2 كوجهة أساسية للصور'"></span>
                 </label>
                 <div class="flex flex-wrap items-center gap-2">
                   <button x-show="!r2Status?.env_locked" type="button" :disabled="r2Busy" @click="saveR2Settings()"
                     class="ts-btn-primary text-xs disabled:opacity-50">
-                    <span x-show="!r2Busy">حفظ وفحص اتصال R2</span>
+                    <span x-show="!r2Busy">حفظ وفحص الاتصال السحابي</span>
                     <span x-show="r2Busy">جاري الحفظ والفحص...</span>
                   </button>
                   <button type="button"
-                    x-show="systemStatus?.storage?.r2_configured && (systemStatus?.storage?.pg_media_files_count || 0) > 0"
+                    x-show="systemStatus?.storage?.r2_configured && (systemStatus?.storage?.migratable_media_count ?? systemStatus?.storage?.pg_media_files_count ?? 0) > 0"
                     :disabled="r2Migrate.running"
                     @click="startR2Migration()"
                     class="ts-btn-secondary text-xs border-emerald-500/40 text-emerald-700 font-bold disabled:opacity-50">
                     <span x-show="!r2Migrate.running"
-                      x-text="`ترحيل ${systemStatus?.storage?.pg_media_files_count || 0} صورة (${systemStatus?.storage?.pg_media_files_mb || 0} MB) إلى R2 الآن`"></span>
+                      x-text="`ترحيل ${systemStatus?.storage?.migratable_media_count ?? systemStatus?.storage?.pg_media_files_count ?? 0} صورة (${systemStatus?.storage?.migratable_media_mb ?? systemStatus?.storage?.pg_media_files_mb ?? 0} MB) إلى ${systemStatus?.storage?.cloud_provider === 'cloudinary' ? 'Cloudinary' : 'R2'} الآن`"></span>
                     <span x-show="r2Migrate.running"
                       x-text="`جاري الترحيل (${r2Migrate.migrated}/${r2Migrate.totalStart})...`"></span>
                   </button>
@@ -6482,7 +6541,7 @@
               <div x-show="r2Migrate.running || r2Migrate.migrated > 0 || r2Migrate.failed > 0"
                 class="p-4 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
-                  <span x-text="r2Migrate.running ? 'جاري ترحيل الصور إلى Cloudflare R2 والتحقق من كل صورة قبل الحذف من Neon...' : 'ملخص عملية ترحيل الصور إلى R2'"></span>
+                  <span x-text="r2Migrate.running ? 'جاري ترحيل الصور إلى التخزين السحابي والتحقق من كل صورة قبل الحذف من Neon...' : 'ملخص عملية ترحيل الصور إلى التخزين السحابي'"></span>
                   <span class="font-latin text-[var(--ts-primary)]"
                     x-text="`تم ترحيل: ${r2Migrate.migrated} • فشل: ${r2Migrate.failed} • تحرير: ${r2Migrate.reclaimedMb} MB • متبقي: ${r2Migrate.remaining}`"></span>
                 </div>

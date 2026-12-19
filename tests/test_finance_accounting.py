@@ -60,9 +60,9 @@ def test_finance_ui_sidebar_and_a4_modal_print_contracts() -> None:
     css = (BASE_DIR / "static" / "css" / "tstore-theme.css").read_text(encoding="utf-8")
     i18n = (BASE_DIR / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
 
-    # Cache buster bumped to 20261218_12
-    assert "/static/js/app.js?v=20261218_12" in html
-    assert "/static/css/tstore-theme.css?v=20261218_12" in html
+    # Cache buster bumped to 20261218_13
+    assert "/static/js/app.js?v=20261218_13" in html
+    assert "/static/css/tstore-theme.css?v=20261218_13" in html
     assert 'data-lucide="chevron-down" class="ts-nav-chevron"' not in html
     assert '<svg class="ts-nav-chevron"' in html
 

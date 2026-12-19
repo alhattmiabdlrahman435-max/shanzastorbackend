@@ -552,3 +552,197 @@ def test_r2_dashboard_control_center_and_batch_migrator_e2e() -> None:
         up.invalidate_runtime_s3_config()
 
 
+@pytest.mark.skipif(db.mode != "postgres", reason="Requires live PostgreSQL connection")
+def test_cloudinary_zero_card_control_center_and_batch_migrator_e2e() -> None:
+    import json
+    import uuid
+
+    # 1. Verify CLOUDINARY_URL parser (both bare and `CLOUDINARY_URL=` prefixed copy-paste)
+    assert up.parse_cloudinary_url("cloudinary://12345:sec_abc@demo-cloud") == ("demo-cloud", "12345", "sec_abc")
+    assert up.parse_cloudinary_url('CLOUDINARY_URL="cloudinary://12345:sec_abc@demo-cloud"') == (
+        "demo-cloud",
+        "12345",
+        "sec_abc",
+    )
+
+    # 2. Verify UI renders zero-card Cloudinary 25 GB setup & 1-click URL parser
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "r2Form.cloudinary_url" in root.text
+    assert "onCloudinaryUrlInput()" in root.text
+    assert "https://cloudinary.com/users/register_free" in root.text
+
+    admin_row = db.query_one("SELECT id, email, full_name FROM public.profiles WHERE role = 'super_admin' LIMIT 1")
+    assert admin_row is not None
+    admin_hdrs = _admin_headers(str(admin_row["id"]))
+
+    old_setting = db.query_one("SELECT value FROM public.store_settings WHERE key = 'r2_storage'")
+    pub_fname = f"clmig_pub_{uuid.uuid4().hex[:8]}.png"
+    priv_fname = f"clmig_priv_{uuid.uuid4().hex[:8]}.png"
+    test_prod_id: str | None = None
+    extra_priv_fname: str | None = None
+
+    class _FakeCloudResp:
+        def __init__(self, status: int = 200, body: bytes = b"{}"):
+            self.status = status
+            self._body = body
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    calls: list[tuple[str, str]] = []
+
+    def _fake_cloudinary_urlopen(req, timeout=20.0):
+        method = req.get_method()
+        url = req.full_url
+        calls.append((method, url))
+        if url.endswith("/ping"):
+            assert "Authorization" in req.headers and req.headers["Authorization"].startswith("Basic ")
+            return _FakeCloudResp(200, b'{"status":"ok"}')
+        if url.endswith("/image/upload"):
+            secure = f"https://res.cloudinary.com/shanza-free/image/upload/v1700000000/shanza/product-images/{uuid.uuid4().hex[:8]}.webp"
+            return _FakeCloudResp(200, json.dumps({"secure_url": secure}).encode("utf-8"))
+        if method == "HEAD" and url.startswith("https://res.cloudinary.com/shanza-free/"):
+            return _FakeCloudResp(200, b"")
+        return _FakeCloudResp(404, b"{}")
+
+    try:
+        # 3. Save Cloudinary via 1-line CLOUDINARY_URL paste -> instant live /ping check
+        with patch.object(up.urllib.request, "urlopen", side_effect=_fake_cloudinary_urlopen):
+            save_r = client.put(
+                "/api/settings/r2-storage",
+                headers=admin_hdrs,
+                json={
+                    "provider": "cloudinary",
+                    "enabled": True,
+                    "cloudinary_url": "CLOUDINARY_URL=cloudinary://cl_key_99:cl_ultra_secret_77@shanza-free",
+                },
+            )
+            assert save_r.status_code == 200, save_r.text
+            sb = save_r.json()
+            assert sb["provider"] == "cloudinary"
+            assert sb["probe"]["reachable"] is True
+            assert sb["probe"]["provider"] == "cloudinary"
+            assert sb["probe"]["source"] == "dashboard"
+
+        # 4. Secrets MUST NEVER leak from GET /api/settings/r2-storage or GET /api/settings
+        get_r = client.get("/api/settings/r2-storage", headers=admin_hdrs)
+        assert get_r.status_code == 200
+        d = get_r.json()["data"]
+        assert d["configured"] is True
+        assert d["provider"] == "cloudinary"
+        assert d["active_provider"] == "cloudinary"
+        assert d["cloudinary_cloud_name"] == "shanza-free"
+        assert d["cloudinary_api_key"] == "cl_key_99"
+        assert d["has_cloudinary_secret"] is True
+        assert "cl_ultra_secret_77" not in get_r.text
+
+        all_set = client.get("/api/settings", headers=admin_hdrs)
+        assert all_set.status_code == 200
+        assert "cl_ultra_secret_77" not in all_set.text
+
+        # 5. Telemetry reports 25 GB Cloudinary Free active
+        sys_r = client.get("/api/system/status", headers=admin_hdrs)
+        assert sys_r.status_code == 200
+        st = sys_r.json()["data"]["storage"]
+        assert st["cloud_provider"] == "cloudinary"
+        assert st["backend"] == "cloudinary"
+        assert st["r2_configured"] is True
+        assert st["r2_free_quota_gb"] == 25.0
+
+        # 6. Direct new uploads: public -> Cloudinary CDN; private receipts -> stay private (NOT Cloudinary!)
+        img_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (101, 67, 33)).save(img_buf, format="PNG")
+        png_bytes = img_buf.getvalue()
+
+        with patch.object(up.urllib.request, "urlopen", side_effect=_fake_cloudinary_urlopen):
+            pub_saved = up.save_validated_image("product-images", png_bytes, "fresh.png")
+            assert pub_saved["url"].startswith("https://res.cloudinary.com/shanza-free/")
+            priv_saved = up.save_validated_image("payment-receipts", png_bytes, "receipt.png")
+            extra_priv_fname = priv_saved["filename"]
+            assert not priv_saved["url"].startswith("https://res.cloudinary.com/")
+            assert priv_saved["storage_ref"].startswith("private://payment-receipts/")
+
+        # 7. Seed 1 public image + 1 private receipt in media_files & verify batch migrator migrates public only
+        up.save_media_to_postgres("product-images", pub_fname, png_bytes, ".png", is_private=False)
+        up.save_media_to_postgres("payment-receipts", priv_fname, png_bytes, ".png", is_private=True)
+
+        p_resp = client.post(
+            "/api/products",
+            headers=admin_hdrs,
+            json={
+                "name": f"منتج ترحيل Cloudinary {pub_fname}",
+                "price": 2200,
+                "stock": 4,
+                "thumbnail": f"/api/media/public/product-images/{pub_fname}",
+                "images": [f"/api/media/public/product-images/{pub_fname}"],
+                "is_active": True,
+            },
+        )
+        assert p_resp.status_code == 200, p_resp.text
+        test_prod_id = p_resp.json()["data"]["id"]
+
+        with patch.object(up.urllib.request, "urlopen", side_effect=_fake_cloudinary_urlopen):
+            mig_r = client.post(
+                "/api/settings/r2-storage/migrate",
+                headers=admin_hdrs,
+                json={"batch_size": 10, "optimize_webp": True, "prune_migrated": True},
+            )
+            assert mig_r.status_code == 200, mig_r.text
+            mb = mig_r.json()
+            assert mb["provider"] == "cloudinary"
+            assert mb["migrated"] >= 1
+            assert mb["failed"] == 0
+            assert mb["remaining_private_in_db"] >= 1
+
+        # Public image pruned & product URL rewritten to res.cloudinary.com; private receipt untouched in DB!
+        assert (
+            db.query_one(
+                "SELECT 1 FROM public.media_files WHERE bucket = 'product-images' AND filename = %s",
+                (pub_fname,),
+            )
+            is None
+        )
+        assert (
+            db.query_one(
+                "SELECT 1 FROM public.media_files WHERE bucket = 'payment-receipts' AND filename = %s",
+                (priv_fname,),
+            )
+            is not None
+        )
+        prod_after = db.query_one("SELECT thumbnail, images FROM public.products WHERE id = %s", (test_prod_id,))
+        assert prod_after is not None
+        assert str(prod_after["thumbnail"]).startswith("https://res.cloudinary.com/shanza-free/")
+        assert any(str(u).startswith("https://res.cloudinary.com/shanza-free/") for u in (prod_after["images"] or []))
+    finally:
+        if test_prod_id:
+            db.execute("DELETE FROM public.products WHERE id = %s", (test_prod_id,))
+        db.execute("DELETE FROM public.media_files WHERE bucket = 'product-images' AND filename = %s", (pub_fname,))
+        db.execute("DELETE FROM public.media_files WHERE bucket = 'payment-receipts' AND filename = %s", (priv_fname,))
+        if extra_priv_fname:
+            db.execute(
+                "DELETE FROM public.media_files WHERE bucket = 'payment-receipts' AND filename = %s",
+                (extra_priv_fname,),
+            )
+            try:
+                (up.settings.private_uploads_dir / "payment-receipts" / extra_priv_fname).unlink(missing_ok=True)
+            except Exception:
+                pass
+        if old_setting is None:
+            db.execute("DELETE FROM public.store_settings WHERE key = 'r2_storage'")
+        else:
+            from backend.db import adapt_jsonb
+            db.execute(
+                "UPDATE public.store_settings SET value = %s WHERE key = 'r2_storage'",
+                (adapt_jsonb(old_setting["value"]),),
+            )
+        up.invalidate_runtime_s3_config()
+
+
+

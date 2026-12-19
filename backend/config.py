@@ -343,6 +343,10 @@ class Settings:
     s3_region: str
     s3_public_base_url: str
     s3_storage_enabled: bool
+    cloudinary_cloud_name: str
+    cloudinary_api_key: str
+    cloudinary_api_secret: str
+    cloudinary_storage_enabled: bool
     media_storage_backend: str
     media_webp_optimize: bool
     cdn_base_url: str
@@ -471,14 +475,33 @@ def load_settings() -> Settings:
     ).rstrip("/")
     s3_storage_enabled = bool(s3_endpoint_url and s3_bucket and s3_access_key_id and s3_secret_access_key)
 
+    cloudinary_cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
+    cloudinary_api_key = os.getenv("CLOUDINARY_API_KEY", "").strip()
+    cloudinary_api_secret = os.getenv("CLOUDINARY_API_SECRET", "").strip()
+    cloudinary_url_env = os.getenv("CLOUDINARY_URL", "").strip()
+    if cloudinary_url_env.startswith("cloudinary://") and not (
+        cloudinary_cloud_name and cloudinary_api_key and cloudinary_api_secret
+    ):
+        from urllib.parse import unquote, urlparse
+
+        parsed_cl = urlparse(cloudinary_url_env)
+        cloudinary_cloud_name = cloudinary_cloud_name or (parsed_cl.hostname or "").strip()
+        cloudinary_api_key = cloudinary_api_key or unquote(parsed_cl.username or "").strip()
+        cloudinary_api_secret = cloudinary_api_secret or unquote(parsed_cl.password or "").strip()
+    cloudinary_storage_enabled = bool(cloudinary_cloud_name and cloudinary_api_key and cloudinary_api_secret)
+
     database_url = os.getenv("DATABASE_URL", "").strip()
     media_backend_raw = os.getenv("MEDIA_STORAGE_BACKEND", "auto").strip().lower()
     if media_backend_raw in ("s3", "r2"):
         media_storage_backend = "s3" if s3_storage_enabled else ("postgres" if database_url else "local")
+    elif media_backend_raw == "cloudinary":
+        media_storage_backend = "cloudinary" if cloudinary_storage_enabled else ("postgres" if database_url else "local")
     elif media_backend_raw in ("postgres", "local", "supabase"):
         media_storage_backend = media_backend_raw
     elif s3_storage_enabled:
         media_storage_backend = "s3"
+    elif cloudinary_storage_enabled:
+        media_storage_backend = "cloudinary"
     elif supabase_storage_enabled:
         media_storage_backend = "supabase"
     elif app_env == "production" and database_url:
@@ -523,6 +546,10 @@ def load_settings() -> Settings:
         s3_region=s3_region,
         s3_public_base_url=s3_public_base_url,
         s3_storage_enabled=s3_storage_enabled,
+        cloudinary_cloud_name=cloudinary_cloud_name,
+        cloudinary_api_key=cloudinary_api_key,
+        cloudinary_api_secret=cloudinary_api_secret,
+        cloudinary_storage_enabled=cloudinary_storage_enabled,
         media_storage_backend=media_storage_backend,
         media_webp_optimize=media_webp_optimize,
         cdn_base_url=cdn_base_url,
