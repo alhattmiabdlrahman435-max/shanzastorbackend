@@ -31,6 +31,8 @@ from backend.uploads import (
     _cloudinary_upload_object,
     _s3_upload_object,
     check_r2_storage_health,
+    detect_s3_vendor,
+    infer_s3_region,
     invalidate_runtime_s3_config,
     load_media_from_postgres,
     parse_cloudinary_url,
@@ -146,9 +148,11 @@ def _collect_storage_and_cache_telemetry(*, probe_r2: bool = False) -> dict[str,
     storage_info: dict[str, Any] = {
         "backend": effective_backend,
         "cloud_provider": cloud_provider,
+        "storage_vendor": str(cloud_cfg.get("vendor") or "none"),
         "r2_configured": cloud_ready,
         "r2_source": str(cloud_cfg.get("source") or "none"),
         "r2_bucket": str(cloud_cfg.get("bucket") or "") or None,
+        "r2_region": str(cloud_cfg.get("region") or "") or None,
         "r2_public_cdn_url": str(cloud_cfg.get("public_base_url") or "") or None,
         "r2_free_quota_gb": free_quota_gb,
         "webp_optimization": settings.media_webp_optimize,
@@ -397,6 +401,7 @@ def get_r2_storage_settings(
             "configured": bool(cloud_cfg.get("enabled")),
             "provider": selected_provider,
             "active_provider": str(cloud_cfg.get("provider") or "none"),
+            "storage_vendor": str(cloud_cfg.get("vendor") or "none"),
             "env_locked": env_locked,
             "enabled": stored.get("enabled", True) is not False,
             # Cloudinary (25 GB Free — Zero Credit Card)
@@ -518,13 +523,13 @@ def save_r2_storage_settings(
 
         pub = str(payload.get("s3_public_base_url") or "").strip().rstrip("/")
         if pub and not pub.startswith(("https://", "http://")):
-            raise HTTPException(status_code=400, detail="رابط النطاق العام r2.dev يجب أن يبدأ بـ https://")
-        region = str(payload.get("s3_region") or "auto").strip() or "auto"
+            raise HTTPException(status_code=400, detail="رابط النطاق العام يجب أن يبدأ بـ https://")
+        region = infer_s3_region(custom_endpoint, str(payload.get("s3_region") or "auto").strip() or "auto")
 
         if enabled and (not custom_endpoint or not bucket or not ak or not sk):
             raise HTTPException(
                 status_code=400,
-                detail="يرجى تعبئة R2 Account ID (أو Endpoint) واسم الحاوية (Bucket) و Access Key ID و Secret Access Key لتفعيل التخزين السحابي.",
+                detail="يرجى تعبئة S3 Endpoint (أو R2 Account ID) واسم الحاوية (Bucket) و Access Key ID و Secret Access Key لتفعيل التخزين السحابي.",
             )
 
         new_val = {
@@ -564,14 +569,22 @@ def save_r2_storage_settings(
     )
 
     probe_result = check_r2_storage_health(bypass_cache=True)
-    provider_label = "Cloudinary (25 GB مجاني بدون بطاقة)" if provider == "cloudinary" else "Cloudflare R2"
+    vendor = detect_s3_vendor(str(new_val.get("s3_endpoint_url") or ""), provider)
+    if provider == "cloudinary":
+        provider_label = "Cloudinary (25 GB مجاني بدون بطاقة)"
+    elif vendor == "backblaze_b2":
+        provider_label = "Backblaze B2 (10 GB مجاني بدون بطاقة)"
+    elif vendor == "cloudflare_r2":
+        provider_label = "Cloudflare R2"
+    else:
+        provider_label = "التخزين السحابي S3"
     if probe_result.get("reachable"):
         msg = f"تم حفظ إعدادات {provider_label} والتحقق من الاتصال بنجاح!"
     elif enabled:
         msg = (
             "تم حفظ إعدادات Cloudinary ولكن تعذر الاتصال حالياً — تحقق من Cloud Name و API Key و API Secret."
             if provider == "cloudinary"
-            else "تم حفظ الإعدادات ولكن تعذر الوصول إلى الحاوية حالياً — تحقق من المفاتيح وصلاحية Object Read & Write."
+            else f"تم حفظ إعدادات {provider_label} ولكن تعذر الوصول إلى الحاوية حالياً ({probe_result.get('error') or 'تحقق من المفاتيح والمنطقة وصلاحية Read & Write'})."
         )
     else:
         msg = "تم إيقاف التخزين السحابي والعودة إلى التخزين الاحتياطي."
@@ -579,6 +592,7 @@ def save_r2_storage_settings(
     return {
         "success": True,
         "provider": provider,
+        "vendor": vendor,
         "probe": probe_result,
         "message": msg,
     }
@@ -907,6 +921,15 @@ def serve_public_media(bucket: str, filename: str, request: Request) -> Response
         media_obj = s3_get_object(bucket, filename)
     elif s3_cfg.get("enabled"):
         media_obj = s3_get_object(bucket, filename, s3_cfg=s3_cfg)
+    if media_obj is None and (settings.s3_storage_enabled or s3_cfg.get("enabled")):
+        from pathlib import Path
+        ext_low = Path(filename).suffix.lower()
+        if ext_low in {".png", ".jpg", ".jpeg"}:
+            webp_alt = f"{Path(filename).stem}.webp"
+            if settings.s3_storage_enabled:
+                media_obj = s3_get_object(bucket, webp_alt)
+            else:
+                media_obj = s3_get_object(bucket, webp_alt, s3_cfg=s3_cfg)
     if media_obj is None:
         media_obj = load_media_from_postgres(bucket, filename)
 
@@ -972,6 +995,15 @@ def serve_private_media(
         media_obj = s3_get_object(bucket, filename)
     elif s3_cfg.get("enabled"):
         media_obj = s3_get_object(bucket, filename, s3_cfg=s3_cfg)
+    if media_obj is None and (settings.s3_storage_enabled or s3_cfg.get("enabled")):
+        from pathlib import Path
+        ext_low = Path(filename).suffix.lower()
+        if ext_low in {".png", ".jpg", ".jpeg"}:
+            webp_alt = f"{Path(filename).stem}.webp"
+            if settings.s3_storage_enabled:
+                media_obj = s3_get_object(bucket, webp_alt)
+            else:
+                media_obj = s3_get_object(bucket, webp_alt, s3_cfg=s3_cfg)
     if media_obj is None:
         media_obj = load_media_from_postgres(bucket, filename)
 

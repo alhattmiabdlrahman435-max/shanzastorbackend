@@ -745,4 +745,18 @@ def test_cloudinary_zero_card_control_center_and_batch_migrator_e2e() -> None:
         up.invalidate_runtime_s3_config()
 
 
+def test_backblaze_b2_region_auto_inference_and_vendor_detection() -> None:
+    assert up.infer_s3_region("https://s3.us-east-005.backblazeb2.com", "auto") == "us-east-005"
+    assert up.infer_s3_region("https://s3.eu-central-003.backblazeb2.com/", "") == "eu-central-003"
+    assert up.infer_s3_region("https://s3.us-west-2.amazonaws.com", "auto") == "us-west-2"
+    assert up.infer_s3_region("https://acc123.r2.cloudflarestorage.com", "auto") == "auto"
+    assert up.infer_s3_region("https://s3.us-east-005.backblazeb2.com", "eu-central-003") == "eu-central-003"
+
+    assert up.detect_s3_vendor("https://s3.us-east-005.backblazeb2.com", "r2") == "backblaze_b2"
+    assert up.detect_s3_vendor("https://acc123.r2.cloudflarestorage.com", "r2") == "cloudflare_r2"
+    assert up.detect_s3_vendor("https://xyz.storage.supabase.co/storage/v1/s3", "r2") == "supabase_s3"
+    assert up.detect_s3_vendor("", "cloudinary") == "cloudinary"
+
+
+
 

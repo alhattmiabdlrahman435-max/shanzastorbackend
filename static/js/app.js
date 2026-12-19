@@ -5403,6 +5403,24 @@ function shanzaApp() {
       };
     },
 
+    onS3EndpointInput() {
+      const ep = String(this.r2Form.s3_endpoint_url || '').trim();
+      const b2Match = ep.match(/^https?:\/\/s3\.([a-z0-9-]+)\.backblazeb2\.com/i);
+      if (b2Match) {
+        this.r2Form.s3_region = b2Match[1];
+      }
+    },
+
+    cloudStorageLabel(storageObj = null) {
+      const st = storageObj || this.systemStatus?.storage || {};
+      const vendor = st.storage_vendor || '';
+      if (vendor === 'backblaze_b2') return 'Backblaze B2 (10 GB)';
+      if (vendor === 'cloudinary' || st.cloud_provider === 'cloudinary') return 'Cloudinary (25 GB)';
+      if (vendor === 'cloudflare_r2') return 'Cloudflare R2 (10 GB)';
+      if (vendor === 'supabase_s3') return 'Supabase S3';
+      return 'التخزين السحابي S3';
+    },
+
     onCloudinaryUrlInput() {
       let raw = String(this.r2Form.cloudinary_url || '').trim().replace(/^['"]|['"]$/g, '');
       if (raw.toUpperCase().startsWith('CLOUDINARY_URL=')) {
@@ -5483,9 +5501,7 @@ function shanzaApp() {
         this.showToast('لا توجد صور عامة مخزنة داخل قاعدة Neon تحتاج ترحيل حالياً', 'success');
         return;
       }
-      const providerLabel = (this.systemStatus?.storage?.cloud_provider || this.r2Form.provider) === 'cloudinary'
-        ? 'Cloudinary (25 GB مجاني)'
-        : 'Cloudflare R2';
+      const providerLabel = this.cloudStorageLabel(this.systemStatus?.storage);
       this.r2Migrate = {
         running: true,
         totalStart: startCount,
@@ -5537,7 +5553,9 @@ function shanzaApp() {
         this.systemStatus = res.data;
         if (probeR2) {
           const probe = res.data?.storage?.r2_probe;
-          const provName = probe?.provider === 'cloudinary' ? 'Cloudinary (25 GB مجاني)' : 'Cloudflare R2';
+          const provName = probe?.provider === 'cloudinary'
+            ? 'Cloudinary (25 GB مجاني)'
+            : (probe?.vendor === 'backblaze_b2' ? 'Backblaze B2 (10 GB مجاني)' : 'التخزين السحابي S3 / R2');
           if (probe?.configured && probe?.reachable) {
             this.showToast(this.lang === 'ar' ? `تم التحقق: اتصال ${provName} يعمل بنجاح` : `${provName} reachable`);
           } else if (probe?.configured) {

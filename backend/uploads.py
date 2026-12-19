@@ -9,6 +9,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -76,18 +77,49 @@ def parse_cloudinary_url(raw_url: str) -> tuple[str, str, str]:
     return cloud, key, secret
 
 
+def infer_s3_region(endpoint_url: str, configured_region: str = "auto") -> str:
+    """Resolve exact AWS SigV4 signing region (critical for Backblaze B2 & AWS S3 endpoints)."""
+    clean_region = str(configured_region or "").strip()
+    if clean_region and clean_region.lower() != "auto":
+        return clean_region
+    host = (urlparse(str(endpoint_url or "").strip()).hostname or "").lower()
+    for pattern in (
+        r"^s3\.([a-z0-9-]+)\.backblazeb2\.com$",
+        r"^s3\.([a-z0-9-]+)\.amazonaws\.com$",
+    ):
+        m = re.match(pattern, host)
+        if m:
+            return m.group(1)
+    return clean_region or "auto"
+
+
+def detect_s3_vendor(endpoint_url: str, provider: str = "r2") -> str:
+    if provider == "cloudinary":
+        return "cloudinary"
+    low = str(endpoint_url or "").lower()
+    if "backblazeb2.com" in low:
+        return "backblaze_b2"
+    if "r2.cloudflarestorage.com" in low:
+        return "cloudflare_r2"
+    if "supabase.co" in low:
+        return "supabase_s3"
+    return "s3" if low else "none"
+
+
 def resolve_runtime_cloud_storage_config(*, bypass_cache: bool = False) -> dict[str, object]:
-    """Return active external cloud media storage config (Cloudinary 25GB Free OR Cloudflare R2/S3 10GB)."""
+    """Return active external cloud media storage config (Backblaze B2 / Cloudflare R2 / S3 OR Cloudinary)."""
     if settings.s3_storage_enabled:
+        ep = settings.s3_endpoint_url.rstrip("/")
         return {
             "enabled": True,
             "provider": "r2",
+            "vendor": detect_s3_vendor(ep, "r2"),
             "source": "env",
-            "endpoint_url": settings.s3_endpoint_url.rstrip("/"),
+            "endpoint_url": ep,
             "bucket": settings.s3_bucket,
             "access_key_id": settings.s3_access_key_id,
             "secret_access_key": settings.s3_secret_access_key,
-            "region": settings.s3_region or "auto",
+            "region": infer_s3_region(ep, settings.s3_region or "auto"),
             "public_base_url": settings.s3_public_base_url.rstrip("/"),
             "r2_account_id": "",
             "cloud_name": "",
@@ -98,6 +130,7 @@ def resolve_runtime_cloud_storage_config(*, bypass_cache: bool = False) -> dict[
         return {
             "enabled": True,
             "provider": "cloudinary",
+            "vendor": "cloudinary",
             "source": "env",
             "endpoint_url": "",
             "bucket": "",
@@ -119,6 +152,7 @@ def resolve_runtime_cloud_storage_config(*, bypass_cache: bool = False) -> dict[
     cfg: dict[str, object] = {
         "enabled": False,
         "provider": "none",
+        "vendor": "none",
         "source": "none",
         "endpoint_url": "",
         "bucket": "",
@@ -151,6 +185,7 @@ def resolve_runtime_cloud_storage_config(*, bypass_cache: bool = False) -> dict[
                     cfg = {
                         "enabled": ready,
                         "provider": "cloudinary" if ready else "none",
+                        "vendor": "cloudinary" if ready else "none",
                         "source": "dashboard" if ready else "none",
                         "endpoint_url": "",
                         "bucket": f"cloudinary:{cloud_name}" if cloud_name else "",
@@ -173,11 +208,12 @@ def resolve_runtime_cloud_storage_config(*, bypass_cache: bool = False) -> dict[
                     ak = str(val.get("s3_access_key_id") or "").strip()
                     sk = str(val.get("s3_secret_access_key") or "").strip()
                     pub = str(val.get("s3_public_base_url") or "").strip().rstrip("/")
-                    region = str(val.get("s3_region") or "auto").strip() or "auto"
+                    region = infer_s3_region(endpoint, str(val.get("s3_region") or "auto").strip() or "auto")
                     ready = bool(is_on and endpoint and bucket and ak and sk)
                     cfg = {
                         "enabled": ready,
                         "provider": "r2" if ready else "none",
+                        "vendor": detect_s3_vendor(endpoint, "r2") if ready else "none",
                         "source": "dashboard" if ready else "none",
                         "endpoint_url": endpoint,
                         "bucket": bucket,
@@ -674,7 +710,7 @@ def _s3_build_signed_headers(
     now = datetime.now(timezone.utc)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     date_stamp = now.strftime("%Y%m%d")
-    region = str(cfg.get("region") or "auto")
+    region = infer_s3_region(endpoint, str(cfg.get("region") or "auto"))
     payload_hash = hashlib.sha256(payload).hexdigest()
 
     headers_lower: dict[str, str] = {
@@ -857,9 +893,11 @@ def check_r2_storage_health(*, bypass_cache: bool = True) -> dict[str, object]:
     info: dict[str, object] = {
         "configured": enabled,
         "provider": "r2" if enabled else "none",
+        "vendor": str(cfg.get("vendor") or detect_s3_vendor(str(cfg.get("endpoint_url") or ""), "r2")) if enabled else "none",
         "source": str(cfg.get("source") or "none"),
         "backend": "s3" if enabled else settings.media_storage_backend,
         "bucket": str(cfg.get("bucket") or "") or None,
+        "region": str(cfg.get("region") or "auto") if enabled else None,
         "public_cdn_configured": bool(cfg.get("public_base_url")),
         "webp_optimization": getattr(settings, "media_webp_optimize", True),
         "reachable": False,
@@ -900,7 +938,7 @@ def create_s3_presigned_url(bucket: str, filename: str, ttl_seconds: int = 86400
     now = datetime.now(timezone.utc)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     date_stamp = now.strftime("%Y%m%d")
-    region = str(cfg.get("region") or "auto")
+    region = infer_s3_region(str(cfg.get("endpoint_url") or ""), str(cfg.get("region") or "auto"))
     expires = max(60, min(604800, ttl_seconds))
     credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
 
