@@ -54,7 +54,7 @@
 
   <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_15">
   <script src="/static/js/i18n.js?v=20261218_15"></script>
-  <script src="/static/js/app.js?v=20261218_15"></script>
+  <script src="/static/js/app.js?v=20261219_16"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -9898,11 +9898,11 @@
           <div>
             <label class="block font-bold mb-1">وسيلة السداد</label>
             <select x-model="supplierPayoutForm.payment_method" class="ts-filter-input w-full">
-              <option value="cash">الخزينة النقدية (كاش)</option>
-              <option value="kuraimi">بنك الكريمي</option>
-              <option value="jawali">جوالي</option>
-              <option value="one_cash">ون كاش</option>
-              <option value="bank">تحويل بنكي</option>
+              <template x-for="acc in supplierPaymentAccountOptions()" :key="acc.id || acc.method_code">
+                <option :value="acc.method_code"
+                  :selected="acc.method_code === supplierPayoutForm.payment_method"
+                  x-text="paymentAccountOptionLabel(acc)"></option>
+              </template>
             </select>
           </div>
         </div>

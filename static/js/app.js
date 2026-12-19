@@ -626,8 +626,34 @@ function shanzaApp() {
     },
 
     payMethodLabel(code) {
-      const m = I18N.PAYMENT_METHOD_LABELS[code];
-      return m ? m[this.lang] : (code || '—');
+      const clean = String(code || '').trim();
+      if (!clean) return '—';
+      const lower = clean.toLowerCase();
+      const acc = (this.paymentAccounts || []).find(
+        (a) => a && String(a.method_code || '').trim().toLowerCase() === lower,
+      );
+      if (acc) {
+        return this.lang === 'ar'
+          ? (acc.name_ar || acc.name_en || clean)
+          : (acc.name_en || acc.name_ar || clean);
+      }
+      const m = I18N.PAYMENT_METHOD_LABELS[clean] || I18N.PAYMENT_METHOD_LABELS[lower];
+      return m ? m[this.lang] : clean;
+    },
+
+    supplierPaymentAccountOptions() {
+      const active = (this.paymentAccounts || []).filter((a) => a && a.is_active !== false && String(a.method_code || '').trim());
+      if (active.length) return active;
+      return [{ id: 'fallback-cash', method_code: 'cash', name_ar: 'الدفع عند الاستلام', name_en: 'Cash', account_number: null, is_active: true }];
+    },
+
+    paymentAccountOptionLabel(acc) {
+      if (!acc) return '—';
+      const name = this.lang === 'ar'
+        ? (acc.name_ar || acc.name_en || acc.method_code)
+        : (acc.name_en || acc.name_ar || acc.method_code);
+      const num = String(acc.account_number || '').trim();
+      return num ? `${name} — ${num}` : name;
     },
 
     roleLabel(role) {
@@ -1378,6 +1404,9 @@ function shanzaApp() {
         this.financeJournal = jr?.data || [];
         this.financeExpenses = exps?.data || [];
         this.financeSupplierPayouts = supPay?.payouts || [];
+        if (Array.isArray(supPay?.payment_accounts)) {
+          this.paymentAccounts = supPay.payment_accounts;
+        }
       } finally {
         this.financeLoading = false;
         this.$nextTick(() => lucide.createIcons());
@@ -1444,19 +1473,31 @@ function shanzaApp() {
       }
     },
 
-    openSupplierPayoutModal(sup = null) {
+    async openSupplierPayoutModal(sup = null) {
       const target = sup || (this.financeOverview?.suppliers_ledger || []).find((s) => Number(s.remaining_payable || 0) > 0);
       if (!target) {
         this.showToast('لا توجد مستحقات مفتوحة للموردين حالياً', 'warning');
         return;
       }
+      if (!this.paymentAccounts || !this.paymentAccounts.length) {
+        try {
+          const spRes = await this.api('/api/finance/suppliers-payable');
+          if (Array.isArray(spRes?.payment_accounts)) {
+            this.paymentAccounts = spRes.payment_accounts;
+          }
+        } catch (_) {}
+      }
+      const opts = this.supplierPaymentAccountOptions();
+      const defaultMethod = opts.find((a) => String(a.method_code || '').toLowerCase() === 'cash')?.method_code
+        || opts[0]?.method_code
+        || 'cash';
       const rem = Number(target.remaining_payable || 0);
       this.supplierPayoutForm = {
         supplier_id: target.id,
         supplier_name: target.name,
         max_remaining: rem,
         amount: rem > 0 ? rem : '',
-        payment_method: 'cash',
+        payment_method: defaultMethod,
         payment_reference: '',
         payout_date: new Date().toISOString().slice(0, 10),
         notes: '',

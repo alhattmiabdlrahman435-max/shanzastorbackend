@@ -1042,10 +1042,22 @@ def list_suppliers_payable(
             actor_id=staff.id,
         )
     )
+    payment_accounts = serialize_rows(
+        db.query(
+            """
+            SELECT id, method_code, name_ar, name_en, account_name, account_number,
+                   requires_receipt, sort_order, is_active
+            FROM public.payment_accounts
+            ORDER BY sort_order ASC, method_code ASC
+            """,
+            actor_id=staff.id,
+        )
+    )
     return {
         "success": True,
         "suppliers": ledger,
         "payouts": payouts,
+        "payment_accounts": payment_accounts,
         "totals": {
             "cogs_payable_total": float(sum((_d(s["cogs_payable_total"]) for s in ledger), _ZERO)),
             "paid_total": float(sum((_d(s["paid_total"]) for s in ledger), _ZERO)),
@@ -1095,6 +1107,17 @@ def create_supplier_payout(
                 detail=f"مبلغ السداد ({amt:,.2f} ر.ي) يتجاوز المستحق المتبقي للمورد «{sup['name']}» ({remaining:,.2f} ر.ي).",
             )
 
+        pay_acc = conn.execute(
+            """
+            SELECT name_ar, name_en, account_number
+            FROM public.payment_accounts
+            WHERE LOWER(method_code) = %s
+            LIMIT 1
+            """,
+            (method,),
+        ).fetchone()
+        method_label = (pay_acc.get("name_ar") or pay_acc.get("name_en") or method) if pay_acc else method
+
         voucher_no = _generate_seq_ref(conn, "supplier_payouts", "voucher_no", "SUP-PAY", pay_dt)
         je = _post_balanced_journal_entry(
             conn,
@@ -1103,7 +1126,7 @@ def create_supplier_payout(
             description=f"سداد مستحقات مورد ({voucher_no}): {sup['name']}",
             lines=[
                 ("2010", amt, _ZERO, f"سداد ذمة المورد {sup['name']}"),
-                (treasury_code, _ZERO, amt, f"صرف سند {voucher_no} ({method})"),
+                (treasury_code, _ZERO, amt, f"صرف سند {voucher_no} ({method_label})"),
             ],
             actor_id=staff.id,
             reference_type="supplier_payout",
