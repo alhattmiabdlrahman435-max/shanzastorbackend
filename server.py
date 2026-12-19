@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import asyncio
 import html
 import re
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,6 +22,7 @@ from backend.cache import invalidate_storefront_cache
 from backend.config import settings
 from backend.db import DatabaseError, DatabaseUnavailableError, db
 from backend.realtime import realtime_hub
+from backend.telemetry import runtime_telemetry
 from backend.routers import (
     auth,
     catalog,
@@ -103,7 +105,9 @@ _INVALIDATION_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 @app.middleware("http")
 async def add_security_and_cache_middleware(request: Request, call_next):
+    t0 = time.perf_counter()
     response = await call_next(request)
+    latency_ms = (time.perf_counter() - t0) * 1000.0
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -126,6 +130,18 @@ async def add_security_and_cache_middleware(request: Request, call_next):
         response.headers["Cache-Control"] = "private, no-store"
     elif path.startswith("/static/") and "cache-control" not in response.headers:
         response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=604800"
+
+    client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+        request.client.host if request.client else None
+    )
+    runtime_telemetry.record_request(
+        method=method,
+        path=path,
+        status_code=response.status_code,
+        latency_ms=latency_ms,
+        cache_status=response.headers.get("x-origin-cache"),
+        client_ip=client_ip,
+    )
 
     return response
 

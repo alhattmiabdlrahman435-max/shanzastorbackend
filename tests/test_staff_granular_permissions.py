@@ -62,7 +62,7 @@ def test_permission_catalog_completeness_and_ui_contracts() -> None:
     root = client.get("/")
     assert root.status_code == 200
     html = root.text
-    assert "/static/js/app.js?v=20261218_14" in html
+    assert "/static/js/app.js?v=20261218_15" in html
     assert 'id="staffPermissionsModal"' in html
     assert 'id="staffPermissionsMatrixGrid"' in html
     assert 'id="openAddStaffBtn"' in html

@@ -223,6 +223,28 @@ class CatalogEdgeCache:
                 "hit_rate_percent": hit_rate,
             }
 
+    def namespace_breakdown(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        by_ns: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for entry in self._entries.values():
+                if float(entry.get("expires_at") or 0.0) < now:
+                    continue
+                ns = str(entry.get("namespace") or "other")
+                bucket = by_ns.setdefault(ns, {"namespace": ns, "entries": 0, "ram_bytes": 0})
+                bucket["entries"] += 1
+                bucket["ram_bytes"] += int(entry.get("size_bytes") or 0)
+        out = [
+            {
+                "namespace": v["namespace"],
+                "entries": v["entries"],
+                "ram_kb": round(v["ram_bytes"] / 1024.0, 2),
+            }
+            for v in by_ns.values()
+        ]
+        out.sort(key=lambda item: item["ram_kb"], reverse=True)
+        return out
+
 
 def _encode_json_with_etag(payload: Any, catalog_version: int) -> tuple[bytes, str]:
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

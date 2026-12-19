@@ -78,5 +78,11 @@ class RealtimeHub:
             self.notify_user_sync(uid, event_type, payload)
         return len(connected_targets)
 
+    def stats(self) -> dict[str, int]:
+        return {
+            "connected_users": len(self._connections),
+            "connected_sockets": sum(len(s) for s in self._connections.values()),
+        }
+
 
 realtime_hub = RealtimeHub()

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import secrets
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,8 +16,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.cache import catalog_cache, invalidate_storefront_cache
 from backend.config import settings
-from backend.db import adapt_jsonb, db
+from backend.db import adapt_jsonb, db, normalize_database_url
 from backend.helpers import build_pagination, serialize_row, serialize_rows
+from backend.realtime import realtime_hub
+from backend.telemetry import runtime_telemetry
 from backend.otp_delivery import (
     _load_otp_config,
     _send_via_email,
@@ -189,6 +193,286 @@ def system_status(
     health = db.check_health()
     telemetry = _collect_storage_and_cache_telemetry(probe_r2=probe_r2)
     return {"success": True, "data": {**health, **telemetry}}
+
+
+@router.get("/system/live-monitor")
+def system_live_monitor(
+    probe_storage: bool = Query(default=False),
+    staff: StaffPrincipal = Depends(require_permission("settings.read")),
+) -> dict:
+    """Comprehensive real-time system observability snapshot: app users, backend, cache, DB, storage, live traffic."""
+    health = db.check_health()
+    telemetry_base = _collect_storage_and_cache_telemetry(probe_r2=probe_storage)
+    storage_info = telemetry_base["storage"]
+    rt_snap = runtime_telemetry.snapshot(recent_limit=30)
+    ws_stats = realtime_hub.stats()
+
+    app_users: dict[str, Any] = {
+        "total_customers": storage_info.get("customers_count", 0),
+        "blocked_customers": 0,
+        "new_today": 0,
+        "new_7d": 0,
+        "active_sessions_now": 0,
+        "active_users_24h": 0,
+        "active_cart_users": 0,
+        "push_devices_count": 0,
+        "staff_count": 0,
+        "drivers_count": 0,
+        "orders_today": 0,
+        "pending_orders": 0,
+        "recent_customers": [],
+    }
+    db_info: dict[str, Any] = {
+        "connected": bool(health.get("connected")),
+        "mode": health.get("mode", db.mode),
+        "schema_ready": bool(health.get("schema_ready")),
+        "pg_version": "PostgreSQL",
+        "db_ping_ms": 0.0,
+        "db_size_mb": storage_info.get("db_size_mb", 0.0),
+        "neon_free_quota_mb": storage_info.get("neon_free_quota_mb", 512.0),
+        "neon_usage_percent": storage_info.get("neon_usage_percent", 0.0),
+        "active_connections": 0,
+        "idle_connections": 0,
+        "max_connections": 0,
+        "pg_cache_hit_ratio": 0.0,
+        "media_files_table_mb": 0.0,
+        "total_dead_tuples": 0,
+        "top_tables": [],
+    }
+    recent_orders: list[dict[str, Any]] = []
+    recent_audit: list[dict[str, Any]] = []
+
+    if db.mode == "postgres" and health.get("connected"):
+        t_ping = time.perf_counter()
+        try:
+            agg = db.query_one(
+                """
+                SELECT
+                  version() AS pg_version_full,
+                  current_setting('max_connections')::int AS max_connections,
+                  (SELECT COUNT(*)::int FROM pg_stat_activity WHERE datname = current_database() AND state = 'active') AS active_connections,
+                  (SELECT COUNT(*)::int FROM pg_stat_activity WHERE datname = current_database() AND state <> 'active') AS idle_connections,
+                  (SELECT COALESCE(
+                     ROUND(100.0 * blks_hit / NULLIF(blks_hit + blks_read, 0), 1), 100.0
+                   ) FROM pg_stat_database WHERE datname = current_database()) AS pg_cache_hit_ratio,
+                  (SELECT COALESCE(pg_total_relation_size('public.media_files'), 0)::bigint) AS media_table_bytes,
+                  (SELECT COALESCE(SUM(n_dead_tup), 0)::bigint FROM pg_stat_user_tables WHERE schemaname = 'public') AS total_dead_tuples,
+                  (SELECT COUNT(*)::int FROM public.profiles WHERE role = 'customer') AS total_customers,
+                  (SELECT COUNT(*)::int FROM public.profiles WHERE role = 'customer' AND COALESCE(is_blocked, false)) AS blocked_customers,
+                  (SELECT COUNT(*)::int FROM public.profiles WHERE role = 'customer' AND created_at >= NOW() - INTERVAL '24 hours') AS new_today,
+                  (SELECT COUNT(*)::int FROM public.profiles WHERE role = 'customer' AND created_at >= NOW() - INTERVAL '7 days') AS new_7d,
+                  (SELECT COUNT(*)::int FROM public.profiles WHERE role <> 'customer') AS staff_count,
+                  (SELECT COUNT(*)::int FROM public.orders WHERE created_at >= NOW() - INTERVAL '24 hours') AS orders_today,
+                  (SELECT COUNT(*)::int FROM public.orders WHERE status IN ('pending', 'confirmed', 'processing')) AS pending_orders,
+                  (SELECT COUNT(DISTINCT user_id)::int FROM public.cart_items) AS active_cart_users
+                """,
+                actor_id=staff.id,
+            ) or {}
+            db_info["db_ping_ms"] = round((time.perf_counter() - t_ping) * 1000.0, 1)
+
+            ver_full = str(agg.get("pg_version_full") or "")
+            ver_parts = ver_full.split()
+            db_info["pg_version"] = " ".join(ver_parts[:2]) if len(ver_parts) >= 2 else (ver_full[:32] or "PostgreSQL")
+            db_info["max_connections"] = int(agg.get("max_connections") or 0)
+            db_info["active_connections"] = int(agg.get("active_connections") or 0)
+            db_info["idle_connections"] = int(agg.get("idle_connections") or 0)
+            db_info["pg_cache_hit_ratio"] = float(agg.get("pg_cache_hit_ratio") or 0.0)
+            db_info["media_files_table_mb"] = round(int(agg.get("media_table_bytes") or 0) / (1024 * 1024), 2)
+            db_info["total_dead_tuples"] = int(agg.get("total_dead_tuples") or 0)
+
+            app_users["total_customers"] = int(agg.get("total_customers") or 0)
+            app_users["blocked_customers"] = int(agg.get("blocked_customers") or 0)
+            app_users["new_today"] = int(agg.get("new_today") or 0)
+            app_users["new_7d"] = int(agg.get("new_7d") or 0)
+            app_users["staff_count"] = int(agg.get("staff_count") or 0)
+            app_users["orders_today"] = int(agg.get("orders_today") or 0)
+            app_users["pending_orders"] = int(agg.get("pending_orders") or 0)
+            app_users["active_cart_users"] = int(agg.get("active_cart_users") or 0)
+        except Exception:
+            db_info["db_ping_ms"] = round((time.perf_counter() - t_ping) * 1000.0, 1)
+
+        # Optional tables (refresh_tokens, device_tokens, delivery_drivers) queried safely
+        try:
+            sess = db.query_one(
+                """
+                SELECT
+                  (SELECT COUNT(*)::int FROM public.refresh_tokens WHERE revoked_at IS NULL AND expires_at > NOW()) AS active_sessions_now,
+                  (SELECT COUNT(DISTINCT user_id)::int FROM public.refresh_tokens WHERE created_at >= NOW() - INTERVAL '24 hours') AS rt_users_24h,
+                  (SELECT COUNT(*)::int FROM public.device_tokens) AS push_devices_count,
+                  (SELECT COUNT(*)::int FROM public.delivery_drivers WHERE COALESCE(is_active, true)) AS drivers_count
+                """,
+                actor_id=staff.id,
+            ) or {}
+            app_users["active_sessions_now"] = int(sess.get("active_sessions_now") or 0)
+            app_users["push_devices_count"] = int(sess.get("push_devices_count") or 0)
+            app_users["drivers_count"] = int(sess.get("drivers_count") or 0)
+            app_users["active_users_24h"] = max(
+                int(sess.get("rt_users_24h") or 0),
+                int(app_users.get("new_today") or 0),
+                int(app_users.get("orders_today") or 0),
+            )
+        except Exception:
+            pass
+
+        # Top tables by total disk footprint (table + TOAST + indexes) + dead tuples
+        try:
+            tbl_rows = db.query(
+                """
+                SELECT
+                  s.relname AS table_name,
+                  COALESCE(s.n_live_tup, 0)::bigint AS live_rows,
+                  COALESCE(s.n_dead_tup, 0)::bigint AS dead_tuples,
+                  pg_total_relation_size(s.relid)::bigint AS total_bytes
+                FROM pg_stat_user_tables s
+                WHERE s.schemaname = 'public'
+                ORDER BY pg_total_relation_size(s.relid) DESC
+                LIMIT 12
+                """,
+                actor_id=staff.id,
+            )
+            db_info["top_tables"] = [
+                {
+                    "table_name": str(r["table_name"]),
+                    "live_rows": int(r.get("live_rows") or 0),
+                    "dead_tuples": int(r.get("dead_tuples") or 0),
+                    "total_mb": round(int(r.get("total_bytes") or 0) / (1024 * 1024), 2),
+                }
+                for r in tbl_rows
+            ]
+        except Exception:
+            pass
+
+        # Latest app customers, live orders, and admin audit feed
+        try:
+            cust_rows = db.query(
+                """
+                SELECT p.id, p.full_name, p.email, p.phone, p.created_at,
+                       (SELECT COUNT(*)::int FROM public.orders o WHERE o.user_id = p.id) AS orders_count
+                FROM public.profiles p
+                WHERE p.role = 'customer'
+                ORDER BY p.created_at DESC
+                LIMIT 6
+                """,
+                actor_id=staff.id,
+            )
+            app_users["recent_customers"] = serialize_rows(cust_rows)
+        except Exception:
+            pass
+
+        try:
+            ord_rows = db.query(
+                """
+                SELECT o.id, o.order_number, o.status, o.total_amount, o.payment_method, o.created_at,
+                       COALESCE(p.full_name, p.email, 'عميل') AS customer_name
+                FROM public.orders o
+                LEFT JOIN public.profiles p ON p.id = o.user_id
+                ORDER BY o.created_at DESC
+                LIMIT 6
+                """,
+                actor_id=staff.id,
+            )
+            recent_orders = serialize_rows(ord_rows)
+        except Exception:
+            pass
+
+        try:
+            aud_rows = db.query(
+                """
+                SELECT al.action, al.entity_type, al.created_at,
+                       COALESCE(p.full_name, p.email, 'النظام') AS actor_name
+                FROM public.admin_audit_logs al
+                LEFT JOIN public.profiles p ON p.id = al.actor_id
+                ORDER BY al.created_at DESC
+                LIMIT 8
+                """,
+                actor_id=staff.id,
+            )
+            recent_audit = serialize_rows(aud_rows)
+        except Exception:
+            pass
+
+    return {
+        "success": True,
+        "data": {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "server": {
+                **{k: v for k, v in rt_snap.items() if k != "recent_requests"},
+                "realtime_connected_users": ws_stats["connected_users"],
+                "realtime_connected_sockets": ws_stats["connected_sockets"],
+            },
+            "app_users": app_users,
+            "cache": {
+                **catalog_cache.stats(),
+                "namespaces": catalog_cache.namespace_breakdown(),
+            },
+            "database": db_info,
+            "storage": storage_info,
+            "live_activity": {
+                "recent_requests": rt_snap.get("recent_requests", []),
+                "recent_orders": recent_orders,
+                "recent_audit": recent_audit,
+            },
+        },
+    }
+
+
+@router.post("/system/vacuum-media")
+def vacuum_media_table_space(
+    staff: StaffPrincipal = Depends(require_permission("settings.write")),
+) -> dict:
+    """Reclaim disk space held by deleted rows (dead tuples) in public.media_files via VACUUM FULL."""
+    if db.mode != "postgres" or not settings.database_url:
+        raise HTTPException(status_code=400, detail="هذه الميزة متاحة فقط مع قاعدة بيانات PostgreSQL")
+
+    import psycopg
+
+    def _measure_sizes() -> tuple[int, int]:
+        row = db.query_one(
+            """
+            SELECT
+              pg_database_size(current_database())::bigint AS db_bytes,
+              COALESCE(pg_total_relation_size('public.media_files'), 0)::bigint AS media_bytes
+            """,
+            actor_id=staff.id,
+        ) or {}
+        return int(row.get("db_bytes") or 0), int(row.get("media_bytes") or 0)
+
+    before_db, before_media = _measure_sizes()
+    conninfo = normalize_database_url(settings.database_url)
+    try:
+        with psycopg.connect(conninfo, autocommit=True, prepare_threshold=None) as conn:
+            conn.execute("VACUUM (FULL, ANALYZE) public.media_files")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"تعذر تنفيذ ضغط واستعادة المساحة: {exc}") from exc
+
+    after_db, after_media = _measure_sizes()
+    before_mb = round(before_db / (1024 * 1024), 2)
+    after_mb = round(after_db / (1024 * 1024), 2)
+    reclaimed_mb = round(max(0.0, before_mb - after_mb), 2)
+    media_before_mb = round(before_media / (1024 * 1024), 2)
+    media_after_mb = round(after_media / (1024 * 1024), 2)
+
+    db.audit(
+        staff.id,
+        "system.vacuum_media",
+        "database",
+        "media_files",
+        old_data={"db_size_mb": before_mb, "media_table_mb": media_before_mb},
+        new_data={"db_size_mb": after_mb, "media_table_mb": media_after_mb, "reclaimed_mb": reclaimed_mb},
+    )
+    return {
+        "success": True,
+        "before_mb": before_mb,
+        "after_mb": after_mb,
+        "reclaimed_mb": reclaimed_mb,
+        "media_table_before_mb": media_before_mb,
+        "media_table_after_mb": media_after_mb,
+        "message": (
+            f"تم ضغط جدول الوسائط واستعادة {reclaimed_mb} MB من مساحة Neon بنجاح (الآن {after_mb} MB)!"
+            if reclaimed_mb > 0
+            else f"جدول الوسائط مضغوط بالفعل (حجم القاعدة الحالي {after_mb} MB)."
+        ),
+    }
 
 
 @router.get("/storage/status")

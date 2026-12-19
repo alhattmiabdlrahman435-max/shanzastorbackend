@@ -394,6 +394,13 @@ function shanzaApp() {
     allProductsPicker: [],
     systemStatus: null,
     systemActionBusy: false,
+    liveMonitor: null,
+    monitorLoading: false,
+    monitorAutoRefresh: true,
+    monitorLastUpdated: '',
+    monitorTrafficFilter: 'all',
+    vacuumBusy: false,
+    _monitorPollTimer: null,
     r2Status: null,
     r2Busy: false,
     r2Form: {
@@ -778,6 +785,8 @@ function shanzaApp() {
 
     async handleLogout() {
       clearInterval(this._supportPollTimer);
+      clearInterval(this._monitorPollTimer);
+      this._monitorPollTimer = null;
       await fetch('/api/auth/logout', { method: 'POST' });
       this.user = null;
       this.loginForm.password = '';
@@ -868,6 +877,8 @@ function shanzaApp() {
         } catch (_) {}
       }
       clearInterval(this._supportPollTimer);
+      clearInterval(this._monitorPollTimer);
+      this._monitorPollTimer = null;
 
       try {
         if (tab === 'overview') await this.loadDashboard();
@@ -898,6 +909,10 @@ function shanzaApp() {
         }
         else if (tab === 'notifications') await this.loadCampaigns();
         else if (tab === 'in_app_messages') await this.loadInAppMessages();
+        else if (tab === 'system_monitor') {
+          await this.loadLiveMonitor(false);
+          this.startMonitorPolling();
+        }
         else if (tab === 'settings') await this.loadSettingsTab();
       } catch (e) {
         this.showToast(e.message, 'error');
@@ -5581,7 +5596,10 @@ function shanzaApp() {
       this.systemActionBusy = true;
       try {
         const res = await this.api('/api/cache/purge', { method: 'POST' });
-        await this.refreshSystemStatus(false);
+        await Promise.all([
+          this.refreshSystemStatus(false),
+          this.activeTab === 'system_monitor' ? this.loadLiveMonitor(true) : Promise.resolve(),
+        ]);
         this.showToast(
           this.lang === 'ar'
             ? `تم تحديث الكاش (الإصدار v${res.cache?.catalog_version || '1'})`
@@ -5591,6 +5609,91 @@ function shanzaApp() {
         this.showToast(e.message, 'error');
       } finally {
         this.systemActionBusy = false;
+      }
+    },
+
+    startMonitorPolling() {
+      clearInterval(this._monitorPollTimer);
+      this._monitorPollTimer = null;
+      if (!this.monitorAutoRefresh) return;
+      this._monitorPollTimer = setInterval(() => {
+        if (this.activeTab === 'system_monitor' && this.monitorAutoRefresh && this.user && !this.monitorLoading) {
+          this.loadLiveMonitor(true);
+        }
+      }, 5000);
+    },
+
+    toggleMonitorAutoRefresh() {
+      this.monitorAutoRefresh = !this.monitorAutoRefresh;
+      if (this.monitorAutoRefresh) {
+        this.loadLiveMonitor(true);
+        this.startMonitorPolling();
+      } else {
+        clearInterval(this._monitorPollTimer);
+        this._monitorPollTimer = null;
+      }
+    },
+
+    async loadLiveMonitor(silent = false, probeStorage = false) {
+      if (!silent) this.monitorLoading = true;
+      try {
+        const res = await this.api(`/api/system/live-monitor${probeStorage ? '?probe_storage=true' : ''}`);
+        this.liveMonitor = res.data;
+        const now = new Date();
+        this.monitorLastUpdated = now.toLocaleTimeString('en-GB', { hour12: false });
+      } catch (e) {
+        if (!silent) this.showToast(e.message, 'error');
+      } finally {
+        if (!silent) {
+          this.monitorLoading = false;
+          this.$nextTick(() => lucide.createIcons());
+        }
+      }
+    },
+
+    filteredMonitorRequests() {
+      const list = this.liveMonitor?.live_activity?.recent_requests || [];
+      if (this.monitorTrafficFilter === 'all') return list;
+      return list.filter((r) => r.source === this.monitorTrafficFilter);
+    },
+
+    formatUptime(totalSec) {
+      const s = Math.max(0, Number(totalSec || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const rem = Math.floor(s % 60);
+      if (this.lang === 'ar') {
+        if (h > 0) return `${h}س ${m}د ${rem}ث`;
+        if (m > 0) return `${m}د ${rem}ث`;
+        return `${rem}ث`;
+      }
+      if (h > 0) return `${h}h ${m}m ${rem}s`;
+      if (m > 0) return `${m}m ${rem}s`;
+      return `${rem}s`;
+    },
+
+    formatShortTime(iso) {
+      if (!iso) return '—';
+      try {
+        return new Date(iso).toLocaleTimeString('en-GB', { hour12: false });
+      } catch {
+        return '—';
+      }
+    },
+
+    async vacuumNeonMedia() {
+      this.vacuumBusy = true;
+      try {
+        const res = await this.api('/api/system/vacuum-media', { method: 'POST' });
+        this.showToast(res.message || `تم استعادة ${res.reclaimed_mb || 0} MB من Neon بنجاح!`);
+        await Promise.all([
+          this.loadLiveMonitor(false),
+          this.refreshSystemStatus(false).catch(() => {}),
+        ]);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.vacuumBusy = false;
       }
     },
 

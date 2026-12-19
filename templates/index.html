@@ -52,9 +52,9 @@
     };
   </script>
 
-  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_14">
-  <script src="/static/js/i18n.js?v=20261218_14"></script>
-  <script src="/static/js/app.js?v=20261218_14"></script>
+  <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_15">
+  <script src="/static/js/i18n.js?v=20261218_15"></script>
+  <script src="/static/js/app.js?v=20261218_15"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -608,8 +608,17 @@
           </div>
         </div>
 
-        <!-- 8. الإدارة والنظام (المستخدمون والصلاحيات • إعدادات النظام) -->
+        <!-- 8. الإدارة والنظام (مراقبة النظام • المستخدمون والصلاحيات • إعدادات النظام) -->
         <div x-show="can('staff.read') || can('settings.read') || can('audit.read')" class="pt-1.5 mt-1.5 border-t border-[var(--ts-border)] space-y-1">
+          <button x-show="can('settings.read')" @click="setActiveTab('system_monitor')"
+            :class="activeTab === 'system_monitor' ? 'ts-nav-group-has-active' : ''"
+            class="ts-nav-group-btn">
+            <span class="ts-nav-group-icon"><i data-lucide="activity" class="w-4 h-4"></i></span>
+            <span class="flex-1 text-start" x-text="t('system_monitor')"></span>
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-extrabold font-latin">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>LIVE
+            </span>
+          </button>
           <button x-show="can('staff.read')" @click="openStaffUsersPage()"
             :class="activeTab === 'settings' && settingsSubTab === 'staff' ? 'ts-nav-group-has-active' : ''"
             class="ts-nav-group-btn">
@@ -6555,6 +6564,410 @@
                 </div>
                 <template x-if="r2Migrate.errors.length">
                   <p class="text-[10px] text-[var(--ts-error)] font-latin" x-text="r2Migrate.errors.slice(0, 3).join(' | ')"></p>
+                </template>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== LIVE SYSTEM OBSERVABILITY & REAL-TIME OPERATIONS CENTER ==================== -->
+        <section id="systemMonitorSection" x-show="activeTab === 'system_monitor'" class="space-y-5 text-xs">
+
+          <!-- Top Live Command Bar -->
+          <div class="ts-card p-5 flex flex-wrap items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h2 class="text-base font-extrabold text-[var(--ts-text-primary)]">مركز مراقبة النظام والوقت اللحظي</h2>
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold"
+                  :class="monitorAutoRefresh ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'">
+                  <span class="w-2 h-2 rounded-full" :class="monitorAutoRefresh ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'"></span>
+                  <span x-text="monitorAutoRefresh ? 'بث لحظي نشط (كل 5 ثوانٍ)' : 'البث اللحظي متوقف مؤقتاً'"></span>
+                </span>
+                <span x-show="monitorLastUpdated" class="text-[11px] font-latin text-[var(--ts-text-secondary)]"
+                  x-text="`آخر تحديث: ${monitorLastUpdated}`"></span>
+              </div>
+              <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                متابعة فورية لمستخدمي التطبيق، أداء الكاش و Edge CDN، استجابة خادم FastAPI، جداول قاعدة بيانات Neon، وحالة التخزين السحابي Backblaze B2.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="toggleMonitorAutoRefresh()" class="ts-btn-secondary py-1.5 px-3 text-xs">
+                <span x-text="monitorAutoRefresh ? 'إيقاف البث التلقائي' : 'تشغيل البث التلقائي'"></span>
+              </button>
+              <button type="button" :disabled="monitorLoading" @click="loadLiveMonitor(false, true)"
+                class="ts-btn-secondary py-1.5 px-3 text-xs disabled:opacity-50">
+                <span x-text="monitorLoading ? 'جاري التحديث...' : 'فحص وتحديث الآن'"></span>
+              </button>
+              <button x-show="can('settings.write')" type="button" :disabled="systemActionBusy" @click="purgeStorefrontEdgeCache()"
+                class="ts-btn-secondary py-1.5 px-3 text-xs disabled:opacity-50">تصفير الكاش</button>
+              <button x-show="can('settings.write')" type="button" :disabled="vacuumBusy" @click="vacuumNeonMedia()"
+                class="ts-btn-primary py-1.5 px-3.5 text-xs disabled:opacity-50">
+                <span x-show="!vacuumBusy">استعادة مساحة Neon (VACUUM)</span>
+                <span x-show="vacuumBusy">جاري ضغط Neon...</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Row 1: 5 Executive Real-Time KPI Cards -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+            <!-- 1. App Users -->
+            <div class="ts-card p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-[var(--ts-text-secondary)]">مستخدمو التطبيق</span>
+                <span class="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center">
+                  <i data-lucide="smartphone" class="w-4 h-4"></i>
+                </span>
+              </div>
+              <div class="flex items-baseline gap-2">
+                <span class="text-2xl font-extrabold font-latin text-[var(--ts-text-primary)]"
+                  x-text="liveMonitor?.app_users?.total_customers ?? 0"></span>
+                <span class="text-[11px] font-bold text-emerald-600 font-latin"
+                  x-text="`+${liveMonitor?.app_users?.new_today ?? 0} اليوم`"></span>
+              </div>
+              <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                x-text="`جلسات نشطة: ${liveMonitor?.app_users?.active_sessions_now ?? 0} • أجهزة FCM: ${liveMonitor?.app_users?.push_devices_count ?? 0}`"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                x-text="`آخر 7 أيام: +${liveMonitor?.app_users?.new_7d ?? 0} • بسلة تسوق: ${liveMonitor?.app_users?.active_cart_users ?? 0}`"></p>
+            </div>
+
+            <!-- 2. Backend & Server -->
+            <div class="ts-card p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-[var(--ts-text-secondary)]">الخادم والـ Backend</span>
+                <span class="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center">
+                  <i data-lucide="cpu" class="w-4 h-4"></i>
+                </span>
+              </div>
+              <div class="flex items-baseline gap-2">
+                <span class="text-2xl font-extrabold font-latin text-[var(--ts-text-primary)]"
+                  x-text="`${liveMonitor?.server?.avg_latency_ms ?? 0} ms`"></span>
+                <span class="text-[10px] font-bold text-[var(--ts-primary)] font-latin"
+                  x-text="`P95: ${liveMonitor?.server?.p95_latency_ms ?? 0}ms`"></span>
+              </div>
+              <p class="text-[11px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`${liveMonitor?.server?.rpm_1m ?? 0} req/min • Errors: ${liveMonitor?.server?.error_rate_pct ?? 0}%`"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`${liveMonitor?.server?.region || 'local'} • RAM ${liveMonitor?.server?.memory_mb ?? 0}MB • ${formatUptime(liveMonitor?.server?.uptime_seconds)}`"></p>
+            </div>
+
+            <!-- 3. Cache Performance -->
+            <div class="ts-card p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-[var(--ts-text-secondary)]">أداء الكاش و CDN</span>
+                <span class="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center">
+                  <i data-lucide="zap" class="w-4 h-4"></i>
+                </span>
+              </div>
+              <div class="flex items-baseline gap-2">
+                <span class="text-2xl font-extrabold font-latin text-[var(--ts-text-primary)]"
+                  x-text="`${liveMonitor?.cache?.hit_rate_percent ?? 0}%`"></span>
+                <span class="text-[11px] font-bold text-[var(--ts-primary)] font-latin"
+                  x-text="`v${liveMonitor?.cache?.catalog_version ?? 1}`"></span>
+              </div>
+              <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                x-text="`محجوزة عن DB: ${(liveMonitor?.cache?.hits || 0) + (liveMonitor?.cache?.coalesced_waits || 0)} • دمج تزامن: ${liveMonitor?.cache?.coalesced_waits ?? 0}`"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`RAM: ${liveMonitor?.cache?.ram_kb ?? 0} KB / ${liveMonitor?.cache?.max_ram_mb ?? 8} MB • Entries: ${liveMonitor?.cache?.entries ?? 0}`"></p>
+            </div>
+
+            <!-- 4. Neon PostgreSQL -->
+            <div class="ts-card p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-[var(--ts-text-secondary)]">قاعدة البيانات Neon</span>
+                <span class="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 flex items-center justify-center">
+                  <i data-lucide="database" class="w-4 h-4"></i>
+                </span>
+              </div>
+              <div class="flex items-baseline gap-2">
+                <span class="text-2xl font-extrabold font-latin text-[var(--ts-text-primary)]"
+                  x-text="`${liveMonitor?.database?.db_size_mb ?? 0} MB`"></span>
+                <span class="text-[10px] font-bold text-[var(--ts-text-secondary)] font-latin"
+                  x-text="`/ ${liveMonitor?.database?.neon_free_quota_mb ?? 512} MB`"></span>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-[var(--ts-surface-secondary)] overflow-hidden">
+                <div class="h-full rounded-full bg-[var(--ts-primary)] transition-all"
+                  :style="`width: ${Math.min(100, liveMonitor?.database?.neon_usage_percent || 0)}%`"></div>
+              </div>
+              <p class="text-[10px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`Ping ${liveMonitor?.database?.db_ping_ms ?? 0}ms • Buffer HIT ${liveMonitor?.database?.pg_cache_hit_ratio ?? 0}% • Conn ${liveMonitor?.database?.active_connections ?? 0}/${liveMonitor?.database?.max_connections ?? 0}`"></p>
+            </div>
+
+            <!-- 5. Cloud Media Storage -->
+            <div class="ts-card p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-[var(--ts-text-secondary)]">التخزين السحابي</span>
+                <span class="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 flex items-center justify-center">
+                  <i data-lucide="hard-drive" class="w-4 h-4"></i>
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-bold"
+                  :class="liveMonitor?.storage?.r2_configured ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-800'"
+                  x-text="liveMonitor?.storage?.r2_configured ? `${cloudStorageLabel(liveMonitor?.storage)} ✓` : 'تخزين محلي / DB'"></span>
+              </div>
+              <p class="text-[11px] font-latin text-[var(--ts-text-primary)] truncate"
+                x-text="`${liveMonitor?.storage?.r2_bucket || '—'} (${liveMonitor?.storage?.r2_region || 'auto'})`"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]"
+                x-text="`صور في DB: ${liveMonitor?.storage?.pg_media_files_count ?? 0} • حجم جدول media: ${liveMonitor?.database?.media_files_table_mb ?? 0} MB`"></p>
+            </div>
+          </div>
+
+          <!-- Row 2: Live Request Pipeline Visualizer -->
+          <div class="ts-card p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">مسار سير العمل اللحظي داخل النظام (Live Architecture Pipeline)</h3>
+              <span class="text-[11px] text-[var(--ts-text-secondary)] font-latin"
+                x-text="`Python ${liveMonitor?.server?.python_version || ''} • ${liveMonitor?.database?.pg_version || 'PostgreSQL'} • WebSockets: ${liveMonitor?.server?.realtime_connected_sockets ?? 0}`"></span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+              <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-extrabold text-[var(--ts-text-primary)]">1. تطبيق العملاء</span>
+                  <span class="w-2 h-2 rounded-full bg-blue-500"></span>
+                </div>
+                <p class="font-latin font-bold text-sm text-blue-600" x-text="`${liveMonitor?.server?.mobile_requests ?? 0} طلب`"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`عملاء نشطون 24س: ${liveMonitor?.app_users?.active_users_24h ?? 0}`"></p>
+              </div>
+              <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-extrabold text-[var(--ts-text-primary)]">2. كاش Edge & RAM</span>
+                  <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+                </div>
+                <p class="font-latin font-bold text-sm text-amber-600" x-text="`${liveMonitor?.cache?.hit_rate_percent ?? 0}% HIT`"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`Hits: ${liveMonitor?.cache?.hits ?? 0} • Miss: ${liveMonitor?.cache?.misses ?? 0}`"></p>
+              </div>
+              <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-extrabold text-[var(--ts-text-primary)]">3. خادم FastAPI</span>
+                  <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                </div>
+                <p class="font-latin font-bold text-sm text-emerald-600" x-text="`${liveMonitor?.server?.avg_latency_ms ?? 0} ms`"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`إجمالي الطلبات: ${liveMonitor?.server?.total_requests ?? 0}`"></p>
+              </div>
+              <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-extrabold text-[var(--ts-text-primary)]">4. Neon PostgreSQL</span>
+                  <span class="w-2 h-2 rounded-full bg-violet-500"></span>
+                </div>
+                <p class="font-latin font-bold text-sm text-violet-600" x-text="`${liveMonitor?.database?.db_ping_ms ?? 0} ms`"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`42 جدول • ${liveMonitor?.database?.db_size_mb ?? 0} MB`"></p>
+              </div>
+              <div class="p-3.5 rounded-2xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-extrabold text-[var(--ts-text-primary)]">5. Backblaze B2</span>
+                  <span class="w-2 h-2 rounded-full bg-teal-500"></span>
+                </div>
+                <p class="font-latin font-bold text-sm text-teal-600" x-text="`${liveMonitor?.server?.media_requests ?? 0} صورة`"></p>
+                <p class="text-[10px] text-[var(--ts-text-secondary)]">كاش سنة (immutable) • 10 GB</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Row 3: Live API Traffic Stream + Neon Database Tables Breakdown -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <!-- Live API Traffic Stream -->
+            <div class="lg:col-span-7 ts-card p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">حركة الطلبات اللحظية على الخادم (Live API Traffic)</h3>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]">آخر 30 طلباً مرّت عبر FastAPI مع زمن الاستجابة وحالة الكاش</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                  <button type="button" @click="monitorTrafficFilter = 'all'"
+                    :class="monitorTrafficFilter === 'all' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition">الكل</button>
+                  <button type="button" @click="monitorTrafficFilter = 'mobile'"
+                    :class="monitorTrafficFilter === 'mobile' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition">التطبيق</button>
+                  <button type="button" @click="monitorTrafficFilter = 'admin'"
+                    :class="monitorTrafficFilter === 'admin' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition">لوحة التحكم</button>
+                  <button type="button" @click="monitorTrafficFilter = 'media'"
+                    :class="monitorTrafficFilter === 'media' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition">الصور</button>
+                </div>
+              </div>
+
+              <div class="overflow-x-auto max-h-[340px] overflow-y-auto rounded-2xl border border-[var(--ts-border)]">
+                <table class="w-full text-[11px]">
+                  <thead class="bg-[var(--ts-surface-secondary)] sticky top-0">
+                    <tr class="text-[var(--ts-text-secondary)]">
+                      <th class="py-2 px-2.5 text-start">الوقت</th>
+                      <th class="py-2 px-2.5 text-start">المصدر</th>
+                      <th class="py-2 px-2.5 text-start">المسار (Endpoint)</th>
+                      <th class="py-2 px-2.5 text-center">الحالة</th>
+                      <th class="py-2 px-2.5 text-center">السرعة</th>
+                      <th class="py-2 px-2.5 text-center">الكاش</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-[var(--ts-border)]">
+                    <template x-for="(req, idx) in filteredMonitorRequests()" :key="idx">
+                      <tr class="hover:bg-[var(--ts-surface-secondary)]/60">
+                        <td class="py-2 px-2.5 font-latin text-[var(--ts-text-secondary)] whitespace-nowrap" x-text="formatShortTime(req.ts)"></td>
+                        <td class="py-2 px-2.5 whitespace-nowrap">
+                          <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold"
+                            :class="req.source === 'mobile' ? 'bg-blue-500/15 text-blue-700' : (req.source === 'media' ? 'bg-teal-500/15 text-teal-700' : 'bg-[var(--ts-surface-secondary)] text-[var(--ts-text-primary)]')"
+                            x-text="req.source === 'mobile' ? 'التطبيق' : (req.source === 'media' ? 'صورة' : 'لوحة')"></span>
+                        </td>
+                        <td class="py-2 px-2.5 font-latin text-[var(--ts-text-primary)] max-w-[240px] truncate" dir="ltr">
+                          <span class="font-bold text-[var(--ts-primary)]" x-text="req.method"></span>
+                          <span x-text="' ' + req.path"></span>
+                        </td>
+                        <td class="py-2 px-2.5 text-center font-latin font-bold">
+                          <span class="px-1.5 py-0.5 rounded-md"
+                            :class="req.status < 300 ? 'bg-emerald-500/15 text-emerald-700' : (req.status < 400 ? 'bg-blue-500/15 text-blue-700' : 'bg-red-500/15 text-red-700')"
+                            x-text="req.status"></span>
+                        </td>
+                        <td class="py-2 px-2.5 text-center font-latin text-[var(--ts-text-primary)] whitespace-nowrap"
+                          x-text="`${req.latency_ms}ms`"></td>
+                        <td class="py-2 px-2.5 text-center font-latin">
+                          <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold"
+                            :class="req.cache === 'HIT' || req.cache === 'COALESCED' ? 'bg-emerald-500/15 text-emerald-700' : (req.cache === 'MISS' ? 'bg-amber-500/15 text-amber-700' : 'text-[var(--ts-text-secondary)]')"
+                            x-text="req.cache"></span>
+                        </td>
+                      </tr>
+                    </template>
+                    <tr x-show="filteredMonitorRequests().length === 0">
+                      <td colspan="6" class="py-8 text-center text-[var(--ts-text-secondary)]">
+                        لا توجد طلبات مسجلة في هذه الفئة بعد — ستمتلئ القائمة لحظياً مع كل تفاعل في التطبيق أو اللوحة.
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Neon Database Top Tables & Dead Tuples -->
+            <div class="lg:col-span-5 ts-card p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">أكبر جداول قاعدة البيانات (Neon)</h3>
+                  <p class="text-[11px] text-[var(--ts-text-secondary)]"
+                    x-text="`إجمالي الصفوف المحذوفة المعلقة (Dead Tuples): ${liveMonitor?.database?.total_dead_tuples ?? 0}`"></p>
+                </div>
+              </div>
+
+              <div x-show="(liveMonitor?.database?.media_files_table_mb || 0) >= 0.5 && (liveMonitor?.storage?.pg_media_files_count || 0) === 0"
+                class="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span class="text-amber-800 dark:text-amber-200 font-semibold">
+                  جدول <code class="font-latin font-bold">media_files</code> فارغ (0 صور) لكنه يحجز <strong class="font-latin" x-text="`${liveMonitor?.database?.media_files_table_mb} MB`"></strong> كمساحة قابلة للاستعادة.
+                </span>
+                <button x-show="can('settings.write')" type="button" :disabled="vacuumBusy" @click="vacuumNeonMedia()"
+                  class="ts-btn-primary py-1 px-3 text-[11px] disabled:opacity-50">ضغط واستعادة الآن</button>
+              </div>
+
+              <div class="overflow-x-auto max-h-[340px] overflow-y-auto rounded-2xl border border-[var(--ts-border)]">
+                <table class="w-full text-[11px]">
+                  <thead class="bg-[var(--ts-surface-secondary)] sticky top-0">
+                    <tr class="text-[var(--ts-text-secondary)]">
+                      <th class="py-2 px-2.5 text-start">الجدول</th>
+                      <th class="py-2 px-2.5 text-center">الصفوف الحية</th>
+                      <th class="py-2 px-2.5 text-center">محذوفة (Dead)</th>
+                      <th class="py-2 px-2.5 text-end">الحجم</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-[var(--ts-border)]">
+                    <template x-for="tbl in (liveMonitor?.database?.top_tables || [])" :key="tbl.table_name">
+                      <tr class="hover:bg-[var(--ts-surface-secondary)]/60">
+                        <td class="py-2 px-2.5 font-latin font-bold text-[var(--ts-text-primary)]" x-text="tbl.table_name"></td>
+                        <td class="py-2 px-2.5 text-center font-latin" x-text="tbl.live_rows"></td>
+                        <td class="py-2 px-2.5 text-center font-latin"
+                          :class="tbl.dead_tuples > 50 ? 'text-amber-600 font-bold' : 'text-[var(--ts-text-secondary)]'"
+                          x-text="tbl.dead_tuples"></td>
+                        <td class="py-2 px-2.5 text-end font-latin font-bold text-[var(--ts-primary)]"
+                          x-text="`${tbl.total_mb} MB`"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Row 4: App Users Breakdown + Live Orders/Audit + Cache Namespaces -->
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <!-- Card A: App Users & Accounts Breakdown -->
+            <div class="ts-card p-5 space-y-3">
+              <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">تفاصيل مستخدمي التطبيق والطاقم</h3>
+              <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">العملاء</p>
+                  <p class="font-latin font-extrabold text-sm text-[var(--ts-text-primary)]" x-text="liveMonitor?.app_users?.total_customers ?? 0"></p>
+                </div>
+                <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">الطاقم</p>
+                  <p class="font-latin font-extrabold text-sm text-[var(--ts-text-primary)]" x-text="liveMonitor?.app_users?.staff_count ?? 0"></p>
+                </div>
+                <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)]">
+                  <p class="text-[10px] text-[var(--ts-text-secondary)]">المناديب</p>
+                  <p class="font-latin font-extrabold text-sm text-[var(--ts-text-primary)]" x-text="liveMonitor?.app_users?.drivers_count ?? 0"></p>
+                </div>
+              </div>
+              <div class="space-y-1.5 pt-1">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">أحدث المسجلين في تطبيق العملاء</p>
+                <template x-for="u in (liveMonitor?.app_users?.recent_customers || [])" :key="u.id">
+                  <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-[var(--ts-surface-secondary)]/70">
+                    <div class="min-w-0">
+                      <p class="font-bold text-[var(--ts-text-primary)] truncate" x-text="u.full_name || u.email || 'عميل'"></p>
+                      <p class="text-[10px] font-latin text-[var(--ts-text-secondary)] truncate" x-text="u.phone || u.email || ''"></p>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-full bg-[var(--ts-surface)] text-[10px] font-bold font-latin shrink-0"
+                      x-text="`${u.orders_count ?? 0} طلب`"></span>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Card B: Live Orders & Admin Audit Feed -->
+            <div class="ts-card p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">الطلبات والعمليات اللحظية</h3>
+                <span class="text-[11px] font-bold text-[var(--ts-primary)]"
+                  x-text="`معلّق: ${liveMonitor?.app_users?.pending_orders ?? 0}`"></span>
+              </div>
+              <div class="space-y-1.5">
+                <template x-for="o in (liveMonitor?.live_activity?.recent_orders || [])" :key="o.id">
+                  <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-[var(--ts-surface-secondary)]/70">
+                    <div class="min-w-0">
+                      <p class="font-bold text-[var(--ts-text-primary)] truncate">
+                        <span class="font-latin" x-text="o.order_number"></span>
+                        <span class="text-[var(--ts-text-secondary)] font-normal" x-text="' • ' + (o.customer_name || '')"></span>
+                      </p>
+                      <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="formatDate(o.created_at)"></p>
+                    </div>
+                    <div class="text-end shrink-0">
+                      <p class="font-latin font-bold text-[var(--ts-primary)]" x-text="formatMoney(o.total_amount)"></p>
+                      <span :class="statusMeta(o.status).badge" class="!text-[9px] !py-0 !px-1.5"
+                        x-text="statusMeta(o.status)[lang]"></span>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Card C: Cache Namespaces & Recent Admin Audit -->
+            <div class="ts-card p-5 space-y-3">
+              <h3 class="text-sm font-extrabold text-[var(--ts-text-primary)]">تفصيل الـ Cache وآخر إجراءات الإدارة</h3>
+              <div class="space-y-1.5">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">مساحات الكاش النشطة في الذاكرة</p>
+                <template x-for="ns in (liveMonitor?.cache?.namespaces || [])" :key="ns.namespace">
+                  <div class="flex items-center justify-between p-2 rounded-xl bg-[var(--ts-surface-secondary)]/70">
+                    <span class="font-latin font-bold text-[var(--ts-text-primary)]" x-text="ns.namespace"></span>
+                    <span class="font-latin text-[11px] text-[var(--ts-primary)]"
+                      x-text="`${ns.entries} مفتاح • ${ns.ram_kb} KB`"></span>
+                  </div>
+                </template>
+                <p x-show="!(liveMonitor?.cache?.namespaces || []).length" class="text-[11px] text-[var(--ts-text-secondary)] p-2 rounded-xl bg-[var(--ts-surface-secondary)]/50">
+                  الكاش جاهز — تُحفظ التصنيفات والمنتجات تلقائياً عند أول تصفح من تطبيق العملاء.
+                </p>
+              </div>
+              <div class="space-y-1.5 pt-1 border-t border-[var(--ts-border)]">
+                <p class="text-[11px] font-bold text-[var(--ts-text-secondary)]">آخر عمليات التدقيق (Audit)</p>
+                <template x-for="(a, i) in (liveMonitor?.live_activity?.recent_audit || []).slice(0, 4)" :key="i">
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span class="font-latin text-[var(--ts-text-primary)] truncate" x-text="a.action"></span>
+                    <span class="text-[10px] text-[var(--ts-text-secondary)] shrink-0" x-text="formatShortTime(a.created_at)"></span>
+                  </div>
                 </template>
               </div>
             </div>
