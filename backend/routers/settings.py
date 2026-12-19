@@ -605,7 +605,7 @@ def migrate_pg_media_batch_to_r2(
 ) -> dict:
     """Safely migrate a batch of images from public.media_files into Cloudinary (25GB Free) or Cloudflare R2/S3 with HEAD verification."""
     from pathlib import Path
-    from deploy.migrate_media_to_r2 import (
+    from backend.media_migration import (
         build_r2_target_reference,
         collect_media_url_aliases,
         rewrite_database_media_references,

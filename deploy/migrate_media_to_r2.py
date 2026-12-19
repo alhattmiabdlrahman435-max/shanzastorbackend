@@ -26,6 +26,13 @@ sys.path.insert(0, str(BASE_DIR))
 
 from backend.config import settings  # noqa: E402
 from backend.db import normalize_database_url  # noqa: E402
+from backend.media_migration import (  # noqa: E402
+    build_r2_target_reference,
+    collect_media_url_aliases,
+    rewrite_color_meta_images,
+    rewrite_database_media_references,
+    rewrite_url_value,
+)
 from backend.uploads import (  # noqa: E402
     _EXT_MIME_TYPES,
     ALLOWED_UPLOAD_BUCKETS,
@@ -43,125 +50,6 @@ _EXT_FROM_MIME = {
     "image/webp": ".webp",
     "image/gif": ".gif",
 }
-
-
-def build_r2_target_reference(bucket: str, filename: str, *, public_base_url: str) -> tuple[str, str]:
-    """Return (primary_db_url_or_ref, alternate_legacy_prefix_value)."""
-    if bucket in PRIVATE_BUCKETS:
-        ref = f"{S3_PRIVATE_PREFIX}{bucket}/{filename}"
-        return ref, ref
-    base = public_base_url.strip().rstrip("/")
-    if base:
-        return f"{base}/{bucket}/{filename}", f"{PUBLIC_MEDIA_URL_PREFIX}{bucket}/{filename}"
-    return f"{PUBLIC_MEDIA_URL_PREFIX}{bucket}/{filename}", f"/static/uploads/{bucket}/{filename}"
-
-
-def rewrite_url_value(raw_url: str | None, url_map: dict[str, str]) -> str | None:
-    """Rewrite legacy `/api/media/*`, `private://`, or `/static/uploads/*` strings via url_map."""
-    if not raw_url or not isinstance(raw_url, str):
-        return raw_url
-    clean = raw_url.strip()
-    if clean in url_map:
-        return url_map[clean]
-    no_query = clean.split("?", 1)[0]
-    if no_query in url_map:
-        return url_map[no_query]
-    if clean.startswith("/") and clean.lstrip("/") in url_map:
-        return url_map[clean.lstrip("/")]
-    return raw_url
-
-
-def rewrite_color_meta_images(attributes: Any, url_map: dict[str, str]) -> tuple[Any, bool]:
-    """Rewrite any URLs stored inside `products.attributes['__color_meta']`."""
-    if not isinstance(attributes, dict):
-        return attributes, False
-    meta = attributes.get("__color_meta")
-    if not isinstance(meta, dict):
-        return attributes, False
-
-    changed = False
-    new_meta: dict[str, Any] = {}
-    for color_name, info in meta.items():
-        if not isinstance(info, dict):
-            new_meta[color_name] = info
-            continue
-        imgs = info.get("images")
-        if isinstance(imgs, list):
-            updated_imgs = []
-            for u in imgs:
-                nu = rewrite_url_value(u, url_map)
-                if nu != u:
-                    changed = True
-                updated_imgs.append(nu)
-            new_info = {**info, "images": updated_imgs}
-        else:
-            new_info = info
-        new_meta[color_name] = new_info
-
-    if not changed:
-        return attributes, False
-    return {**attributes, "__color_meta": new_meta}, True
-
-
-def collect_media_url_aliases(bucket: str, filename: str, target_ref: str) -> dict[str, str]:
-    aliases: dict[str, str] = {}
-    if bucket in PRIVATE_BUCKETS:
-        for legacy in (
-            f"private://{bucket}/{filename}",
-            f"/api/media/private/{bucket}/{filename}",
-            f"/static/uploads/{bucket}/{filename}",
-            f"static/uploads/{bucket}/{filename}",
-        ):
-            aliases[legacy] = target_ref
-    else:
-        for legacy in (
-            f"{PUBLIC_MEDIA_URL_PREFIX}{bucket}/{filename}",
-            f"/static/uploads/{bucket}/{filename}",
-            f"static/uploads/{bucket}/{filename}",
-        ):
-            aliases[legacy] = target_ref
-    return aliases
-
-
-def rewrite_database_media_references(conn: psycopg.Connection, url_map: dict[str, str]) -> int:
-    """Update single URL columns, product arrays, variations, and color metadata atomically."""
-    if not url_map:
-        return 0
-    updates = 0
-    single_cols = [
-        ("public.products", "thumbnail"),
-        ("public.product_variations", "image_url"),
-        ("public.categories", "image_url"),
-        ("public.brands", "logo_url"),
-        ("public.banners", "image_url"),
-        ("public.in_app_messages", "portrait_image_url"),
-        ("public.in_app_messages", "landscape_image_url"),
-        ("public.orders", "payment_receipt_url"),
-        ("public.chat_messages", "attachment_url"),
-        ("public.profiles", "avatar_url"),
-    ]
-    for table, col in single_cols:
-        for old_val, new_val in url_map.items():
-            res = conn.execute(
-                f"UPDATE {table} SET {col} = %s WHERE {col} = %s OR split_part({col}, '?', 1) = %s",
-                (new_val, old_val, old_val),
-            )
-            updates += res.rowcount or 0
-
-    rows = conn.execute(
-        "SELECT id, images, attributes FROM public.products WHERE images IS NOT NULL OR attributes ? '__color_meta'"
-    ).fetchall()
-    for row in rows:
-        imgs = row.get("images") or []
-        new_imgs = [rewrite_url_value(u, url_map) for u in imgs]
-        new_attrs, attrs_changed = rewrite_color_meta_images(row.get("attributes"), url_map)
-        if new_imgs != imgs or attrs_changed:
-            conn.execute(
-                "UPDATE public.products SET images = %s, attributes = %s WHERE id = %s",
-                (new_imgs, Jsonb(new_attrs) if new_attrs is not None else None, row["id"]),
-            )
-            updates += 1
-    return updates
 
 
 def migrate_media_to_r2(
