@@ -660,6 +660,59 @@ def update_order_delivery(
         actor_id=staff.id,
     )
     db.audit(staff.id, "order.delivery_updated", "order", order_id, new_data=payload.model_dump())
+
+    # Notify newly assigned captain via in-app notification + realtime + FCM push
+    prev_driver_id = str(existing.get("driver_id")) if existing.get("driver_id") else None
+    curr_driver_id = str(new_driver_id) if new_driver_id else None
+    if curr_driver_id and curr_driver_id != prev_driver_id:
+        try:
+            drv_acc = db.query_one(
+                "SELECT user_id::text AS user_id, full_name FROM public.delivery_drivers WHERE id = %s",
+                (curr_driver_id,),
+                actor_id=staff.id,
+            )
+            driver_uid = drv_acc.get("user_id") if drv_acc else None
+            if driver_uid:
+                order_no = str((row or {}).get("order_number") or "")
+                addr = (row or {}).get("shipping_address") or {}
+                city = str(addr.get("city") or "").strip() if isinstance(addr, dict) else ""
+                title = f"تم إسناد طلب جديد {order_no}".strip()
+                body = f"المنطقة: {city} — افتح تطبيق الكابتن لمتابعة التوصيل" if city else "افتح تطبيق الكابتن لمتابعة تفاصيل وتوصيل الطلب"
+                notif = db.query_one(
+                    """
+                    INSERT INTO public.notifications (user_id, title, body, type, data)
+                    VALUES (%s, %s, %s, 'order', %s)
+                    RETURNING *
+                    """,
+                    (
+                        driver_uid,
+                        title,
+                        body,
+                        adapt_jsonb({"order_id": order_id, "order_number": order_no, "event": "order_assigned"}),
+                    ),
+                    actor_id=staff.id,
+                )
+                realtime_hub.notify_user_sync(
+                    driver_uid,
+                    "order_assigned",
+                    {"order_id": order_id, "order_number": order_no, "status": (row or {}).get("status")},
+                )
+                realtime_hub.notify_user_sync(
+                    driver_uid,
+                    "notification",
+                    serialize_row(notif)
+                    if notif
+                    else {"title": title, "body": body, "type": "order", "data": {"order_id": order_id}},
+                )
+                send_push_to_users(
+                    [driver_uid],
+                    title=title,
+                    body=body,
+                    data={"type": "order_assigned", "order_id": order_id, "order_number": order_no},
+                )
+        except Exception:
+            pass
+
     return {"success": True, "data": serialize_row(row)}
 
 

@@ -76,6 +76,7 @@ class DatabaseManager:
         self._finance_schema_ensured: bool = False
         self._staff_perms_schema_ensured: bool = False
         self._payment_accounts_schema_ensured: bool = False
+        self._driver_app_schema_ensured: bool = False
         self._schema_lock = threading.Lock()
 
     def ensure_suppliers_schema(self) -> None:
@@ -634,6 +635,70 @@ class DatabaseManager:
                 self._staff_perms_schema_ensured = True
             except Exception:
                 logger.exception("Failed to auto-ensure staff custom_permissions schema")
+
+    def ensure_driver_app_schema(self) -> None:
+        """Idempotently allow 'driver' role in profiles and add captain order composite indexes."""
+        if self._driver_app_schema_ensured or self.mode != "postgres":
+            return
+        self.ensure_drivers_schema()
+        with self._schema_lock:
+            if self._driver_app_schema_ensured or self.mode != "postgres":
+                return
+            try:
+                with self.transaction() as conn:
+                    check = conn.execute(
+                        """
+                        SELECT
+                          COALESCE(
+                            (
+                              SELECT pg_get_constraintdef(c.oid) LIKE '%driver%'
+                              FROM pg_constraint c
+                              JOIN pg_class t ON t.oid = c.conrelid
+                              JOIN pg_namespace n ON n.oid = t.relnamespace
+                              WHERE n.nspname = 'public'
+                                AND t.relname = 'profiles'
+                                AND c.conname = 'profiles_role_check'
+                            ),
+                            false
+                          ) AS has_driver_role,
+                          to_regclass('public.idx_orders_driver_status_created') IS NOT NULL AS has_orders_idx,
+                          to_regclass('public.idx_delivery_drivers_active_availability') IS NOT NULL AS has_avail_idx
+                        """
+                    ).fetchone()
+                    if not (
+                        check
+                        and check.get("has_driver_role")
+                        and check.get("has_orders_idx")
+                        and check.get("has_avail_idx")
+                    ):
+                        conn.execute(
+                            """
+                            ALTER TABLE public.profiles
+                              DROP CONSTRAINT IF EXISTS profiles_role_check;
+                            ALTER TABLE public.profiles
+                              ADD CONSTRAINT profiles_role_check
+                              CHECK (
+                                role IN (
+                                  'customer',
+                                  'driver',
+                                  'super_admin',
+                                  'store_manager',
+                                  'order_operator',
+                                  'warehouse_staff',
+                                  'support_agent'
+                                )
+                              );
+                            CREATE INDEX IF NOT EXISTS idx_orders_driver_status_created
+                              ON public.orders(driver_id, status, created_at DESC)
+                              WHERE driver_id IS NOT NULL;
+                            CREATE INDEX IF NOT EXISTS idx_delivery_drivers_active_availability
+                              ON public.delivery_drivers(availability_status, is_active)
+                              WHERE is_active = true;
+                            """
+                        )
+                self._driver_app_schema_ensured = True
+            except Exception:
+                logger.exception("Failed to auto-ensure driver app schema")
 
     @property
     def mode(self) -> str:

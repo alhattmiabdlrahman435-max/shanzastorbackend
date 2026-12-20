@@ -263,6 +263,11 @@ function shanzaApp() {
     driverForm: {},
     driverFormError: '',
     savingDriver: false,
+    showDriverAccountModal: false,
+    driverAccountForm: {},
+    driverAccountError: '',
+    savingDriverAccount: false,
+    driverAccountShowPassword: false,
     showDriverReportModal: false,
     driverReportLoading: false,
     activeDriverReport: null,
@@ -4184,6 +4189,11 @@ function shanzaApp() {
           commission_value: drv.commission_value != null ? drv.commission_value : '',
           vehicle_type: drv.vehicle_type || 'motorcycle',
           is_active: drv.is_active !== false,
+          enable_app_account: Boolean(drv.has_app_account),
+          app_email: drv.account_email || '',
+          app_password: '',
+          app_blocked: Boolean(drv.account_blocked),
+          showAppPassword: false,
         };
       } else {
         this.driverForm = {
@@ -4200,6 +4210,11 @@ function shanzaApp() {
           commission_value: '',
           notes: '',
           is_active: true,
+          enable_app_account: false,
+          app_email: '',
+          app_password: '',
+          app_blocked: false,
+          showAppPassword: false,
         };
       }
       this.showDriverModal = true;
@@ -4226,10 +4241,22 @@ function shanzaApp() {
         }
         commVal = Number(f.commission_value);
       }
+      const wantsAppAccount = Boolean(f.enable_app_account);
+      const hasExistingAcc = Boolean(f.has_app_account);
+      const rawAppPw = String(f.app_password || '');
+      const cleanNid = String(f.national_id || '').replace(/[\s\-]/g, '');
+      if (wantsAppAccount && !hasExistingAcc && !rawAppPw && cleanNid.length < 4) {
+        this.driverFormError = 'يرجى إدخال رقم الهوية (ليُستخدم ككلمة مرور افتراضية) أو كتابة كلمة مرور لا تقل عن 6 أحرف';
+        return;
+      }
+      if (wantsAppAccount && rawAppPw && rawAppPw.length < 6) {
+        this.driverFormError = 'كلمة مرور حساب تطبيق الكابتن يجب أن لا تقل عن 6 أحرف';
+        return;
+      }
       this.savingDriver = true;
       try {
         const isEdit = Boolean(f.id);
-        await this.api(isEdit ? `/api/drivers/${f.id}` : '/api/drivers', {
+        const savedRes = await this.api(isEdit ? `/api/drivers/${f.id}` : '/api/drivers', {
           method: isEdit ? 'PUT' : 'POST',
           body: JSON.stringify({
             code: (f.code || '').trim() || null,
@@ -4247,8 +4274,45 @@ function shanzaApp() {
             is_active: f.is_active !== false,
           }),
         });
+        const savedData = (savedRes && savedRes.data) || {};
+        const savedDriverId = savedData.id || f.id;
+        let accountWarning = savedData.app_account_error || '';
+        const nowHasAcc = hasExistingAcc || Boolean(savedData.has_app_account);
+        if (savedDriverId && wantsAppAccount && !savedData.app_account_auto_created) {
+          const emailChanged = String(f.app_email || '').trim().toLowerCase() !== String(f.account_email || '').trim().toLowerCase();
+          const phoneChanged = String(f.phone || '').trim() !== String(f.account_phone || '').trim();
+          const blockedChanged = Boolean(f.app_blocked) !== Boolean(f.account_blocked);
+          const shouldSyncAccount = !nowHasAcc || rawAppPw.length > 0 || emailChanged || phoneChanged || blockedChanged;
+          if (shouldSyncAccount) {
+            const accBody = {
+              phone: String(f.phone || '').trim(),
+              email: String(f.app_email || '').trim() || null,
+              is_blocked: Boolean(f.app_blocked),
+            };
+            if (rawAppPw) {
+              accBody.password = rawAppPw;
+            } else if (!nowHasAcc) {
+              accBody.use_national_id_as_password = true;
+            }
+            await this.api(`/api/drivers/${savedDriverId}/account`, {
+              method: 'POST',
+              body: JSON.stringify(accBody),
+            });
+            accountWarning = '';
+          }
+        }
         this.showDriverModal = false;
-        this.showToast(this.lang === 'ar' ? 'تم حفظ بيانات الموصل بنجاح' : 'Driver saved');
+        if (accountWarning) {
+          this.showToast(`تم حفظ بيانات الموصل، ولكن تعذر تفعيل الحساب تلقائياً: ${accountWarning}`, 'error');
+        } else {
+          this.showToast(
+            this.lang === 'ar'
+              ? ((wantsAppAccount || savedData.app_account_auto_created)
+                ? 'تم حفظ بيانات الموصل وتفعيل حساب التطبيق بنجاح (كلمة المرور الافتراضية: رقم الهوية)'
+                : 'تم حفظ بيانات الموصل بنجاح')
+              : 'Driver saved'
+          );
+        }
         await this.loadDrivers();
       } catch (e) {
         this.driverFormError = e.message || 'تعذر حفظ بيانات الموصل';
@@ -4267,6 +4331,93 @@ function shanzaApp() {
           await this.loadDrivers();
         },
       });
+    },
+
+    openDriverAccountModal(drv) {
+      if (!drv || !drv.id) return;
+      this.driverAccountError = '';
+      this.driverAccountShowPassword = false;
+      this.driverAccountForm = {
+        driver_id: drv.id,
+        full_name: drv.full_name || '',
+        code: drv.code || '',
+        national_id: drv.national_id || '',
+        has_app_account: Boolean(drv.has_app_account),
+        must_change_password: Boolean(drv.must_change_password),
+        phone: drv.account_phone || drv.phone || '',
+        email: drv.account_email || '',
+        password: '',
+        is_blocked: Boolean(drv.account_blocked),
+      };
+      this.showDriverAccountModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async resetDriverPasswordToNationalId() {
+      const f = this.driverAccountForm;
+      if (!f || !f.driver_id) return;
+      this.driverAccountError = '';
+      this.savingDriverAccount = true;
+      try {
+        await this.api(`/api/drivers/${f.driver_id}/account`, {
+          method: 'POST',
+          body: JSON.stringify({
+            phone: (f.phone || '').trim() || null,
+            email: (f.email || '').trim() || null,
+            use_national_id_as_password: true,
+            is_blocked: false,
+          }),
+        });
+        this.showDriverAccountModal = false;
+        this.showToast('تم تعيين كلمة المرور الافتراضية برقم الهوية بنجاح');
+        await this.loadDrivers();
+      } catch (e) {
+        this.driverAccountError = e.message || 'تعذر إعادة تعيين كلمة المرور برقم الهوية';
+      } finally {
+        this.savingDriverAccount = false;
+      }
+    },
+
+    async saveDriverAccount() {
+      const f = this.driverAccountForm;
+      this.driverAccountError = '';
+      const cleanNid = String(f.national_id || '').replace(/[\s\-]/g, '');
+      if (!f.has_app_account && !f.password && cleanNid.length < 4) {
+        this.driverAccountError = 'يرجى إدخال رقم الهوية للكابتن أو كتابة كلمة مرور لا تقل عن 6 أحرف';
+        return;
+      }
+      if (f.password && String(f.password).length < 6) {
+        this.driverAccountError = 'كلمة المرور يجب أن لا تقل عن 6 أحرف';
+        return;
+      }
+      this.savingDriverAccount = true;
+      try {
+        const body = {
+          phone: (f.phone || '').trim() || null,
+          email: (f.email || '').trim() || null,
+          is_blocked: Boolean(f.is_blocked),
+        };
+        if (f.password) {
+          body.password = String(f.password);
+        } else if (!f.has_app_account) {
+          body.use_national_id_as_password = true;
+        }
+        await this.api(`/api/drivers/${f.driver_id}/account`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        this.showDriverAccountModal = false;
+        this.showToast(
+          f.has_app_account
+            ? 'تم تحديث بيانات حساب تطبيق الكابتن بنجاح'
+            : 'تم تفعيل حساب تطبيق الكابتن (كلمة المرور الافتراضية: رقم الهوية)'
+        );
+        await this.loadDrivers();
+      } catch (e) {
+        this.driverAccountError = e.message || 'تعذر حفظ حساب تطبيق الكابتن';
+      } finally {
+        this.savingDriverAccount = false;
+      }
     },
 
     async openDriverReport(drv) {

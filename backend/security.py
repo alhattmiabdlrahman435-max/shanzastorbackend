@@ -164,10 +164,10 @@ def get_current_staff(request: Request) -> StaffPrincipal:
             detail="يرجى تسجيل الدخول للوصول إلى لوحة التحكم",
         )
     claims = decode_access_token(token)
-    if claims.get("scope") == "mobile" or claims.get("token_type") == "access":
+    if claims.get("scope") in ("mobile", "driver") or claims.get("token_type") in ("access", "driver_access"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="رمز تطبيق العملاء غير صالح للوصول إلى لوحة التحكم",
+            detail="رمز التطبيق غير صالح للوصول إلى لوحة التحكم",
         )
     user_id = claims.get("sub")
     if not user_id:
@@ -181,6 +181,7 @@ def get_current_staff(request: Request) -> StaffPrincipal:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
 
 
 def require_permission(permission: str) -> Callable[[StaffPrincipal], StaffPrincipal]:
@@ -338,6 +339,7 @@ def get_current_customer(request: Request) -> CustomerPrincipal:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
 
+
 def get_optional_customer(request: Request) -> CustomerPrincipal | None:
     token = extract_token(request)
     if not token:
@@ -345,6 +347,173 @@ def get_optional_customer(request: Request) -> CustomerPrincipal | None:
     claims = decode_mobile_access_token(token)
     try:
         return load_customer_profile(str(claims["sub"]))
+    except DatabaseUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except DatabaseError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+
+# ==================== DELIVERY CAPTAIN (DRIVER) JWT AUTH ====================
+
+
+@dataclass
+class DriverPrincipal:
+    id: str  # profiles.id (auth.users.id)
+    driver_id: str  # delivery_drivers.id
+    code: str | None
+    email: str
+    full_name: str
+    phone: str
+    vehicle_type: str
+    vehicle_plate: str | None
+    governorate: str | None
+    district: str | None
+    address: str | None
+    avatar_url: str | None
+    availability_status: str
+    commission_mode: str
+    commission_value: float | None
+    is_active: bool
+    is_blocked: bool
+    last_lat: float | None = None
+    last_lng: float | None = None
+    last_location_at: datetime | None = None
+    notes: str | None = None
+    must_change_password: bool = False
+
+
+def create_driver_access_token(
+    *,
+    user_id: str,
+    driver_id: str,
+    email: str = "",
+    ttl_hours: int | None = None,
+) -> str:
+    now = datetime.now(timezone.utc)
+    hours = ttl_hours or settings.mobile_access_token_ttl_hours
+    payload = {
+        "sub": str(user_id),
+        "driver_id": str(driver_id),
+        "email": email or "",
+        "role": "driver",
+        "token_type": "driver_access",
+        "scope": "driver",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=hours)).timestamp()),
+    }
+    return jwt.encode(payload, settings.auth_secret, algorithm="HS256")
+
+
+def decode_driver_access_token(token: str) -> dict:
+    claims = decode_access_token(token)
+    if claims.get("scope") != "driver" or claims.get("token_type") != "driver_access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="رمز مصادقة الكابتن غير صالح",
+        )
+    if not claims.get("sub") or not claims.get("driver_id"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="بيانات جلسة الكابتن غير مكتملة",
+        )
+    return claims
+
+
+def load_driver_profile(user_id: str) -> DriverPrincipal:
+    """Fetch fresh driver & profile status so blocks or deactivations apply immediately."""
+    db.ensure_driver_app_schema()
+    row = db.query_one(
+        """
+        SELECT
+          p.id::text AS user_id,
+          COALESCE(p.email, '') AS email,
+          p.avatar_url,
+          p.role,
+          COALESCE(p.is_blocked, false) AS is_blocked,
+          p.blocked_reason,
+          d.id::text AS driver_id,
+          d.code,
+          d.full_name,
+          d.phone,
+          d.vehicle_type,
+          d.vehicle_plate,
+          d.governorate,
+          d.district,
+          d.address,
+          d.availability_status,
+          d.commission_mode,
+          d.commission_value,
+          COALESCE(d.is_active, false) AS is_active,
+          d.last_lat,
+          d.last_lng,
+          d.last_location_at,
+          d.notes,
+          COALESCE((u.raw_app_meta_data->>'must_change_password')::boolean, false) AS must_change_password
+        FROM public.profiles p
+        JOIN public.delivery_drivers d ON d.user_id = p.id
+        LEFT JOIN auth.users u ON u.id = p.id
+        WHERE p.id = %s
+        LIMIT 1
+        """,
+        (user_id,),
+        actor_id=user_id,
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="هذا الحساب غير مرتبط بسجل كابتن توصيل معتمد",
+        )
+    if row.get("role") != "driver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="هذا الحساب ليس حساب كابتن توصيل",
+        )
+    if row.get("is_blocked"):
+        reason = (row.get("blocked_reason") or "").strip()
+        msg = f"تم إيقاف حسابك: {reason}" if reason else "تم إيقاف حسابك من قبل الإدارة"
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=msg)
+    if not row.get("is_active"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="حساب الكابتن غير مفعّل حالياً، يرجى التواصل مع الإدارة",
+        )
+
+    return DriverPrincipal(
+        id=str(row["user_id"]),
+        driver_id=str(row["driver_id"]),
+        code=row.get("code"),
+        email=row.get("email") or "",
+        full_name=row.get("full_name") or "كابتن التوصيل",
+        phone=row.get("phone") or "",
+        vehicle_type=row.get("vehicle_type") or "motorcycle",
+        vehicle_plate=row.get("vehicle_plate"),
+        governorate=row.get("governorate"),
+        district=row.get("district"),
+        address=row.get("address"),
+        avatar_url=row.get("avatar_url"),
+        availability_status=row.get("availability_status") or "offline",
+        commission_mode=row.get("commission_mode") or "inherit",
+        commission_value=float(row["commission_value"]) if row.get("commission_value") is not None else None,
+        is_active=bool(row.get("is_active", False)),
+        is_blocked=bool(row.get("is_blocked", False)),
+        last_lat=float(row["last_lat"]) if row.get("last_lat") is not None else None,
+        last_lng=float(row["last_lng"]) if row.get("last_lng") is not None else None,
+        last_location_at=row.get("last_location_at"),
+        notes=row.get("notes"),
+        must_change_password=bool(row.get("must_change_password", False)),
+    )
+
+
+def get_current_driver(request: Request) -> DriverPrincipal:
+    token = extract_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="يرجى تسجيل الدخول بحساب الكابتن",
+        )
+    claims = decode_driver_access_token(token)
+    try:
+        return load_driver_profile(str(claims["sub"]))
     except DatabaseUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except DatabaseError as exc:

@@ -54,7 +54,7 @@
 
   <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_15">
   <script src="/static/js/i18n.js?v=20261218_15"></script>
-  <script src="/static/js/app.js?v=20261219_17"></script>
+  <script src="/static/js/app.js?v=20261220_19"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -4111,6 +4111,10 @@
                         <div class="flex flex-wrap justify-center gap-1.5">
                           <button type="button" @click="openDriverCashboxPage(d)"
                             class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">فتح الصندوق</button>
+                          <button type="button" x-show="can('drivers.write')" @click="openDriverAccountModal(d)"
+                            class="ts-pill-action border"
+                            :class="d.has_app_account ? (d.account_blocked ? 'bg-red-500/10 text-red-700 border-red-300' : 'bg-emerald-500/10 text-emerald-700 border-emerald-300') : 'bg-amber-500/10 text-amber-800 border-amber-300'"
+                            x-text="d.has_app_account ? (d.account_blocked ? 'الحساب موقوف' : 'حساب التطبيق ✓') : '+ حساب التطبيق'"></button>
                           <button type="button" x-show="can('drivers.write')" @click="openDriverModal(d)"
                             class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">تعديل</button>
                           <button type="button" x-show="can('drivers.write')" @click="deleteDriver(d)"
@@ -8834,6 +8838,45 @@
         <input type="checkbox" x-model="driverForm.is_active" class="accent-[#654321]"> موصل نشط (متاح لإسناد الطلبات)
       </label>
 
+      <!-- Captain Mobile App Login Credentials (Inline) -->
+      <div class="p-3.5 rounded-[16px] bg-[var(--ts-primary-soft)]/50 border border-[var(--ts-primary)]/25 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex items-center gap-2 font-extrabold text-[var(--ts-text-primary)] cursor-pointer">
+            <input type="checkbox" x-model="driverForm.enable_app_account"
+              :disabled="Boolean(driverForm.has_app_account)"
+              class="accent-[#654321]">
+            <span>تفعيل حساب دخول تطبيق الكابتن (كلمة المرور)</span>
+          </label>
+          <span x-show="driverForm.has_app_account"
+            class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+            :class="driverForm.app_blocked ? 'bg-red-500/15 text-red-700' : 'bg-emerald-500/15 text-emerald-700'"
+            x-text="driverForm.app_blocked ? 'موقوف' : 'مفعّل ✓'"></span>
+        </div>
+        <div x-show="driverForm.enable_app_account" x-cloak class="space-y-2.5 pt-1">
+          <p class="text-[11px] text-[var(--ts-text-secondary)]">
+            كلمة المرور الافتراضية تلقائياً هي <strong>رقم الهوية / البطاقة</strong>، ويمكن للكابتن تغييرها لاحقاً من داخل التطبيق.
+          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="md-field relative">
+              <input :type="driverForm.showAppPassword ? 'text' : 'password'" x-model="driverForm.app_password"
+                placeholder=" " class="md-input font-latin pl-10">
+              <label class="md-label"
+                x-text="driverForm.has_app_account ? 'كلمة مرور جديدة (اختياري)' : 'كلمة مرور مخصصة (اتركه فارغاً لاستخدام رقم الهوية)'"></label>
+              <button type="button" @click="driverForm.showAppPassword = !driverForm.showAppPassword"
+                class="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-[var(--ts-text-secondary)] hover:text-[var(--ts-primary)]"
+                x-text="driverForm.showAppPassword ? 'إخفاء' : 'إظهار'"></button>
+            </div>
+            <div class="md-field">
+              <input type="email" x-model="driverForm.app_email" placeholder=" " class="md-input font-latin">
+              <label class="md-label">بريد الدخول (اختياري)</label>
+            </div>
+          </div>
+          <label x-show="driverForm.has_app_account" class="flex items-center gap-2 font-bold cursor-pointer text-[var(--ts-error)]">
+            <input type="checkbox" x-model="driverForm.app_blocked" class="accent-red-600"> إيقاف دخول الكابتن للتطبيق مؤقتاً
+          </label>
+        </div>
+      </div>
+
       <div x-show="driverFormError" x-cloak
         class="p-3 rounded-[14px] bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/40 text-[var(--ts-error)] font-bold">
         <span x-text="driverFormError"></span>
@@ -8843,6 +8886,69 @@
         <button type="button" @click="showDriverModal = false" class="ts-btn-secondary">إلغاء</button>
         <button type="button" @click="saveDriver()" :disabled="savingDriver" class="ts-btn-primary disabled:opacity-60"
           x-text="savingDriver ? 'جاري الحفظ...' : 'حفظ الموصل'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Driver Captain App Login Account Modal -->
+  <div id="driverAccountModal" x-show="showDriverAccountModal" x-cloak
+    class="fixed inset-0 z-[72] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-3">
+        <div>
+          <h3 class="text-base font-extrabold"
+            x-text="driverAccountForm.has_app_account ? 'إدارة حساب تطبيق الكابتن' : 'إنشاء حساب تطبيق الكابتن'"></h3>
+          <p class="text-[11px] text-[var(--ts-text-secondary)] mt-0.5"
+            x-text="`${driverAccountForm.full_name || ''} ${driverAccountForm.code ? '(' + driverAccountForm.code + ')' : ''}`"></p>
+        </div>
+        <button type="button" @click="showDriverAccountModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+      </div>
+
+      <div class="space-y-3">
+        <div class="md-field">
+          <input type="text" x-model="driverAccountForm.phone" placeholder=" " class="md-input font-latin">
+          <label class="md-label">رقم الجوال لتسجيل الدخول</label>
+        </div>
+        <div class="md-field">
+          <input type="email" x-model="driverAccountForm.email" placeholder=" " class="md-input font-latin">
+          <label class="md-label">البريد الإلكتروني (اختياري)</label>
+        </div>
+        <div class="p-3 rounded-[14px] bg-[var(--ts-primary-soft)]/50 border border-[var(--ts-primary)]/20 text-[11px] space-y-2">
+          <p class="text-[var(--ts-text-primary)] font-semibold">
+            الأساس: كلمة المرور الافتراضية هي رقم الهوية
+            <span class="font-latin font-extrabold" x-text="driverAccountForm.national_id ? '(' + driverAccountForm.national_id + ')' : '(غير مسجل)'"></span>
+            ويمكن للكابتن تغييرها من داخل التطبيق.
+          </p>
+          <button type="button" x-show="driverAccountForm.national_id"
+            @click="resetDriverPasswordToNationalId()" :disabled="savingDriverAccount"
+            class="ts-pill-action bg-[var(--ts-surface)] border border-[var(--ts-primary)]/40 text-[var(--ts-primary)]">
+            إعادة التعيين برقم الهوية
+          </button>
+        </div>
+        <div class="md-field relative">
+          <input :type="driverAccountShowPassword ? 'text' : 'password'" x-model="driverAccountForm.password"
+            placeholder=" " class="md-input font-latin pl-12">
+          <label class="md-label"
+            x-text="driverAccountForm.has_app_account ? 'كلمة مرور مخصصة جديدة (اختياري)' : 'كلمة مرور مخصصة (اتركه فارغاً لاستخدام رقم الهوية)'"></label>
+          <button type="button" @click="driverAccountShowPassword = !driverAccountShowPassword"
+            class="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-[var(--ts-text-secondary)] hover:text-[var(--ts-primary)]"
+            x-text="driverAccountShowPassword ? 'إخفاء' : 'إظهار'"></button>
+        </div>
+        <label x-show="driverAccountForm.has_app_account" class="flex items-center gap-2 font-bold cursor-pointer text-[var(--ts-error)]">
+          <input type="checkbox" x-model="driverAccountForm.is_blocked" class="accent-red-600"> إيقاف دخول الكابتن للتطبيق مؤقتاً
+        </label>
+      </div>
+
+      <div x-show="driverAccountError" x-cloak
+        class="p-3 rounded-[14px] bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/40 text-[var(--ts-error)] font-bold">
+        <span x-text="driverAccountError"></span>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showDriverAccountModal = false" class="ts-btn-secondary">إلغاء</button>
+        <button type="button" @click="saveDriverAccount()" :disabled="savingDriverAccount" class="ts-btn-primary disabled:opacity-60"
+          x-text="savingDriverAccount ? 'جاري الحفظ...' : (driverAccountForm.has_app_account ? 'حفظ التغييرات' : 'إنشاء الحساب')"></button>
       </div>
     </div>
   </div>

@@ -28,6 +28,7 @@ from backend.routers import (
     catalog,
     customers,
     dashboard,
+    driver_app,
     drivers,
     finance,
     in_app_messages,
@@ -55,6 +56,7 @@ async def lifespan(_: FastAPI):
     db.ensure_brand_categories_schema()
     db.ensure_payment_accounts_schema()
     db.ensure_drivers_schema()
+    db.ensure_driver_app_schema()
     db.ensure_finance_schema()
     db.ensure_staff_permissions_schema()
     yield
@@ -97,6 +99,7 @@ _INVALIDATION_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("/api/settings", ("settings",)),
     ("/api/in-app-messages", ("in_app_messages",)),
     ("/api/orders", ("products", "flash_sales")),
+    ("/api/driver/orders", ("products", "flash_sales")),
     ("/api/mobile/orders", ("products", "flash_sales")),
     ("/api/reviews", ("reviews", "products")),
     ("/api/mobile/reviews", ("reviews", "products")),
@@ -217,6 +220,7 @@ for router in (
     payments.router,
     shipping.router,
     drivers.router,
+    driver_app.router,
     marketing.router,
     in_app_messages.router,
     customers.router,

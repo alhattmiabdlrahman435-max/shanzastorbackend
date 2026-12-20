@@ -18,7 +18,15 @@ from backend.helpers import (
     serialize_row,
     serialize_rows,
 )
-from backend.security import StaffPrincipal, require_any_permission, require_permission
+from backend.routers.mobile_auth import _ARABIC_INDIC, _normalize_phone, _phone_digits
+from backend.security import StaffPrincipal, hash_password, require_any_permission, require_permission
+
+
+def normalize_national_id(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    translated = str(raw).strip().translate(_ARABIC_INDIC)
+    return re.sub(r"[\s\-]", "", translated)
 
 router = APIRouter(prefix="/api/drivers", tags=["Delivery Drivers & Cash Box"])
 
@@ -80,6 +88,14 @@ class DriverCashboxTxPayload(BaseModel):
 
 class DriverCashboxReversePayload(BaseModel):
     reason: str = Field(..., min_length=3, max_length=300)
+
+
+class DriverAccountPayload(BaseModel):
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    password: Optional[str] = Field(default=None, min_length=6)
+    use_national_id_as_password: bool = Field(default=False)
+    is_blocked: Optional[bool] = None
 
 
 def _clean_text(val: Optional[str]) -> Optional[str]:
@@ -513,6 +529,11 @@ def list_drivers(
         )
         SELECT
           d.*,
+          (d.user_id IS NOT NULL) AS has_app_account,
+          pr_acc.email AS account_email,
+          pr_acc.phone AS account_phone,
+          COALESCE(pr_acc.is_blocked, false) AS account_blocked,
+          COALESCE((au_acc.raw_app_meta_data->>'must_change_password')::boolean, false) AS must_change_password,
           COALESCE(ps.delivered_orders_count, 0)::int AS delivered_orders_count,
           COALESCE(ps.cod_orders_count, 0)::int AS cod_orders_count,
           COALESCE(ps.total_shipping_fees, 0)::numeric(12,2) AS total_shipping_fees,
@@ -550,6 +571,8 @@ def list_drivers(
           COALESCE(st.settled_cash_received_total, 0)::numeric(12,2) AS settled_cash_received_total,
           st.last_settled_at
         FROM public.delivery_drivers d
+        LEFT JOIN public.profiles pr_acc ON pr_acc.id = d.user_id
+        LEFT JOIN auth.users au_acc ON au_acc.id = d.user_id
         LEFT JOIN period_stats ps ON ps.driver_id = d.id
         LEFT JOIN cashbox_stats cb ON cb.driver_id = d.id
         LEFT JOIN tx_stats tx ON tx.driver_id = d.id
@@ -627,7 +650,28 @@ def create_driver(
             ),
         ).fetchone()
     db.audit(staff.id, "driver.created", "delivery_driver", row["id"], new_data=row)
-    return {"success": True, "data": serialize_row(row)}
+    out = serialize_row(row) or {}
+    # Auto-provision captain app login account using National ID as initial password
+    norm_nid = normalize_national_id(clean.get("national_id"))
+    if len(norm_nid) >= 4:
+        try:
+            acc = _create_driver_auth_account_internal(
+                driver_row=row,
+                phone=clean["phone"],
+                email=None,
+                password=norm_nid,
+                must_change_password=True,
+                actor_id=staff.id,
+            )
+            out["has_app_account"] = True
+            out["account_phone"] = acc.get("phone")
+            out["account_email"] = acc.get("email")
+            out["must_change_password"] = True
+            out["app_account_auto_created"] = True
+        except HTTPException as exc:
+            out["has_app_account"] = False
+            out["app_account_error"] = str(exc.detail)
+    return {"success": True, "data": out}
 
 
 @router.put("/{driver_id}")
@@ -682,7 +726,27 @@ def update_driver(
     if not row:
         raise HTTPException(status_code=404, detail="الموصل غير موجود")
     db.audit(staff.id, "driver.updated", "delivery_driver", driver_id, new_data=row)
-    return {"success": True, "data": serialize_row(row)}
+    out = serialize_row(row) or {}
+    norm_nid = normalize_national_id(clean.get("national_id"))
+    if not row.get("user_id") and len(norm_nid) >= 4:
+        try:
+            acc = _create_driver_auth_account_internal(
+                driver_row=row,
+                phone=clean["phone"],
+                email=None,
+                password=norm_nid,
+                must_change_password=True,
+                actor_id=staff.id,
+            )
+            out["has_app_account"] = True
+            out["account_phone"] = acc.get("phone")
+            out["account_email"] = acc.get("email")
+            out["must_change_password"] = True
+            out["app_account_auto_created"] = True
+        except HTTPException as exc:
+            out["has_app_account"] = False
+            out["app_account_error"] = str(exc.detail)
+    return {"success": True, "data": out}
 
 
 @router.delete("/{driver_id}")
@@ -731,6 +795,297 @@ def delete_driver(
     return {"success": True, "id": driver_id}
 
 
+# ==================== DRIVER APP LOGIN ACCOUNT PROVISIONING ====================
+def _create_driver_auth_account_internal(
+    *,
+    driver_row: dict[str, Any],
+    phone: Optional[str],
+    email: Optional[str],
+    password: str,
+    must_change_password: bool,
+    is_blocked: bool = False,
+    actor_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create an isolated auth.users + profiles (role='driver') record and link to delivery_drivers."""
+    db.ensure_driver_app_schema()
+    clean_email = email.strip().lower() if email and email.strip() else None
+    eff_phone = _normalize_phone(phone) or _normalize_phone(driver_row.get("phone"))
+    driver_id = str(driver_row["id"])
+
+    if not clean_email and not eff_phone:
+        raise HTTPException(
+            status_code=400,
+            detail="يرجى إدخال رقم الجوال أو البريد الإلكتروني لحساب الكابتن",
+        )
+
+    with db.transaction(actor_id=actor_id) as conn:
+        locked = conn.execute(
+            "SELECT user_id FROM public.delivery_drivers WHERE id = %s FOR UPDATE",
+            (driver_id,),
+        ).fetchone()
+        if not locked:
+            raise HTTPException(status_code=404, detail="الموصل غير موجود")
+        if locked.get("user_id"):
+            existing = conn.execute(
+                "SELECT id::text AS user_id, email, phone, role, is_blocked FROM public.profiles WHERE id = %s",
+                (locked["user_id"],),
+            ).fetchone()
+            return existing or {"user_id": str(locked["user_id"]), "email": clean_email, "phone": eff_phone, "is_blocked": False}
+
+        if clean_email:
+            dup_email = conn.execute(
+                "SELECT id FROM auth.users WHERE lower(email) = %s LIMIT 1",
+                (clean_email,),
+            ).fetchone()
+            if dup_email:
+                raise HTTPException(status_code=409, detail="البريد الإلكتروني مستخدم لحساب آخر")
+        if eff_phone:
+            digits = _phone_digits(eff_phone)
+            dup_phone = conn.execute(
+                """
+                SELECT id FROM public.profiles
+                WHERE phone = %s OR regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') = %s
+                LIMIT 1
+                """,
+                (eff_phone, digits),
+            ).fetchone()
+            if dup_phone:
+                raise HTTPException(
+                    status_code=409,
+                    detail="رقم الجوال مرتبط بحساب آخر مسبقاً؛ يرجى إدخال بريد إلكتروني أو رقم مخصص للكابتن",
+                )
+
+        new_uid = str(uuid.uuid4())
+        pw_hash = hash_password(password)
+        app_meta = {
+            "role": "driver",
+            "provider": "email" if clean_email else "phone",
+            "providers": ["email" if clean_email else "phone"],
+            "must_change_password": bool(must_change_password),
+        }
+        user_meta = {
+            "full_name": driver_row.get("full_name") or "كابتن التوصيل",
+            "phone": eff_phone,
+            "driver_id": driver_id,
+        }
+        conn.execute(
+            """
+            INSERT INTO auth.users (id, email, phone, encrypted_password, raw_app_meta_data, raw_user_meta_data)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (new_uid, clean_email, eff_phone, pw_hash, adapt_jsonb(app_meta), adapt_jsonb(user_meta)),
+        )
+        conn.execute(
+            """
+            INSERT INTO public.profiles (id, email, full_name, phone, role, is_blocked)
+            VALUES (%s, %s, %s, %s, 'driver', %s)
+            ON CONFLICT (id) DO UPDATE SET
+              email = COALESCE(EXCLUDED.email, public.profiles.email),
+              full_name = EXCLUDED.full_name,
+              phone = COALESCE(EXCLUDED.phone, public.profiles.phone),
+              role = 'driver',
+              is_blocked = EXCLUDED.is_blocked,
+              updated_at = NOW()
+            """,
+            (new_uid, clean_email, driver_row.get("full_name") or "كابتن التوصيل", eff_phone, bool(is_blocked)),
+        )
+        conn.execute(
+            "UPDATE public.delivery_drivers SET user_id = %s, updated_at = NOW() WHERE id = %s",
+            (new_uid, driver_id),
+        )
+        acc_row = conn.execute(
+            """
+            SELECT id::text AS user_id, email, phone, role, is_blocked
+            FROM public.profiles
+            WHERE id = %s
+            """,
+            (new_uid,),
+        ).fetchone()
+    return acc_row or {"user_id": new_uid, "email": clean_email, "phone": eff_phone, "is_blocked": is_blocked}
+
+
+@router.post("/{driver_id}/account")
+def provision_or_update_driver_account(
+    driver_id: str,
+    payload: DriverAccountPayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.write")),
+) -> dict:
+    """Create or update the isolated mobile login account (role='driver') for a delivery captain.
+
+    When no explicit password is provided for a new account (or use_national_id_as_password=True),
+    the captain's National ID is used as the initial default password with must_change_password=True.
+    """
+    db.ensure_driver_app_schema()
+    clean_email = payload.email.strip().lower() if payload.email and payload.email.strip() else None
+    clean_phone = _normalize_phone(payload.phone)
+
+    driver = db.query_one(
+        "SELECT * FROM public.delivery_drivers WHERE id = %s",
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    if not driver:
+        raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+    norm_nid = normalize_national_id(driver.get("national_id"))
+    existing_uid = str(driver["user_id"]) if driver.get("user_id") else None
+
+    if not existing_uid:
+        if payload.password and not payload.use_national_id_as_password:
+            initial_pw = payload.password
+            must_change = False
+        elif len(norm_nid) >= 4:
+            initial_pw = norm_nid
+            must_change = True
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="يرجى إدخال رقم الهوية للكابتن (لاستخدامه ككلمة مرور افتراضية) أو تعيين كلمة مرور لا تقل عن 6 أحرف",
+            )
+        acc_row = _create_driver_auth_account_internal(
+            driver_row=driver,
+            phone=clean_phone or driver.get("phone"),
+            email=clean_email,
+            password=initial_pw,
+            must_change_password=must_change,
+            is_blocked=bool(payload.is_blocked or False),
+            actor_id=staff.id,
+        )
+        target_uid = str(acc_row["user_id"])
+        action = "driver_account.created"
+        out_must_change = must_change
+    else:
+        target_uid = existing_uid
+        with db.transaction(actor_id=staff.id) as conn:
+            if clean_email:
+                dup_email = conn.execute(
+                    "SELECT id FROM auth.users WHERE lower(email) = %s AND id <> %s LIMIT 1",
+                    (clean_email, target_uid),
+                ).fetchone()
+                if dup_email:
+                    raise HTTPException(status_code=409, detail="البريد الإلكتروني مستخدم لحساب آخر")
+                conn.execute(
+                    "UPDATE auth.users SET email = %s, updated_at = NOW() WHERE id = %s",
+                    (clean_email, target_uid),
+                )
+                conn.execute(
+                    "UPDATE public.profiles SET email = %s, updated_at = NOW() WHERE id = %s",
+                    (clean_email, target_uid),
+                )
+            if clean_phone:
+                digits = _phone_digits(clean_phone)
+                dup_phone = conn.execute(
+                    """
+                    SELECT id FROM public.profiles
+                    WHERE id <> %s
+                      AND (phone = %s OR regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') = %s)
+                    LIMIT 1
+                    """,
+                    (target_uid, clean_phone, digits),
+                ).fetchone()
+                if dup_phone:
+                    raise HTTPException(status_code=409, detail="رقم الجوال مرتبط بحساب آخر مسبقاً")
+                conn.execute(
+                    "UPDATE auth.users SET phone = %s, updated_at = NOW() WHERE id = %s",
+                    (clean_phone, target_uid),
+                )
+                conn.execute(
+                    "UPDATE public.profiles SET phone = %s, updated_at = NOW() WHERE id = %s",
+                    (clean_phone, target_uid),
+                )
+            if payload.use_national_id_as_password:
+                if len(norm_nid) < 4:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="لا يوجد رقم هوية صالح مسجل لهذا الكابتن؛ أضف رقم الهوية أولاً",
+                    )
+                pw_hash = hash_password(norm_nid)
+                conn.execute(
+                    """
+                    UPDATE auth.users
+                    SET encrypted_password = %s,
+                        raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb) || '{"must_change_password": true}'::jsonb,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (pw_hash, target_uid),
+                )
+                conn.execute(
+                    "UPDATE public.refresh_tokens SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
+                    (target_uid,),
+                )
+            elif payload.password:
+                pw_hash = hash_password(payload.password)
+                conn.execute(
+                    """
+                    UPDATE auth.users
+                    SET encrypted_password = %s,
+                        raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb) || '{"must_change_password": false}'::jsonb,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (pw_hash, target_uid),
+                )
+                conn.execute(
+                    "UPDATE public.refresh_tokens SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
+                    (target_uid,),
+                )
+            if payload.is_blocked is not None:
+                conn.execute(
+                    "UPDATE public.profiles SET is_blocked = %s, updated_at = NOW() WHERE id = %s",
+                    (bool(payload.is_blocked), target_uid),
+                )
+                if payload.is_blocked:
+                    conn.execute(
+                        "UPDATE public.refresh_tokens SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
+                        (target_uid,),
+                    )
+
+            acc_row = conn.execute(
+                """
+                SELECT
+                  p.id::text AS user_id,
+                  p.email,
+                  p.phone,
+                  p.role,
+                  p.is_blocked,
+                  COALESCE((u.raw_app_meta_data->>'must_change_password')::boolean, false) AS must_change_password
+                FROM public.profiles p
+                LEFT JOIN auth.users u ON u.id = p.id
+                WHERE p.id = %s
+                """,
+                (target_uid,),
+            ).fetchone()
+        action = "driver_account.updated"
+        out_must_change = bool((acc_row or {}).get("must_change_password", False))
+
+    db.audit(
+        staff.id,
+        action,
+        "delivery_driver",
+        driver_id,
+        new_data={
+            "user_id": target_uid,
+            "email": acc_row.get("email"),
+            "phone": acc_row.get("phone"),
+            "is_blocked": acc_row.get("is_blocked"),
+            "must_change_password": out_must_change,
+        },
+    )
+    return {
+        "success": True,
+        "data": {
+            "driver_id": driver_id,
+            "has_app_account": True,
+            "account_email": acc_row.get("email"),
+            "account_phone": acc_row.get("phone"),
+            "account_blocked": bool(acc_row.get("is_blocked", False)),
+            "must_change_password": out_must_change,
+            "user_id": target_uid,
+        },
+    }
+
+
 # ==================== DRIVER DETAILED STATEMENT & CASH BOX REPORT ====================
 @router.get("/{driver_id}/report")
 def get_driver_report(
@@ -742,7 +1097,17 @@ def get_driver_report(
 ) -> dict:
     db.ensure_drivers_schema()
     driver = db.query_one(
-        "SELECT * FROM public.delivery_drivers WHERE id = %s",
+        """
+        SELECT
+          d.*,
+          (d.user_id IS NOT NULL) AS has_app_account,
+          pr_acc.email AS account_email,
+          pr_acc.phone AS account_phone,
+          COALESCE(pr_acc.is_blocked, false) AS account_blocked
+        FROM public.delivery_drivers d
+        LEFT JOIN public.profiles pr_acc ON pr_acc.id = d.user_id
+        WHERE d.id = %s
+        """,
         (driver_id,),
         actor_id=staff.id,
     )

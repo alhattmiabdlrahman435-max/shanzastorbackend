@@ -18,7 +18,7 @@ STAFF_ROLES: tuple[str, ...] = (
     "support_agent",
 )
 
-ALL_ROLES: tuple[str, ...] = ("customer", *STAFF_ROLES)
+ALL_ROLES: tuple[str, ...] = ("customer", "driver", *STAFF_ROLES)
 
 ROLE_LABELS: dict[str, dict[str, str]] = {
     "super_admin": {"ar": "مدير النظام العام", "en": "Super Admin"},
@@ -26,6 +26,7 @@ ROLE_LABELS: dict[str, dict[str, str]] = {
     "order_operator": {"ar": "منسق الطلبات والمدفوعات", "en": "Order Operator"},
     "warehouse_staff": {"ar": "أمين المستودع", "en": "Warehouse Staff"},
     "support_agent": {"ar": "موظف خدمة العملاء", "en": "Support Agent"},
+    "driver": {"ar": "كابتن توصيل", "en": "Delivery Captain"},
     "customer": {"ar": "عميل", "en": "Customer"},
 }
 
@@ -36,6 +37,18 @@ ORDER_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "processing": ("shipped", "cancelled"),
     "shipped": ("delivered", "refunded"),
     "delivered": ("refunded",),
+    "cancelled": (),
+    "refunded": (),
+}
+
+# Safe forward-only transitions permitted for assigned delivery captains.
+# Destructive/financial transitions (cancelled, refunded) remain admin-only.
+DRIVER_ORDER_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "pending": ("confirmed",),
+    "confirmed": ("processing",),
+    "processing": ("shipped",),
+    "shipped": ("delivered",),
+    "delivered": (),
     "cancelled": (),
     "refunded": (),
 }
