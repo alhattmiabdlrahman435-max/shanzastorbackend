@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import math
 import secrets
 from typing import Any, Optional
 
@@ -220,6 +221,12 @@ class DriverAvailabilityRequest(BaseModel):
 class DriverLocationRequest(BaseModel):
     latitude: float = Field(..., ge=-90, le=90)
     longitude: float = Field(..., ge=-180, le=180)
+    speed_kmh: Optional[float] = Field(default=None, ge=0, le=350)
+    heading: Optional[float] = Field(default=None, ge=0, le=360)
+    accuracy_m: Optional[float] = Field(default=None, ge=0, le=50000)
+    battery_pct: Optional[int] = Field(default=None, ge=0, le=100)
+    is_mock: bool = Field(default=False)
+    order_id: Optional[str] = None
 
 
 class DriverFcmTokenRequest(BaseModel):
@@ -259,7 +266,6 @@ def _find_unlinked_driver_by_phone(raw_identifier: str) -> dict[str, Any] | None
         SELECT *
         FROM public.delivery_drivers
         WHERE user_id IS NULL
-          AND is_active = true
           AND (
             phone = %s
             OR regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') = %s
@@ -299,6 +305,15 @@ def driver_login(payload: DriverLoginRequest) -> dict[str, Any]:
         # First-time login support for existing drivers who already have a National ID recorded
         unlinked = _find_unlinked_driver_by_phone(raw_identifier)
         if unlinked:
+            if unlinked.get("is_blocked"):
+                reason = (unlinked.get("blocked_reason") or "").strip()
+                msg = f"تم حظر حسابك من قِبل الإدارة: {reason}" if reason else "تم حظر حسابك من قِبل الإدارة"
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=msg)
+            if not unlinked.get("is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="حساب الكابتن غير مفعّل حالياً، يرجى التواصل مع الإدارة",
+                )
             norm_nid = normalize_national_id(unlinked.get("national_id"))
             norm_pw = normalize_national_id(payload.password)
             if len(norm_nid) >= 4 and secrets.compare_digest(norm_pw, norm_nid):
@@ -477,24 +492,138 @@ def update_availability(
     return {"success": True, "driver": _driver_payload(updated)}
 
 
+def _haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6_371_000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
 @router.put("/api/driver/profile/location")
 def update_location(
     payload: DriverLocationRequest,
     driver: DriverPrincipal = Depends(get_current_driver),
 ) -> dict[str, Any]:
-    db.execute(
-        """
-        UPDATE public.delivery_drivers
-        SET last_lat = %s, last_lng = %s, last_location_at = NOW(), updated_at = NOW()
-        WHERE id = %s
-        """,
-        (payload.latitude, payload.longitude, driver.driver_id),
-        actor_id=driver.id,
-    )
+    db.ensure_driver_app_schema()
+    speed = round(float(payload.speed_kmh), 2) if payload.speed_kmh is not None else None
+    heading = round(float(payload.heading) % 360.0, 2) if payload.heading is not None else None
+    accuracy = round(float(payload.accuracy_m), 2) if payload.accuracy_m is not None else None
+    battery = int(payload.battery_pct) if payload.battery_pct is not None else None
+    is_mock = bool(payload.is_mock)
+
+    valid_order_id: str | None = None
+    if payload.order_id and payload.order_id.strip():
+        ord_row = db.query_one(
+            """
+            SELECT id::text FROM public.orders
+            WHERE id = %s AND driver_id = %s
+            LIMIT 1
+            """,
+            (payload.order_id.strip(), driver.driver_id),
+            actor_id=driver.id,
+        )
+        if ord_row:
+            valid_order_id = str(ord_row["id"])
+
+    logged = False
+    with db.transaction(actor_id=driver.id) as conn:
+        conn.execute(
+            """
+            UPDATE public.delivery_drivers
+            SET
+              last_lat = %s,
+              last_lng = %s,
+              last_speed_kmh = %s,
+              last_heading = %s,
+              last_accuracy_m = %s,
+              last_battery_pct = COALESCE(%s, last_battery_pct),
+              is_mock_location = %s,
+              last_location_at = NOW(),
+              updated_at = NOW()
+            WHERE id = %s
+            """,
+            (
+                payload.latitude,
+                payload.longitude,
+                speed,
+                heading,
+                accuracy,
+                battery,
+                is_mock,
+                driver.driver_id,
+            ),
+        )
+        prev = conn.execute(
+            """
+            SELECT latitude, longitude, recorded_at, is_mock, order_id::text
+            FROM public.driver_location_logs
+            WHERE driver_id = %s
+            ORDER BY recorded_at DESC
+            LIMIT 1
+            """,
+            (driver.driver_id,),
+        ).fetchone()
+        should_log = True
+        if prev:
+            elapsed = (datetime.now(timezone.utc) - prev["recorded_at"]).total_seconds()
+            dist_m = _haversine_meters(
+                float(prev["latitude"]),
+                float(prev["longitude"]),
+                payload.latitude,
+                payload.longitude,
+            )
+            if (
+                dist_m < 12.0
+                and elapsed < 25.0
+                and bool(prev.get("is_mock")) == is_mock
+                and (prev.get("order_id") or None) == valid_order_id
+            ):
+                should_log = False
+        if should_log:
+            conn.execute(
+                """
+                INSERT INTO public.driver_location_logs (
+                  driver_id, order_id, latitude, longitude,
+                  speed_kmh, heading, accuracy_m, battery_pct,
+                  is_mock, availability_status, recorded_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                """,
+                (
+                    driver.driver_id,
+                    valid_order_id,
+                    payload.latitude,
+                    payload.longitude,
+                    speed,
+                    heading,
+                    accuracy,
+                    battery,
+                    is_mock,
+                    driver.availability_status,
+                ),
+            )
+            logged = True
+            # Keep trail lean: prune points older than 14 days for this driver
+            conn.execute(
+                """
+                DELETE FROM public.driver_location_logs
+                WHERE driver_id = %s AND recorded_at < NOW() - INTERVAL '14 days'
+                """,
+                (driver.driver_id,),
+            )
+
     return {
         "success": True,
         "latitude": payload.latitude,
         "longitude": payload.longitude,
+        "speed_kmh": speed,
+        "heading": heading,
+        "accuracy_m": accuracy,
+        "is_mock": is_mock,
+        "logged": logged,
     }
 
 
@@ -687,21 +816,49 @@ def get_driver_order_detail(
 
     shaped = _shape_driver_order_summary(order)
 
-    # Pickup supplier details included (without sensitive cost_price / profit margins)
+    # Full non-sensitive product & pickup supplier details (excludes cost_price / profit margins)
     items = db.query(
         """
         SELECT
           oi.id, oi.order_id, oi.product_id, oi.variation_id,
           oi.product_name, oi.product_image, oi.price, oi.quantity, oi.selected_attributes,
           COALESCE(pv.sku, p.sku, '') AS sku,
+          p.sku AS product_sku,
+          pv.sku AS variation_sku,
+          p.name_ar AS product_name_ar,
+          p.name_en AS product_name_en,
+          p.description AS product_description,
+          p.description_ar AS product_description_ar,
+          p.description_en AS product_description_en,
           p.thumbnail AS product_thumbnail,
+          p.images AS product_images,
+          p.price AS catalog_price,
+          p.sale_price AS catalog_sale_price,
+          p.stock AS product_stock,
+          p.rating AS product_rating,
+          p.reviews_count AS product_reviews_count,
+          COALESCE(p.is_yemeni, false) AS is_yemeni,
+          COALESCE(p.is_featured, false) AS is_featured,
+          p.attributes AS product_attributes,
+          pv.price AS variation_price,
+          pv.sale_price AS variation_sale_price,
+          pv.stock AS variation_stock,
+          pv.image_url AS variation_image_url,
+          pv.attributes AS variation_attributes,
+          c.name AS category_name,
+          c.name_ar AS category_name_ar,
+          b.name AS brand_name,
+          b.name_ar AS brand_name_ar,
           s.name AS supplier_name,
           s.phone AS supplier_phone,
           s.store_name AS supplier_store_name,
-          s.store_address AS supplier_store_address
+          s.store_address AS supplier_store_address,
+          s.notes AS supplier_notes
         FROM public.order_items oi
         LEFT JOIN public.products p ON p.id = oi.product_id
         LEFT JOIN public.product_variations pv ON pv.id = oi.variation_id
+        LEFT JOIN public.categories c ON c.id = p.category_id
+        LEFT JOIN public.brands b ON b.id = p.brand_id
         LEFT JOIN public.suppliers s ON s.id = p.supplier_id
         WHERE oi.order_id = %s
         ORDER BY oi.created_at ASC
@@ -711,9 +868,38 @@ def get_driver_order_detail(
     )
     items_out = []
     for item in serialize_rows(items):
-        img = item.get("product_image") or item.get("product_thumbnail")
-        if isinstance(img, str) and img.strip():
-            item["product_image"] = sign_media_url(img, default_bucket="product-images")
+        raw_gallery: list[str] = []
+        for candidate in (
+            item.get("variation_image_url"),
+            item.get("product_image"),
+            item.get("product_thumbnail"),
+        ):
+            if isinstance(candidate, str) and candidate.strip():
+                raw_gallery.append(candidate.strip())
+        prod_images = item.get("product_images")
+        if isinstance(prod_images, list):
+            for u in prod_images:
+                if isinstance(u, str) and u.strip():
+                    raw_gallery.append(u.strip())
+        deduped_signed: list[str] = []
+        seen_raw: set[str] = set()
+        for raw_url in raw_gallery:
+            if raw_url in seen_raw:
+                continue
+            seen_raw.add(raw_url)
+            deduped_signed.append(sign_media_url(raw_url, default_bucket="product-images"))
+        item["product_images"] = deduped_signed
+        if deduped_signed:
+            item["product_image"] = deduped_signed[0]
+        elif isinstance(item.get("product_image"), str) and item["product_image"].strip():
+            item["product_image"] = sign_media_url(
+                item["product_image"], default_bucket="product-images"
+            )
+        qty = int(item.get("quantity") or 1)
+        unit_price = float(item.get("price") or 0)
+        item["line_total"] = round(unit_price * qty, 2)
+        var_stock = item.get("variation_stock")
+        item["stock"] = var_stock if var_stock is not None else item.get("product_stock")
         items_out.append(item)
 
     history = db.query(

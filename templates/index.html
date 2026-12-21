@@ -53,8 +53,8 @@
   </script>
 
   <link rel="stylesheet" href="/static/css/tstore-theme.css?v=20261218_15">
-  <script src="/static/js/i18n.js?v=20261218_15"></script>
-  <script src="/static/js/app.js?v=20261220_19"></script>
+  <script src="/static/js/i18n.js?v=20261221_21"></script>
+  <script src="/static/js/app.js?v=20261221_21"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -164,6 +164,88 @@
       align-items: center;
       justify-content: center;
       filter: drop-shadow(0 6px 10px rgba(101, 67, 33, 0.35));
+    }
+
+    /* Live Fleet Tracking Radar & Rotated Vehicle Pins */
+    @keyframes shanzaRadarPulse {
+      0% { transform: scale(0.75); opacity: 0.72; }
+      75% { transform: scale(1.95); opacity: 0; }
+      100% { transform: scale(1.95); opacity: 0; }
+    }
+
+    .shanza-drv-marker {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      pointer-events: auto;
+    }
+
+    .shanza-drv-ring {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .shanza-drv-ring.is-selected {
+      transform: scale(1.16);
+      box-shadow: 0 0 0 4px rgba(195, 154, 69, 0.45), 0 10px 24px rgba(0, 0, 0, 0.28);
+    }
+
+    .shanza-drv-pulse::before {
+      content: '';
+      position: absolute;
+      inset: -2px;
+      border-radius: 999px;
+      background: currentColor;
+      opacity: 0.45;
+      animation: shanzaRadarPulse 2.1s ease-out infinite;
+      pointer-events: none;
+    }
+
+    .shanza-drv-label {
+      margin-top: 3px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 800;
+      white-space: nowrap;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      line-height: 1.35;
+    }
+
+    .shanza-drv-badge {
+      position: absolute;
+      top: -5px;
+      inset-inline-end: -5px;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: #654321;
+      color: #fff;
+      font-size: 9.5px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid #fff;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+    }
+
+    .shanza-tracking-fullscreen {
+      position: fixed !important;
+      inset: 12px !important;
+      z-index: 70 !important;
+      height: calc(100vh - 24px) !important;
+      max-height: none !important;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36) !important;
     }
   </style>
 </head>
@@ -513,6 +595,17 @@
               class="ts-nav-subitem">
               <i data-lucide="user-check" class="w-3.5 h-3.5 shrink-0"></i>
               <span class="flex-1 text-start" x-text="lang === 'ar' ? 'إدارة المناديب' : 'Drivers Directory'"></span>
+            </button>
+            <button x-show="can('drivers.read') || can('driver_cashboxes.read')" @click="setActiveTab('driver_tracking')"
+              :class="activeTab === 'driver_tracking' ? 'ts-nav-pill-active' : ''"
+              class="ts-nav-subitem">
+              <i data-lucide="radar" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="flex-1 text-start" x-text="lang === 'ar' ? 'تتبع المناديب المباشر' : 'Live Fleet Tracking'"></span>
+              <span x-show="(trackingSummary?.live_now || 0) > 0"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-500/20 text-emerald-700">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span x-text="trackingSummary.live_now"></span>
+              </span>
             </button>
             <button x-show="can('driver_cashboxes.read')" @click="setActiveTab('driver_cashboxes')"
               :class="activeTab === 'driver_cashboxes' ? 'ts-nav-pill-active' : ''"
@@ -3997,6 +4090,11 @@
                 </div>
                 <button type="button" x-show="can('drivers.write')" @click="saveDeliverySplitPolicy()" :disabled="savingDeliverySplit"
                   class="ts-btn-secondary text-xs">حفظ النسبة</button>
+                <button type="button" @click="setActiveTab('driver_tracking')"
+                  class="ts-btn-secondary text-xs inline-flex items-center gap-1.5 !text-emerald-700 !border-emerald-300 !bg-emerald-500/10">
+                  <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  <span>تتبع مباشر على الخريطة</span>
+                </button>
                 <button type="button" @click="setActiveTab('driver_cashboxes')"
                   class="ts-btn-secondary text-xs">إدارة الصناديق والتصفيات</button>
                 <button type="button" x-show="can('drivers.write')" @click="openDriverModal()"
@@ -4078,8 +4176,13 @@
                               x-text="`${vehicleTypeLabel(d.vehicle_type)}${d.vehicle_plate ? ' • ' + d.vehicle_plate : ''}`"></p>
                           </div>
                         </div>
-                        <span :class="d.is_active ? 'text-emerald-700' : 'text-[var(--ts-error)]'"
-                          class="text-[10px] font-bold" x-text="d.is_active ? '● نشط' : '● موقوف'"></span>
+                        <span :class="d.is_blocked ? 'text-[var(--ts-error)] font-extrabold' : (d.is_active ? 'text-emerald-700' : 'text-amber-700')"
+                          class="text-[10px] font-bold"
+                          x-text="d.is_blocked ? '⛔ محظور' : (d.is_active ? '● نشط' : '● موقوف')"></span>
+                        <span x-show="d.is_blocked && d.blocked_reason"
+                          class="block text-[10px] text-[var(--ts-error)]/90 truncate max-w-[190px]"
+                          :title="d.blocked_reason"
+                          x-text="d.blocked_reason"></span>
                       </td>
                       <td class="px-4 py-3">
                         <div class="flex items-center gap-1.5">
@@ -4109,6 +4212,11 @@
                       </td>
                       <td class="px-4 py-3 text-center">
                         <div class="flex flex-wrap justify-center gap-1.5">
+                          <button type="button" @click="openDriverTrackingFor(d)"
+                            class="ts-pill-action bg-emerald-500/12 text-emerald-700 border border-emerald-300/70 inline-flex items-center gap-1">
+                            <span class="w-1.5 h-1.5 rounded-full" :class="d.last_lat && d.last_lng ? 'bg-emerald-500' : 'bg-stone-400'"></span>
+                            <span>تتبع</span>
+                          </button>
                           <button type="button" @click="openDriverCashboxPage(d)"
                             class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">فتح الصندوق</button>
                           <button type="button" x-show="can('drivers.write')" @click="openDriverAccountModal(d)"
@@ -4117,6 +4225,10 @@
                             x-text="d.has_app_account ? (d.account_blocked ? 'الحساب موقوف' : 'حساب التطبيق ✓') : '+ حساب التطبيق'"></button>
                           <button type="button" x-show="can('drivers.write')" @click="openDriverModal(d)"
                             class="ts-pill-action border border-[var(--ts-border-strong)] bg-[var(--ts-surface)]">تعديل</button>
+                          <button type="button" x-show="can('drivers.write')" @click="openDriverBlockModal(d)"
+                            class="ts-pill-action border"
+                            :class="d.is_blocked ? 'bg-emerald-500/15 text-emerald-700 border-emerald-300' : 'bg-red-500/10 text-red-700 border-red-300'"
+                            x-text="d.is_blocked ? 'فك الحظر' : 'حظر'"></button>
                           <button type="button" x-show="can('drivers.write')" @click="deleteDriver(d)"
                             class="ts-pill-action bg-[var(--ts-error-soft)] text-[var(--ts-error)]">حذف</button>
                         </div>
@@ -4128,6 +4240,413 @@
             </div>
             <div x-show="!drivers.length" class="py-12 text-center text-xs text-[var(--ts-text-secondary)]">
               لا يوجد مناديب مسجّلون بعد — اضغط «+ إضافة مندوب جديد» للبدء.
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 7B-LIVE. REAL-TIME FLEET TRACKING COMMAND CENTER ==================== -->
+        <section id="driverTrackingSection" x-show="activeTab === 'driver_tracking'" class="space-y-4">
+          <!-- Command Header -->
+          <div class="ts-card p-4 sm:p-5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-base font-extrabold text-[var(--ts-text-primary)] flex items-center gap-2">
+                    <i data-lucide="radar" class="w-5 h-5 text-[var(--ts-primary)]"></i>
+                    <span>مركز تتبع المناديب المباشر</span>
+                  </h3>
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-700 border border-emerald-300/60">
+                    <span class="w-2 h-2 rounded-full" :class="trackingRefreshSec > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-stone-400'"></span>
+                    <span x-text="trackingRefreshSec > 0 ? `تحديث لحظي (${trackingRefreshSec}ث)` : 'التحديث متوقف مؤقتاً'"></span>
+                  </span>
+                  <span x-show="trackingLastUpdated"
+                    class="text-[10.5px] font-latin text-[var(--ts-text-secondary)]"
+                    x-text="`آخر مزامنة: ${trackingLastUpdated}`"></span>
+                </div>
+                <p class="text-[11px] text-[var(--ts-text-secondary)]">
+                  رصد فوري لمواقع الكباتن، السرعة والاتجاه، المسافة والوقت المتوقع للعميل، إعادة تشغيل مسار الحركة اليومي، نقاط التوقف، وتنبيهات الموقع الوهمي (Mock GPS).
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <!-- Auto Refresh Control -->
+                <div class="inline-flex items-center rounded-full border border-[var(--ts-border)] bg-[var(--ts-surface-secondary)] p-0.5">
+                  <button type="button" @click="setTrackingRefreshInterval(5)"
+                    :class="trackingRefreshSec === 5 ? 'bg-[var(--ts-primary)] text-white shadow' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">5ث</button>
+                  <button type="button" @click="setTrackingRefreshInterval(10)"
+                    :class="trackingRefreshSec === 10 ? 'bg-[var(--ts-primary)] text-white shadow' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">10ث</button>
+                  <button type="button" @click="setTrackingRefreshInterval(30)"
+                    :class="trackingRefreshSec === 30 ? 'bg-[var(--ts-primary)] text-white shadow' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">30ث</button>
+                  <button type="button" @click="setTrackingRefreshInterval(0)"
+                    :class="trackingRefreshSec === 0 ? 'bg-amber-600 text-white shadow' : 'text-[var(--ts-text-secondary)]'"
+                    class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">إيقاف</button>
+                </div>
+                <button type="button" @click="loadDriverTracking(false)" :disabled="trackingLoading"
+                  class="ts-btn-secondary text-xs inline-flex items-center gap-1.5">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="trackingLoading ? 'animate-spin' : ''"></i>
+                  <span>تحديث</span>
+                </button>
+                <button type="button" @click="fitAllTrackedDrivers()"
+                  class="ts-btn-secondary text-xs inline-flex items-center gap-1.5">
+                  <i data-lucide="scan" class="w-3.5 h-3.5"></i>
+                  <span>عرض الكل</span>
+                </button>
+                <button type="button" @click="setActiveTab('drivers')"
+                  class="ts-btn-secondary text-xs">دليل المناديب</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Fleet Live KPI Strip -->
+          <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 text-xs">
+            <button type="button" @click="setTrackingFilter('live')"
+              class="ts-card p-3.5 text-start transition hover:border-emerald-400"
+              :class="trackingStateFilter === 'live' ? 'ring-2 ring-emerald-500/40' : ''">
+              <div class="flex items-center justify-between">
+                <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">متصلون الآن (GPS)</p>
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              </div>
+              <p class="text-2xl font-extrabold font-latin text-emerald-600 mt-1" x-text="trackingSummary?.live_now ?? 0"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`إشارة لحظية (&lt;3د): ${trackingSummary?.strict_live ?? 0}`"></p>
+            </button>
+            <button type="button" @click="setTrackingFilter('on_delivery')"
+              class="ts-card p-3.5 text-start transition hover:border-amber-400"
+              :class="trackingStateFilter === 'on_delivery' ? 'ring-2 ring-amber-500/40' : ''">
+              <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">قيد التوصيل</p>
+              <p class="text-2xl font-extrabold font-latin text-amber-600 mt-1" x-text="trackingSummary?.on_delivery ?? 0"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`طلبات نشطة: ${trackingSummary?.total_active_orders ?? 0}`"></p>
+            </button>
+            <button type="button" @click="setTrackingFilter('available')"
+              class="ts-card p-3.5 text-start transition hover:border-[var(--ts-primary)]"
+              :class="trackingStateFilter === 'available' ? 'ring-2 ring-[var(--ts-primary)]/40' : ''">
+              <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">متاحون للاستلام</p>
+              <p class="text-2xl font-extrabold font-latin text-[var(--ts-primary)] mt-1" x-text="trackingSummary?.available_online ?? 0"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`من أصل ${trackingSummary?.total_drivers ?? 0} كابتن`"></p>
+            </button>
+            <button type="button" @click="setTrackingFilter('stale')"
+              class="ts-card p-3.5 text-start transition hover:border-orange-400"
+              :class="trackingStateFilter === 'stale' ? 'ring-2 ring-orange-500/40' : ''">
+              <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">إشارة قديمة</p>
+              <p class="text-2xl font-extrabold font-latin text-orange-600 mt-1" x-text="trackingSummary?.stale_signal ?? 0"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]">أكثر من 15 دقيقة</p>
+            </button>
+            <button type="button" @click="setTrackingFilter('no_gps')"
+              class="ts-card p-3.5 text-start transition hover:border-stone-400"
+              :class="trackingStateFilter === 'no_gps' ? 'ring-2 ring-stone-400/50' : ''">
+              <p class="text-[11px] font-semibold text-[var(--ts-text-secondary)]">بدون GPS / متوقف</p>
+              <p class="text-2xl font-extrabold font-latin text-[var(--ts-text-secondary)] mt-1" x-text="trackingSummary?.offline_or_no_gps ?? 0"></p>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]" x-text="`لديهم إحداثيات: ${trackingSummary?.with_gps ?? 0}`"></p>
+            </button>
+            <button type="button" @click="setTrackingFilter((trackingSummary?.mock_location_alerts || 0) > 0 ? 'mock' : 'blocked')"
+              class="ts-card p-3.5 text-start transition"
+              :class="(trackingSummary?.mock_location_alerts || 0) > 0 ? 'border-red-300 bg-red-500/5 ring-1 ring-red-400/40' : ''">
+              <p class="text-[11px] font-semibold" :class="(trackingSummary?.mock_location_alerts || 0) > 0 ? 'text-red-700' : 'text-[var(--ts-text-secondary)]'">تنبيهات وهمي / محظور</p>
+              <div class="flex items-baseline gap-2 mt-1">
+                <p class="text-2xl font-extrabold font-latin text-red-600" x-text="trackingSummary?.mock_location_alerts ?? 0"></p>
+                <span class="text-[10.5px] font-bold text-[var(--ts-text-secondary)]" x-text="`/ محظور: ${trackingSummary?.blocked_drivers ?? 0}`"></span>
+              </div>
+              <p class="text-[10px] text-[var(--ts-text-secondary)]">كشف GPS المزيف والموقوفين</p>
+            </button>
+          </div>
+
+          <!-- Split Command Workspace: Roster Panel + Live Map -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <!-- Fleet Roster Sidebar -->
+            <div class="lg:col-span-4 ts-card flex flex-col overflow-hidden text-xs max-h-[760px]">
+              <div class="p-3.5 border-b border-[var(--ts-border)] space-y-2.5 bg-[var(--ts-surface-secondary)]/55">
+                <div class="flex gap-2">
+                  <input type="text" x-model="trackingSearch" @input.debounce.250ms="loadDriverTracking(true)"
+                    placeholder="ابحث بالاسم، الكود، الجوال، اللوحة، رقم الطلب..."
+                    class="ts-filter-input flex-1 text-xs">
+                  <select x-model="trackingGovernorate" @change="loadDriverTracking(true)" class="ts-filter-input text-xs w-28">
+                    <option value="">كل المدن</option>
+                    <template x-for="g in availableGovernorates()" :key="g">
+                      <option :value="g" x-text="g"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <template x-for="opt in [
+                    {k:'all', l:'الكل'},
+                    {k:'live', l:'مباشر'},
+                    {k:'on_delivery', l:'في توصيل'},
+                    {k:'available', l:'متاح'},
+                    {k:'stale', l:'قديم'},
+                    {k:'no_gps', l:'بدون GPS'},
+                    {k:'blocked', l:'محظور'},
+                    {k:'mock', l:'وهمي ⚠'}
+                  ]" :key="opt.k">
+                    <button type="button" @click="setTrackingFilter(opt.k)"
+                      class="px-2.5 py-1 rounded-full text-[10.5px] font-bold border transition"
+                      :class="trackingStateFilter === opt.k ? 'bg-[var(--ts-primary)] text-white border-[var(--ts-primary)]' : 'bg-[var(--ts-surface)] text-[var(--ts-text-secondary)] border-[var(--ts-border)] hover:border-[var(--ts-border-strong)]'"
+                      x-text="opt.l"></button>
+                  </template>
+                </div>
+              </div>
+
+              <!-- Roster Scroll List -->
+              <div class="flex-1 overflow-y-auto divide-y divide-[var(--ts-border)]/70">
+                <template x-for="d in trackingDrivers" :key="d.id">
+                  <div @click="selectTrackedDriver(d, true)"
+                    class="p-3.5 cursor-pointer transition hover:bg-[var(--ts-primary-soft)]/50"
+                    :class="selectedTrackedDriverId === d.id ? 'bg-[var(--ts-primary-soft)] border-s-4 border-s-[var(--ts-primary)]' : ''">
+                    <div class="flex items-start gap-2.5">
+                      <!-- Vehicle Status Ring -->
+                      <div class="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-white font-bold text-sm shadow-sm"
+                        :class="trackingStateColorClass(d.tracking_state)">
+                        <span x-text="trackingVehicleEmoji(d.vehicle_type)"></span>
+                        <span x-show="d.tracking_state === 'live'"
+                          class="absolute -bottom-0.5 -end-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white animate-pulse"></span>
+                      </div>
+                      <div class="flex-1 min-w-0">
+                        <div class="flex items-center justify-between gap-1.5">
+                          <p class="font-extrabold text-[12.5px] text-[var(--ts-text-primary)] truncate" x-text="d.full_name"></p>
+                          <span class="px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold shrink-0"
+                            :class="trackingStateBadgeClass(d.tracking_state)"
+                            x-text="trackingStateLabel(d.tracking_state)"></span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ts-text-secondary)] mt-0.5">
+                          <span class="font-latin font-bold text-[var(--ts-primary)]" x-text="d.code || '—'"></span>
+                          <span x-text="d.governorate || 'بدون محافظة'"></span>
+                          <span x-show="d.vehicle_plate" class="font-latin" x-text="d.vehicle_plate"></span>
+                        </div>
+
+                        <!-- Telemetry Micro-row -->
+                        <div class="flex flex-wrap items-center gap-1.5 mt-2">
+                          <span class="px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-[var(--ts-surface-secondary)] text-[var(--ts-text-secondary)]"
+                            x-text="d.last_location_at ? formatSecondsAgo(d.seconds_since_ping) : 'لا توجد إشارة GPS'"></span>
+                          <span x-show="d.last_speed_kmh !== null && d.last_speed_kmh !== undefined && d.has_gps"
+                            class="px-2 py-0.5 rounded-full text-[9.5px] font-bold font-latin bg-sky-500/12 text-sky-700"
+                            x-text="`${Number(d.last_speed_kmh).toFixed(0)} كم/س`"></span>
+                          <span x-show="d.last_accuracy_m !== null && d.last_accuracy_m !== undefined && d.has_gps"
+                            class="px-2 py-0.5 rounded-full text-[9.5px] font-bold font-latin bg-stone-500/12 text-[var(--ts-text-secondary)]"
+                            x-text="`±${Math.round(d.last_accuracy_m)}م`"></span>
+                          <span x-show="d.last_battery_pct !== null && d.last_battery_pct !== undefined"
+                            class="px-2 py-0.5 rounded-full text-[9.5px] font-bold font-latin"
+                            :class="d.last_battery_pct <= 20 ? 'bg-red-500/15 text-red-700' : 'bg-emerald-500/12 text-emerald-700'"
+                            x-text="`🔋${d.last_battery_pct}%`"></span>
+                          <span x-show="d.is_mock_location && d.has_gps"
+                            class="px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-red-600 text-white">⚠ موقع وهمي</span>
+                        </div>
+
+                        <!-- Active Order Chip -->
+                        <div x-show="d.next_order" class="mt-2 p-1.5 rounded-xl bg-[var(--ts-surface)] border border-[var(--ts-border)] flex items-center justify-between gap-2 text-[10px]">
+                          <div class="min-w-0 truncate">
+                            <span class="font-extrabold text-[var(--ts-primary)] font-latin" x-text="d.next_order?.order_number"></span>
+                            <span class="text-[var(--ts-text-secondary)] mx-1">•</span>
+                            <span x-text="d.next_order?.customer_name"></span>
+                          </div>
+                          <span x-show="d.next_order?.distance_km !== null && d.next_order?.distance_km !== undefined"
+                            class="font-latin font-extrabold text-emerald-700 shrink-0"
+                            x-text="`${d.next_order.distance_km} كم • ~${d.next_order.eta_minutes}د`"></span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+                <div x-show="!trackingDrivers.length" class="py-12 px-4 text-center text-[var(--ts-text-secondary)]">
+                  لا يوجد مناديب مطابقون للفلتر الحالي.
+                </div>
+              </div>
+            </div>
+
+            <!-- Interactive Live Map + Telemetry Inspector -->
+            <div class="lg:col-span-8 flex flex-col gap-3">
+              <div id="driverTrackingMapCard" class="ts-card overflow-hidden relative flex flex-col" style="height: 520px;">
+                <!-- Floating Map Toolbar -->
+                <div class="absolute top-3 inset-x-3 z-[450] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                  <div class="inline-flex items-center gap-1 rounded-full bg-[var(--ts-surface)]/95 backdrop-blur-md border border-[var(--ts-border)] p-1 shadow-lg pointer-events-auto">
+                    <button type="button" @click="setTrackingLayer('street')"
+                      :class="trackingMapLayer === 'street' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                      class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">شوارع</button>
+                    <button type="button" @click="setTrackingLayer('satellite')"
+                      :class="trackingMapLayer === 'satellite' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                      class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">قمر صناعي</button>
+                    <button type="button" @click="setTrackingLayer('topo')"
+                      :class="trackingMapLayer === 'topo' ? 'bg-[var(--ts-primary)] text-white' : 'text-[var(--ts-text-secondary)]'"
+                      class="px-2.5 py-1 rounded-full text-[10.5px] font-bold transition">طوبوغرافيا</button>
+                  </div>
+                  <div class="flex items-center gap-1.5 pointer-events-auto">
+                    <button type="button" @click="trackingShowDestinations = !trackingShowDestinations; syncDriverTrackingMarkers()"
+                      class="px-3 py-1.5 rounded-full text-[10.5px] font-bold border shadow-md backdrop-blur-md transition"
+                      :class="trackingShowDestinations ? 'bg-[var(--ts-primary)] text-white border-[var(--ts-primary)]' : 'bg-[var(--ts-surface)]/95 text-[var(--ts-text-secondary)] border-[var(--ts-border)]'">
+                      وجهات العملاء
+                    </button>
+                    <button type="button" @click="trackingShowTrail = !trackingShowTrail; syncDriverTrackingTrail()"
+                      class="px-3 py-1.5 rounded-full text-[10.5px] font-bold border shadow-md backdrop-blur-md transition"
+                      :class="trackingShowTrail ? 'bg-[#C39A45] text-white border-[#C39A45]' : 'bg-[var(--ts-surface)]/95 text-[var(--ts-text-secondary)] border-[var(--ts-border)]'">
+                      مسار الحركة
+                    </button>
+                    <button type="button" @click="fitActiveTrackedDrivers()"
+                      class="px-3 py-1.5 rounded-full text-[10.5px] font-bold bg-[var(--ts-surface)]/95 text-[var(--ts-text-primary)] border border-[var(--ts-border)] shadow-md backdrop-blur-md">
+                      النشطون
+                    </button>
+                    <button type="button" @click="toggleTrackingFullscreen()"
+                      class="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--ts-surface)]/95 text-[var(--ts-text-primary)] border border-[var(--ts-border)] shadow-md backdrop-blur-md"
+                      :title="trackingFullscreen ? 'تصغير الخريطة' : 'ملء الشاشة'">
+                      <i :data-lucide="trackingFullscreen ? 'minimize-2' : 'maximize-2'" class="w-4 h-4"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Map Legend -->
+                <div class="absolute bottom-3 start-3 z-[450] hidden sm:flex flex-wrap items-center gap-2 rounded-full bg-[var(--ts-surface)]/92 backdrop-blur-md border border-[var(--ts-border)] px-3 py-1.5 text-[10px] font-bold shadow-md pointer-events-none">
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>مباشر</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#654321]"></span>قيد التوصيل</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>إشارة قديمة</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-stone-400"></span>غير متصل</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-red-600"></span>محظور/وهمي</span>
+                </div>
+
+                <!-- Approximate GPS Warning Badge if selected driver has no GPS -->
+                <div x-show="selectedTrackedDriver() && !selectedTrackedDriver().has_gps"
+                  class="absolute bottom-3 end-3 z-[450] px-3 py-1.5 rounded-full text-[10.5px] font-bold bg-amber-500 text-white shadow-lg">
+                  ⚠ هذا المندوب لم يرسل موقع GPS بعد — يُعرض مركز المحافظة التقريبي
+                </div>
+
+                <div id="driverTrackingMap" class="w-full h-full bg-[var(--ts-surface-secondary)]"></div>
+              </div>
+
+              <!-- Selected Driver Live Telemetry, Trail Replay & Active Orders Inspector -->
+              <div x-show="selectedTrackedDriver()" class="ts-card p-4 space-y-3 text-xs">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-12 h-12 rounded-2xl flex items-center justify-center text-white text-xl shadow shrink-0"
+                      :class="trackingStateColorClass(selectedTrackedDriver()?.tracking_state)"
+                      x-text="trackingVehicleEmoji(selectedTrackedDriver()?.vehicle_type)"></div>
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <h4 class="font-extrabold text-sm text-[var(--ts-text-primary)]" x-text="selectedTrackedDriver()?.full_name"></h4>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold"
+                          :class="trackingStateBadgeClass(selectedTrackedDriver()?.tracking_state)"
+                          x-text="trackingStateLabel(selectedTrackedDriver()?.tracking_state)"></span>
+                        <span x-show="selectedTrackedDriver()?.is_mock_location && selectedTrackedDriver()?.has_gps"
+                          class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-red-600 text-white">⚠ تم اكتشاف موقع وهمي</span>
+                      </div>
+                      <p class="text-[11px] text-[var(--ts-text-secondary)] mt-0.5 flex flex-wrap items-center gap-x-2">
+                        <span class="font-latin font-bold text-[var(--ts-primary)]" x-text="selectedTrackedDriver()?.code || '—'"></span>
+                        <span dir="ltr" class="font-latin" x-text="selectedTrackedDriver()?.phone"></span>
+                        <span x-text="`${selectedTrackedDriver()?.governorate || ''}${selectedTrackedDriver()?.district ? ' • ' + selectedTrackedDriver()?.district : ''}`"></span>
+                        <span x-show="selectedTrackedDriver()?.vehicle_plate" class="font-latin" x-text="`لوحة: ${selectedTrackedDriver()?.vehicle_plate}`"></span>
+                      </p>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <a :href="`tel:${selectedTrackedDriver()?.phone || ''}`"
+                      class="ts-pill-action bg-emerald-500/12 text-emerald-700 border border-emerald-300/70">اتصال</a>
+                    <a :href="supplierWhatsAppUrl(selectedTrackedDriver()?.phone)" target="_blank" rel="noopener noreferrer"
+                      class="ts-pill-action bg-emerald-500/15 text-emerald-700">واتساب</a>
+                    <a x-show="selectedTrackedDriver()?.has_gps"
+                      :href="`https://www.google.com/maps/search/?api=1&query=${selectedTrackedDriver()?.last_lat},${selectedTrackedDriver()?.last_lng}`"
+                      target="_blank" rel="noopener noreferrer"
+                      class="ts-pill-action bg-sky-500/12 text-sky-700 border border-sky-300/70">خرائط Google ↗</a>
+                    <button type="button" @click="openDriverCashboxPage(selectedTrackedDriver())"
+                      class="ts-pill-action bg-[var(--ts-primary-soft)] text-[var(--ts-primary)]">الصندوق</button>
+                    <button type="button" x-show="can('drivers.write')" @click="openDriverBlockModal(selectedTrackedDriver())"
+                      class="ts-pill-action border"
+                      :class="selectedTrackedDriver()?.is_blocked ? 'bg-emerald-500/15 text-emerald-700 border-emerald-300' : 'bg-red-500/10 text-red-700 border-red-300'"
+                      x-text="selectedTrackedDriver()?.is_blocked ? 'فك الحظر' : 'حظر'"></button>
+                  </div>
+                </div>
+
+                <!-- Telemetry Grid -->
+                <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">السرعة اللحظية</p>
+                    <p class="font-latin font-extrabold text-sm text-[var(--ts-primary)]"
+                      x-text="selectedTrackedDriver()?.last_speed_kmh !== null && selectedTrackedDriver()?.last_speed_kmh !== undefined ? `${Number(selectedTrackedDriver().last_speed_kmh).toFixed(1)} كم/س` : '—'"></p>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">دقة الإشارة</p>
+                    <p class="font-latin font-extrabold text-sm"
+                      x-text="selectedTrackedDriver()?.last_accuracy_m !== null && selectedTrackedDriver()?.last_accuracy_m !== undefined ? `±${Math.round(selectedTrackedDriver().last_accuracy_m)} م` : '—'"></p>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">الاتجاه / البطارية</p>
+                    <p class="font-latin font-extrabold text-sm"
+                      x-text="`${selectedTrackedDriver()?.last_heading != null ? Math.round(selectedTrackedDriver().last_heading) + '°' : '—'} • ${selectedTrackedDriver()?.last_battery_pct != null ? selectedTrackedDriver().last_battery_pct + '%' : '—'}`"></p>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">موصّل اليوم</p>
+                    <p class="font-latin font-extrabold text-sm text-emerald-600"
+                      x-text="`${selectedTrackedDriver()?.today_delivered_count ?? 0} طلب`"></p>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">أرباح اليوم</p>
+                    <p class="font-latin font-extrabold text-sm text-[var(--ts-primary)]"
+                      x-text="formatMoney(selectedTrackedDriver()?.today_earnings || 0)"></p>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)] border border-[var(--ts-border)]">
+                    <p class="text-[10px] text-[var(--ts-text-secondary)]">عهدة COD</p>
+                    <p class="font-latin font-extrabold text-sm text-amber-700"
+                      x-text="formatMoney(selectedTrackedDriver()?.cashbox_remaining || 0)"></p>
+                  </div>
+                </div>
+
+                <!-- Route Trail Controls & Playback Bar -->
+                <div class="p-3 rounded-2xl bg-[var(--ts-surface-secondary)]/80 border border-[var(--ts-border)] space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-extrabold text-[11px] text-[var(--ts-text-primary)]">سجل المسار والرحلة:</span>
+                      <template x-for="h in [{v:1,l:'1س'},{v:6,l:'6س'},{v:12,l:'12س'},{v:24,l:'24س'},{v:168,l:'7أيام'}]" :key="h.v">
+                        <button type="button" @click="trackingTrailHours = h.v; loadTrackedDriverTrail(selectedTrackedDriverId)"
+                          class="px-2 py-0.5 rounded-full text-[10px] font-bold border transition"
+                          :class="trackingTrailHours === h.v ? 'bg-[var(--ts-primary)] text-white border-[var(--ts-primary)]' : 'bg-[var(--ts-surface)] text-[var(--ts-text-secondary)] border-[var(--ts-border)]'"
+                          x-text="h.l"></button>
+                      </template>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 text-[10.5px] font-latin font-bold">
+                      <span class="text-[var(--ts-primary)]" x-text="`المسافة: ${trackingTrailStats?.total_distance_km ?? 0} كم`"></span>
+                      <span class="text-sky-700" x-text="`متوسط: ${trackingTrailStats?.avg_speed_kmh ?? 0} كم/س`"></span>
+                      <span class="text-amber-700" x-text="`أقصى: ${trackingTrailStats?.max_speed_kmh ?? 0} كم/س`"></span>
+                      <span class="text-red-700" x-text="`توقفات: ${trackingTrailStats?.stops_count ?? 0}`"></span>
+                      <span class="text-[var(--ts-text-secondary)]" x-text="`نقاط: ${trackingTrailStats?.total_points ?? 0}`"></span>
+                    </div>
+                  </div>
+                  <div x-show="trackingTrailPoints.length >= 2" class="flex items-center gap-2.5">
+                    <button type="button" @click="toggleTrailReplay()"
+                      class="px-3 py-1 rounded-full text-[10.5px] font-extrabold text-white transition shrink-0"
+                      :class="trackingReplayPlaying ? 'bg-amber-600' : 'bg-emerald-600'"
+                      x-text="trackingReplayPlaying ? '⏸ إيقاف' : '▶ إعادة المسار'"></button>
+                    <input type="range" min="0" :max="Math.max(0, trackingTrailPoints.length - 1)"
+                      x-model.number="trackingReplayIndex"
+                      @input="renderReplayPoint()"
+                      class="flex-1 accent-[#654321]">
+                    <span class="font-latin text-[10px] font-bold text-[var(--ts-text-secondary)] shrink-0"
+                      x-text="trackingTrailPoints[trackingReplayIndex] ? formatTrackingTime(trackingTrailPoints[trackingReplayIndex].recorded_at) : ''"></span>
+                  </div>
+                  <div x-show="!trackingTrailLoading && trackingTrailPoints.length === 0"
+                    class="text-[10.5px] text-[var(--ts-text-secondary)]">
+                    لا توجد نقاط مسار مسجّلة خلال هذه المدة — بمجرد تحرك الكابتن مع تفعيل تطبيق الكابتن وGPS سيُرسَم المسار تلقائياً مع كشف التوقفات.
+                  </div>
+                </div>
+
+                <!-- Active Orders Assigned to Selected Driver -->
+                <div x-show="(selectedTrackedDriver()?.active_orders || []).length > 0" class="space-y-1.5">
+                  <p class="font-extrabold text-[11px] text-[var(--ts-text-primary)]">الطلبات النشطة مع الكابتن:</p>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <template x-for="ord in (selectedTrackedDriver()?.active_orders || [])" :key="ord.id">
+                      <div class="p-2.5 rounded-xl bg-[var(--ts-surface-secondary)]/60 border border-[var(--ts-border)] flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-1.5">
+                            <span class="font-latin font-extrabold text-[11.5px] text-[var(--ts-primary)]" x-text="ord.order_number"></span>
+                            <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold"
+                              :class="statusBadge(ord.status)" x-text="statusLabel(ord.status)"></span>
+                          </div>
+                          <p class="text-[10.5px] text-[var(--ts-text-secondary)] truncate" x-text="`${ord.customer_name} • ${ord.city || ''}${ord.district ? ' - ' + ord.district : ''}`"></p>
+                          <p class="text-[10px] font-bold text-emerald-700"
+                            x-show="ord.distance_km !== null && ord.distance_km !== undefined"
+                            x-text="`يبعد ${ord.distance_km} كم • الوصول ~${ord.eta_minutes} دقيقة`"></p>
+                        </div>
+                        <button type="button" @click="openOrderDrawer(ord.id)"
+                          class="ts-pill-action bg-[var(--ts-surface)] border border-[var(--ts-border-strong)] shrink-0">عرض الطلب</button>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -7293,7 +7812,8 @@
               class="md-input">
               <option value="">— اختر موصل طلبات مسجّل (كابتن) —</option>
               <template x-for="d in drivers" :key="d.id">
-                <option :value="d.id" x-text="`${d.full_name}${d.code ? ' (' + d.code + ')' : ''} — ${d.phone}${d.governorate ? ' • ' + d.governorate : ''}`"></option>
+                <option :value="d.id" :disabled="Boolean(d.is_blocked) && deliveryForm.driver_id !== d.id"
+                  x-text="`${d.full_name}${d.code ? ' (' + d.code + ')' : ''} — ${d.phone}${d.governorate ? ' • ' + d.governorate : ''}${d.is_blocked ? ' (محظور)' : ''}`"></option>
               </template>
             </select>
             <label class="md-label">الموصل المسجّل (الكابتن)</label>
@@ -8920,7 +9440,7 @@
             <span class="font-latin font-extrabold" x-text="driverAccountForm.national_id ? '(' + driverAccountForm.national_id + ')' : '(غير مسجل)'"></span>
             ويمكن للكابتن تغييرها من داخل التطبيق.
           </p>
-          <button type="button" x-show="driverAccountForm.national_id"
+          <button type="button" x-show="driverAccountForm.has_app_account && driverAccountForm.national_id"
             @click="resetDriverPasswordToNationalId()" :disabled="savingDriverAccount"
             class="ts-pill-action bg-[var(--ts-surface)] border border-[var(--ts-primary)]/40 text-[var(--ts-primary)]">
             إعادة التعيين برقم الهوية
@@ -8949,6 +9469,53 @@
         <button type="button" @click="showDriverAccountModal = false" class="ts-btn-secondary">إلغاء</button>
         <button type="button" @click="saveDriverAccount()" :disabled="savingDriverAccount" class="ts-btn-primary disabled:opacity-60"
           x-text="savingDriverAccount ? 'جاري الحفظ...' : (driverAccountForm.has_app_account ? 'حفظ التغييرات' : 'إنشاء الحساب')"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Driver Ban / Unban Modal -->
+  <div id="driverBlockModal" x-show="showDriverBlockModal" x-cloak
+    class="fixed inset-0 z-[73] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="ts-card max-w-md w-full p-6 space-y-4 text-xs">
+      <div class="flex justify-between items-center border-b border-[var(--ts-border)] pb-3">
+        <div>
+          <h3 class="text-base font-extrabold"
+            :class="driverBlockForm.is_blocked ? 'text-emerald-700' : 'text-[var(--ts-error)]'"
+            x-text="driverBlockForm.is_blocked ? 'فك حظر كابتن التوصيل' : 'حظر كابتن التوصيل'"></h3>
+          <p class="text-[11px] text-[var(--ts-text-secondary)] mt-0.5"
+            x-text="`${driverBlockForm.full_name || ''} ${driverBlockForm.code ? '(' + driverBlockForm.code + ')' : ''}`"></p>
+        </div>
+        <button type="button" @click="showDriverBlockModal = false"
+          class="w-7 h-7 rounded-full hover:bg-[var(--ts-surface-secondary)] flex items-center justify-center font-bold">✕</button>
+      </div>
+
+      <div x-show="!driverBlockForm.is_blocked" class="space-y-3">
+        <div class="p-3 rounded-[14px] bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/30 text-[var(--ts-error)] font-semibold">
+          سيتم إيقاف دخول الكابتن للتطبيق فوراً، وإنهاء جميع جلساته النشطة، ومنع إسناد أي طلبات جديدة له.
+        </div>
+        <div class="md-field">
+          <textarea rows="3" x-model="driverBlockForm.reason" placeholder=" " class="md-input resize-none"></textarea>
+          <label class="md-label">سبب الحظر (اختياري — سيظهر للكابتن والإدارة)</label>
+        </div>
+      </div>
+
+      <div x-show="driverBlockForm.is_blocked" class="p-3 rounded-[14px] bg-emerald-500/10 border border-emerald-300 text-emerald-800 font-semibold space-y-1">
+        <p>هل تريد فك الحظر عن هذا الكابتن وإعادة تفعيله لإسناد الطلبات وتسجيل الدخول للتطبيق؟</p>
+        <p x-show="driverBlockForm.reason" class="text-[11px] text-[var(--ts-text-secondary)]"
+          x-text="`السبب السابق: ${driverBlockForm.reason}`"></p>
+      </div>
+
+      <div x-show="driverBlockError" x-cloak
+        class="p-3 rounded-[14px] bg-[var(--ts-error-soft)] border border-[var(--ts-error)]/40 text-[var(--ts-error)] font-bold">
+        <span x-text="driverBlockError"></span>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--ts-border)]">
+        <button type="button" @click="showDriverBlockModal = false" class="ts-btn-secondary">إلغاء</button>
+        <button type="button" @click="submitDriverBlock()" :disabled="savingDriverBlock"
+          class="px-5 py-2.5 rounded-full font-extrabold text-white transition disabled:opacity-60"
+          :class="driverBlockForm.is_blocked ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'"
+          x-text="savingDriverBlock ? 'جاري التنفيذ...' : (driverBlockForm.is_blocked ? 'تأكيد فك الحظر' : 'تأكيد الحظر')"></button>
       </div>
     </div>
   </div>

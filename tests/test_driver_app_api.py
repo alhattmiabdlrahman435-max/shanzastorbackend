@@ -58,8 +58,16 @@ def test_token_scope_isolation_and_dashboard_ui_contracts() -> None:
     # Dashboard UI exposes captain account management modal & inline password activation
     root = client.get("/")
     assert root.status_code == 200
-    assert "/static/js/app.js?v=20261220_19" in root.text
+    assert "/static/js/app.js?v=20261221_21" in root.text
     assert 'id="driverAccountModal"' in root.text
+    assert 'id="driverBlockModal"' in root.text
+    assert 'id="driverTrackingSection"' in root.text
+    assert 'id="driverTrackingMap"' in root.text
+    assert "loadDriverTracking(" in root.text
+    assert "openDriverTrackingFor(" in root.text
+    assert "toggleTrailReplay()" in root.text
+    assert "openDriverBlockModal(" in root.text
+    assert "submitDriverBlock()" in root.text
     assert "openDriverAccountModal(" in root.text
     assert "saveDriverAccount()" in root.text
     assert "resetDriverPasswordToNationalId()" in root.text
@@ -437,6 +445,33 @@ def test_national_id_default_password_and_change_flow_e2e() -> None:
         assert raw_drv is not None
         drv_legacy_id = raw_drv["id"]
 
+        # 5a. Block unlinked driver BEFORE first login -> lazy login must be denied (403)
+        blk_leg = client.post(
+            f"/api/drivers/{drv_legacy_id}/block",
+            headers=admin_headers,
+            json={"is_blocked": True, "reason": "مخالفة سياسة التوصيل"},
+        )
+        assert blk_leg.status_code == 200, blk_leg.text
+        assert blk_leg.json()["data"]["is_blocked"] is True
+        assert blk_leg.json()["data"]["is_active"] is False
+
+        denied_leg = client.post(
+            "/api/driver/auth/login",
+            json={"identifier": phone_legacy, "password": nid_legacy},
+        )
+        assert denied_leg.status_code == 403
+        assert "مخالفة سياسة التوصيل" in denied_leg.json()["detail"]
+
+        # 5b. Unblock unlinked driver -> lazy login succeeds!
+        unblk_leg = client.post(
+            f"/api/drivers/{drv_legacy_id}/block",
+            headers=admin_headers,
+            json={"is_blocked": False},
+        )
+        assert unblk_leg.status_code == 200, unblk_leg.text
+        assert unblk_leg.json()["data"]["is_blocked"] is False
+        assert unblk_leg.json()["data"]["is_active"] is True
+
         lazy_login = client.post(
             "/api/driver/auth/login",
             json={"identifier": phone_legacy, "password": nid_legacy},
@@ -445,6 +480,65 @@ def test_national_id_default_password_and_change_flow_e2e() -> None:
         assert lazy_login.json()["driver"]["driver_id"] == drv_legacy_id
         assert lazy_login.json()["driver"]["must_change_password"] is True
         uid_legacy = lazy_login.json()["driver"]["id"]
+        leg_hdrs = {"Authorization": f"Bearer {lazy_login.json()['access_token']}"}
+        leg_refresh = lazy_login.json()["refresh_token"]
+
+        # 5c. Block linked driver -> revokes JWT, refresh token, and blocks order assignment!
+        blk_linked = client.post(
+            f"/api/drivers/{drv_legacy_id}/block",
+            headers=admin_headers,
+            json={"is_blocked": True, "reason": "تأخير متكرر"},
+        )
+        assert blk_linked.status_code == 200, blk_linked.text
+        assert client.get("/api/driver/auth/me", headers=leg_hdrs).status_code == 403
+        assert client.post("/api/driver/auth/refresh", json={"refresh_token": leg_refresh}).status_code == 401
+        login_after_blk = client.post(
+            "/api/driver/auth/login",
+            json={"identifier": phone_legacy, "password": nid_legacy},
+        )
+        assert login_after_blk.status_code == 403
+        assert "تأخير متكرر" in login_after_blk.json()["detail"]
+
+        # Cannot reactivate blocked driver via PUT /api/drivers/{id}
+        bad_react = client.put(
+            f"/api/drivers/{drv_legacy_id}",
+            headers=admin_headers,
+            json={
+                "full_name": f"كابتن قديم {suffix}",
+                "phone": phone_legacy,
+                "national_id": nid_legacy,
+                "is_active": True,
+            },
+        )
+        assert bad_react.status_code == 400
+
+        # Cannot assign order to blocked driver
+        ord_res = client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={
+                "customer_name": "عميل حظر",
+                "customer_phone": "770999888",
+                "governorate": "صنعاء",
+                "address_line1": "شارع الستين",
+                "payment_method": "cash",
+                "items": [{"product_name": "اختبار", "price": 1000, "quantity": 1}],
+            },
+        )
+        assert ord_res.status_code == 200, ord_res.text
+        temp_oid = ord_res.json()["data"]["order_id"]
+        try:
+            bad_assign = client.put(
+                f"/api/orders/{temp_oid}/delivery",
+                headers=admin_headers,
+                json={"driver_id": drv_legacy_id},
+            )
+            assert bad_assign.status_code == 400
+            assert "محظور" in bad_assign.json()["detail"]
+        finally:
+            db.execute("DELETE FROM public.order_status_history WHERE order_id = %s", (temp_oid,))
+            db.execute("DELETE FROM public.order_items WHERE order_id = %s", (temp_oid,))
+            db.execute("DELETE FROM public.orders WHERE id = %s", (temp_oid,))
     finally:
         for did in (drv_auto_id, drv_legacy_id):
             if did:
@@ -454,3 +548,189 @@ def test_national_id_default_password_and_change_flow_e2e() -> None:
                 db.execute("DELETE FROM public.refresh_tokens WHERE user_id = %s", (uid,))
                 db.execute("DELETE FROM public.profiles WHERE id = %s", (uid,))
                 db.execute("DELETE FROM auth.users WHERE id = %s", (uid,))
+
+
+@pytest.mark.skipif(db.mode != "postgres", reason="Requires live PostgreSQL connection")
+def test_driver_live_tracking_and_trail_e2e() -> None:
+    db.ensure_driver_app_schema()
+    admin_headers = _admin_headers()
+    suffix = uuid.uuid4().hex[:6]
+    digits7 = f"{int(suffix, 16) % 9000000 + 1000000}"
+    phone = f"73{digits7}"
+    nid = f"0708{digits7}"
+    driver_id: str | None = None
+    user_id: str | None = None
+    order_id: str | None = None
+
+    try:
+        d_resp = client.post(
+            "/api/drivers",
+            headers=admin_headers,
+            json={
+                "full_name": f"كابتن تتبع {suffix}",
+                "phone": phone,
+                "national_id": nid,
+                "vehicle_type": "car",
+                "vehicle_plate": f"T-{suffix[:4]}",
+                "governorate": "الحديدة",
+                "availability_status": "available",
+                "is_active": True,
+            },
+        )
+        assert d_resp.status_code == 200, d_resp.text
+        driver_id = d_resp.json()["data"]["id"]
+        user_id = d_resp.json()["data"]["user_id"]
+
+        login = client.post("/api/driver/auth/login", json={"identifier": phone, "password": nid})
+        assert login.status_code == 200, login.text
+        drv_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        # Create order with exact destination coords and assign driver
+        ord_res = client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={
+                "customer_name": "عميل تتبع",
+                "customer_phone": "770123456",
+                "governorate": "الحديدة",
+                "district": "الحوك",
+                "address_line1": "شارع صنعاء",
+                "latitude": 14.8020,
+                "longitude": 42.9610,
+                "payment_method": "cash",
+                "items": [{"product_name": "طلب تتبع", "price": 5000, "quantity": 1}],
+            },
+        )
+        assert ord_res.status_code == 200, ord_res.text
+        order_id = ord_res.json()["data"]["order_id"]
+        assert client.put(
+            f"/api/orders/{order_id}/delivery",
+            headers=admin_headers,
+            json={"driver_id": driver_id},
+        ).status_code == 200
+        assert client.put(
+            f"/api/orders/{order_id}/status",
+            headers=admin_headers,
+            json={"status": "confirmed"},
+        ).status_code == 200
+        assert client.put(
+            f"/api/orders/{order_id}/status",
+            headers=admin_headers,
+            json={"status": "processing"},
+        ).status_code == 200
+        assert client.put(
+            f"/api/orders/{order_id}/status",
+            headers=admin_headers,
+            json={"status": "shipped"},
+        ).status_code == 200
+
+        # Push initial real telemetry + mock alert ping from driver app
+        loc1 = client.put(
+            "/api/driver/profile/location",
+            headers=drv_headers,
+            json={
+                "latitude": 14.7978,
+                "longitude": 42.9545,
+                "speed_kmh": 32.5,
+                "heading": 120.0,
+                "accuracy_m": 8.0,
+                "battery_pct": 84,
+                "is_mock": False,
+                "order_id": order_id,
+            },
+        )
+        assert loc1.status_code == 200, loc1.text
+        assert loc1.json()["logged"] is True
+
+        # Stationary duplicate within 25s & 12m must be throttled
+        loc_dup = client.put(
+            "/api/driver/profile/location",
+            headers=drv_headers,
+            json={
+                "latitude": 14.79781,
+                "longitude": 42.95451,
+                "speed_kmh": 0.0,
+                "is_mock": False,
+                "order_id": order_id,
+            },
+        )
+        assert loc_dup.status_code == 200
+        assert loc_dup.json()["logged"] is False
+
+        # Significant move + mock GPS flag should log and trigger alert
+        loc2 = client.put(
+            "/api/driver/profile/location",
+            headers=drv_headers,
+            json={
+                "latitude": 14.8005,
+                "longitude": 42.9585,
+                "speed_kmh": 41.0,
+                "heading": 48.0,
+                "accuracy_m": 6.0,
+                "battery_pct": 82,
+                "is_mock": True,
+                "order_id": order_id,
+            },
+        )
+        assert loc2.status_code == 200
+        assert loc2.json()["logged"] is True
+
+        # Seed an earlier stop cluster (2 points, 5 min apart within 10m) to verify stop detection
+        db.execute(
+            """
+            INSERT INTO public.driver_location_logs (driver_id, latitude, longitude, speed_kmh, recorded_at)
+            VALUES
+              (%s, 14.7900, 42.9500, 0, NOW() - INTERVAL '40 minutes'),
+              (%s, 14.79005, 42.95005, 0, NOW() - INTERVAL '35 minutes')
+            """,
+            (driver_id, driver_id),
+        )
+
+        # Driver token must be rejected from admin tracking endpoints
+        assert client.get("/api/drivers/tracking/live", headers=drv_headers).status_code == 403
+        assert client.get(f"/api/drivers/tracking/{driver_id}/trail", headers=drv_headers).status_code == 403
+
+        # Admin live tracking endpoint returns distance, ETA, live state, and mock alert
+        live = client.get(
+            f"/api/drivers/tracking/live?search={suffix}",
+            headers=admin_headers,
+        )
+        assert live.status_code == 200, live.text
+        live_body = live.json()
+        assert live_body["summary"]["mock_location_alerts"] >= 1
+        assert len(live_body["data"]) == 1
+        item = live_body["data"][0]
+        assert item["tracking_state"] == "live"
+        assert item["has_gps"] is True
+        assert item["is_mock_location"] is True
+        assert item["last_battery_pct"] == 82
+        assert item["out_for_delivery_count"] == 1
+        assert item["next_order"]["order_number"] is not None
+        assert item["next_order"]["distance_km"] is not None
+        assert item["next_order"]["eta_minutes"] >= 1
+
+        # Trail endpoint computes distance, speed stats, and detects the 5-min stop
+        trail = client.get(
+            f"/api/drivers/tracking/{driver_id}/trail?hours=2",
+            headers=admin_headers,
+        )
+        assert trail.status_code == 200, trail.text
+        t_body = trail.json()
+        assert t_body["stats"]["total_points"] == 4
+        assert t_body["stats"]["total_distance_km"] > 0.5
+        assert t_body["stats"]["max_speed_kmh"] == 41.0
+        assert t_body["stats"]["mock_points_count"] == 1
+        assert t_body["stats"]["stops_count"] >= 1
+        assert t_body["stops"][0]["duration_minutes"] >= 4.9
+    finally:
+        if order_id:
+            db.execute("DELETE FROM public.order_status_history WHERE order_id = %s", (order_id,))
+            db.execute("DELETE FROM public.order_items WHERE order_id = %s", (order_id,))
+            db.execute("DELETE FROM public.orders WHERE id = %s", (order_id,))
+        if driver_id:
+            db.execute("DELETE FROM public.driver_location_logs WHERE driver_id = %s", (driver_id,))
+            db.execute("DELETE FROM public.delivery_drivers WHERE id = %s", (driver_id,))
+        if user_id:
+            db.execute("DELETE FROM public.refresh_tokens WHERE user_id = %s", (user_id,))
+            db.execute("DELETE FROM public.profiles WHERE id = %s", (user_id,))
+            db.execute("DELETE FROM auth.users WHERE id = %s", (user_id,))

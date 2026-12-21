@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import math
 import re
 from typing import Any, Optional
 import uuid
@@ -96,6 +97,11 @@ class DriverAccountPayload(BaseModel):
     password: Optional[str] = Field(default=None, min_length=6)
     use_national_id_as_password: bool = Field(default=False)
     is_blocked: Optional[bool] = None
+
+
+class DriverBlockPayload(BaseModel):
+    is_blocked: bool
+    reason: Optional[str] = Field(default=None, max_length=300)
 
 
 def _clean_text(val: Optional[str]) -> Optional[str]:
@@ -427,6 +433,536 @@ def list_all_driver_settlements(
     return {"success": True, "data": serialize_rows(rows)}
 
 
+# ==================== LIVE FLEET TRACKING & ROUTE TRAIL ====================
+
+
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _safe_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        n = float(val)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _compute_tracking_state(
+    *,
+    is_blocked: bool,
+    is_active: bool,
+    availability_status: str,
+    last_lat: float | None,
+    last_lng: float | None,
+    seconds_since_ping: float | None,
+) -> str:
+    if is_blocked:
+        return "blocked"
+    if not is_active:
+        return "offline"
+    if last_lat is None or last_lng is None or seconds_since_ping is None:
+        return "offline" if availability_status == "offline" else "no_gps"
+    if seconds_since_ping <= 180:
+        return "live"
+    if seconds_since_ping <= 900:
+        return "recent"
+    if availability_status == "offline":
+        return "offline"
+    return "stale"
+
+
+@router.get("/tracking/live")
+def get_live_fleet_tracking(
+    search: Optional[str] = None,
+    state: Optional[str] = Query(default="all"),
+    governorate: Optional[str] = None,
+    vehicle_type: Optional[str] = None,
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
+) -> dict[str, Any]:
+    db.ensure_driver_app_schema()
+    now_utc = datetime.now(timezone.utc)
+    cod_expr = _effective_order_cod_sql("o")
+
+    driver_rows = db.query(
+        """
+        WITH today_stats AS (
+          SELECT
+            o.driver_id,
+            COUNT(*) FILTER (
+              WHERE o.status = 'delivered'
+                AND (COALESCE(o.delivered_at, o.updated_at) AT TIME ZONE 'Asia/Aden')::date
+                    = (NOW() AT TIME ZONE 'Asia/Aden')::date
+            )::int AS today_delivered_count,
+            COALESCE(SUM(o.driver_delivery_fee) FILTER (
+              WHERE o.status = 'delivered'
+                AND (COALESCE(o.delivered_at, o.updated_at) AT TIME ZONE 'Asia/Aden')::date
+                    = (NOW() AT TIME ZONE 'Asia/Aden')::date
+            ), 0)::numeric(12,2) AS today_earnings,
+            COUNT(*) FILTER (WHERE o.status IN ('pending', 'confirmed', 'processing', 'shipped'))::int AS active_orders_count,
+            COUNT(*) FILTER (WHERE o.status = 'shipped')::int AS out_for_delivery_count
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL
+          GROUP BY o.driver_id
+        ),
+        cashbox_in AS (
+          SELECT
+            o.driver_id,
+            COALESCE(SUM(CASE WHEN o.payment_method = 'cash' THEN COALESCE(NULLIF(o.cod_amount, 0), o.total, 0) ELSE 0 END), 0)::numeric(12,2) AS lifetime_cod_in
+          FROM public.orders o
+          WHERE o.driver_id IS NOT NULL AND o.status = 'delivered'
+          GROUP BY o.driver_id
+        ),
+        tx_out AS (
+          SELECT
+            t.driver_id,
+            COALESCE(SUM(t.cash_from_driver), 0)::numeric(12,2) AS paid_by_driver,
+            COALESCE(SUM(t.earnings_offset), 0)::numeric(12,2) AS offset_amt
+          FROM public.driver_cashbox_transactions t
+          WHERE COALESCE(t.is_voided, false) = false
+          GROUP BY t.driver_id
+        ),
+        log_counts AS (
+          SELECT
+            l.driver_id,
+            COUNT(*)::int AS points_24h
+          FROM public.driver_location_logs l
+          WHERE l.recorded_at >= NOW() - INTERVAL '24 hours'
+          GROUP BY l.driver_id
+        )
+        SELECT
+          d.id::text AS id,
+          d.code,
+          d.full_name,
+          d.phone,
+          d.vehicle_type,
+          d.vehicle_plate,
+          d.governorate,
+          d.district,
+          d.address,
+          d.availability_status,
+          d.is_active,
+          COALESCE(d.is_blocked, false) AS is_blocked,
+          d.blocked_reason,
+          (d.user_id IS NOT NULL) AS has_app_account,
+          d.last_lat,
+          d.last_lng,
+          d.last_speed_kmh,
+          d.last_heading,
+          d.last_accuracy_m,
+          d.last_battery_pct,
+          COALESCE(d.is_mock_location, false) AS is_mock_location,
+          d.last_location_at,
+          COALESCE(ts.today_delivered_count, 0)::int AS today_delivered_count,
+          COALESCE(ts.today_earnings, 0)::numeric(12,2) AS today_earnings,
+          COALESCE(ts.active_orders_count, 0)::int AS active_orders_count,
+          COALESCE(ts.out_for_delivery_count, 0)::int AS out_for_delivery_count,
+          GREATEST(0, COALESCE(ci.lifetime_cod_in, 0) - COALESCE(tx.paid_by_driver, 0) - COALESCE(tx.offset_amt, 0))::numeric(12,2) AS cashbox_remaining,
+          COALESCE(lc.points_24h, 0)::int AS points_24h
+        FROM public.delivery_drivers d
+        LEFT JOIN today_stats ts ON ts.driver_id = d.id
+        LEFT JOIN cashbox_in ci ON ci.driver_id = d.id
+        LEFT JOIN tx_out tx ON tx.driver_id = d.id
+        LEFT JOIN log_counts lc ON lc.driver_id = d.id
+        ORDER BY d.is_blocked ASC, d.is_active DESC, d.last_location_at DESC NULLS LAST, d.full_name ASC
+        """,
+        actor_id=staff.id,
+    )
+
+    active_order_rows = db.query(
+        f"""
+        SELECT
+          o.id::text AS id,
+          o.order_number,
+          o.driver_id::text AS driver_id,
+          o.status,
+          o.payment_method,
+          o.total,
+          {cod_expr}::numeric(12,2) AS cod_amount_due,
+          o.driver_delivery_fee,
+          o.shipping_address,
+          o.created_at,
+          o.updated_at,
+          pr.full_name AS profile_name,
+          pr.phone AS profile_phone,
+          ad.city AS addr_city,
+          ad.state AS addr_state,
+          ad.address_line1 AS addr_line1,
+          ad.latitude AS addr_latitude,
+          ad.longitude AS addr_longitude
+        FROM public.orders o
+        LEFT JOIN public.profiles pr ON pr.id = o.user_id
+        LEFT JOIN public.addresses ad ON ad.id = o.address_id
+        WHERE o.driver_id IS NOT NULL
+          AND o.status IN ('pending', 'confirmed', 'processing', 'shipped')
+        ORDER BY
+          CASE o.status WHEN 'shipped' THEN 0 WHEN 'processing' THEN 1 WHEN 'confirmed' THEN 2 ELSE 3 END,
+          o.updated_at DESC
+        """,
+        actor_id=staff.id,
+    )
+
+    orders_by_driver: dict[str, list[dict[str, Any]]] = {}
+    for raw_ord in active_order_rows:
+        o = serialize_row(raw_ord) or {}
+        did = str(o.get("driver_id") or "")
+        addr = dict(o.get("shipping_address") or {})
+        dest_lat = _safe_float(addr.get("latitude") if addr.get("latitude") is not None else o.get("addr_latitude"))
+        dest_lng = _safe_float(addr.get("longitude") if addr.get("longitude") is not None else o.get("addr_longitude"))
+        if dest_lat == 0 and dest_lng == 0:
+            dest_lat = None
+            dest_lng = None
+        orders_by_driver.setdefault(did, []).append(
+            {
+                "id": o["id"],
+                "order_number": o.get("order_number"),
+                "status": o.get("status"),
+                "payment_method": o.get("payment_method"),
+                "total": float(o.get("total") or 0),
+                "cod_amount_due": float(o.get("cod_amount_due") or 0),
+                "driver_delivery_fee": float(o.get("driver_delivery_fee") or 0),
+                "customer_name": addr.get("full_name") or o.get("profile_name") or "عميل",
+                "customer_phone": addr.get("phone") or o.get("profile_phone") or "",
+                "city": addr.get("city") or o.get("addr_city") or "",
+                "district": addr.get("state") or o.get("addr_state") or "",
+                "address_line1": addr.get("address_line1") or o.get("addr_line1") or "",
+                "dest_lat": dest_lat,
+                "dest_lng": dest_lng,
+                "created_at": o.get("created_at"),
+                "updated_at": o.get("updated_at"),
+            }
+        )
+
+    all_items: list[dict[str, Any]] = []
+    for raw_d in driver_rows:
+        d = serialize_row(raw_d) or {}
+        did = str(d["id"])
+        lat = _safe_float(d.get("last_lat"))
+        lng = _safe_float(d.get("last_lng"))
+        if lat == 0 and lng == 0:
+            lat = None
+            lng = None
+        loc_at = raw_d.get("last_location_at")
+        seconds_since: float | None = None
+        if isinstance(loc_at, datetime):
+            dt_aware = loc_at if loc_at.tzinfo else loc_at.replace(tzinfo=timezone.utc)
+            seconds_since = max(0.0, round((now_utc - dt_aware).total_seconds(), 1))
+
+        avail = str(d.get("availability_status") or "offline").lower()
+        is_blocked = bool(d.get("is_blocked"))
+        is_active = bool(d.get("is_active"))
+        tracking_state = _compute_tracking_state(
+            is_blocked=is_blocked,
+            is_active=is_active,
+            availability_status=avail,
+            last_lat=lat,
+            last_lng=lng,
+            seconds_since_ping=seconds_since,
+        )
+
+        drv_orders = orders_by_driver.get(did, [])[:10]
+        speed_kmh = _safe_float(d.get("last_speed_kmh"))
+        for ao in drv_orders:
+            if lat is not None and lng is not None and ao["dest_lat"] is not None and ao["dest_lng"] is not None:
+                dist_km = round(_haversine_km(lat, lng, ao["dest_lat"], ao["dest_lng"]), 2)
+                ao["distance_km"] = dist_km
+                # Use realistic urban speed fallback (28 km/h) when stationary/unknown
+                eff_speed = speed_kmh if (speed_kmh is not None and speed_kmh >= 8) else 28.0
+                ao["eta_minutes"] = max(1, int(round((dist_km * 1.25 / eff_speed) * 60)))
+            else:
+                ao["distance_km"] = None
+                ao["eta_minutes"] = None
+
+        next_order = next((ao for ao in drv_orders if ao["status"] == "shipped"), None) or (drv_orders[0] if drv_orders else None)
+
+        all_items.append(
+            {
+                "id": did,
+                "code": d.get("code"),
+                "full_name": d.get("full_name"),
+                "phone": d.get("phone"),
+                "vehicle_type": d.get("vehicle_type") or "motorcycle",
+                "vehicle_plate": d.get("vehicle_plate"),
+                "governorate": d.get("governorate"),
+                "district": d.get("district"),
+                "address": d.get("address"),
+                "availability_status": avail,
+                "is_active": is_active,
+                "is_blocked": is_blocked,
+                "blocked_reason": d.get("blocked_reason"),
+                "has_app_account": bool(d.get("has_app_account")),
+                "tracking_state": tracking_state,
+                "last_lat": lat,
+                "last_lng": lng,
+                "has_gps": lat is not None and lng is not None,
+                "last_speed_kmh": speed_kmh,
+                "last_heading": _safe_float(d.get("last_heading")),
+                "last_accuracy_m": _safe_float(d.get("last_accuracy_m")),
+                "last_battery_pct": d.get("last_battery_pct"),
+                "is_mock_location": bool(d.get("is_mock_location")),
+                "last_location_at": d.get("last_location_at"),
+                "seconds_since_ping": seconds_since,
+                "today_delivered_count": int(d.get("today_delivered_count") or 0),
+                "today_earnings": float(d.get("today_earnings") or 0),
+                "active_orders_count": int(d.get("active_orders_count") or 0),
+                "out_for_delivery_count": int(d.get("out_for_delivery_count") or 0),
+                "cashbox_remaining": float(d.get("cashbox_remaining") or 0),
+                "points_24h": int(d.get("points_24h") or 0),
+                "active_orders": drv_orders,
+                "next_order": next_order,
+            }
+        )
+
+    # Global fleet summary across all drivers before UI search/filter
+    summary = {
+        "total_drivers": len(all_items),
+        "live_now": sum(1 for x in all_items if x["tracking_state"] in ("live", "recent")),
+        "strict_live": sum(1 for x in all_items if x["tracking_state"] == "live"),
+        "on_delivery": sum(1 for x in all_items if x["out_for_delivery_count"] > 0 and not x["is_blocked"]),
+        "available_online": sum(
+            1
+            for x in all_items
+            if not x["is_blocked"] and x["is_active"] and x["availability_status"] == "available"
+        ),
+        "stale_signal": sum(1 for x in all_items if x["tracking_state"] == "stale"),
+        "offline_or_no_gps": sum(1 for x in all_items if x["tracking_state"] in ("offline", "no_gps")),
+        "with_gps": sum(1 for x in all_items if x["has_gps"]),
+        "blocked_drivers": sum(1 for x in all_items if x["is_blocked"]),
+        "mock_location_alerts": sum(1 for x in all_items if x["is_mock_location"] and x["has_gps"]),
+        "total_active_orders": sum(x["active_orders_count"] for x in all_items),
+        "server_time": now_utc.isoformat(),
+    }
+
+    # Apply filters for list response
+    q = (search or "").strip().lower()
+    st_filter = (state or "all").strip().lower()
+    gov_filter = (governorate or "").strip()
+    veh_filter = (vehicle_type or "").strip().lower()
+
+    filtered = []
+    for item in all_items:
+        if q:
+            ord_nums = " ".join(str(o.get("order_number") or "") for o in item["active_orders"])
+            hay = " ".join(
+                str(x or "")
+                for x in (
+                    item["full_name"],
+                    item["phone"],
+                    item["code"],
+                    item["vehicle_plate"],
+                    item["governorate"],
+                    item["district"],
+                    ord_nums,
+                )
+            ).lower()
+            if q not in hay:
+                continue
+        if gov_filter and (item["governorate"] or "") != gov_filter:
+            continue
+        if veh_filter and (item["vehicle_type"] or "") != veh_filter:
+            continue
+        if st_filter == "live" and item["tracking_state"] not in ("live", "recent"):
+            continue
+        elif st_filter == "on_delivery" and item["out_for_delivery_count"] == 0 and item["active_orders_count"] == 0:
+            continue
+        elif st_filter == "available" and not (
+            not item["is_blocked"] and item["is_active"] and item["availability_status"] == "available"
+        ):
+            continue
+        elif st_filter == "stale" and item["tracking_state"] != "stale":
+            continue
+        elif st_filter == "no_gps" and item["has_gps"]:
+            continue
+        elif st_filter == "offline" and item["tracking_state"] != "offline":
+            continue
+        elif st_filter == "blocked" and not item["is_blocked"]:
+            continue
+        elif st_filter == "mock" and not (item["is_mock_location"] and item["has_gps"]):
+            continue
+        filtered.append(item)
+
+    # Sort: live first, then active orders, then recent ping
+    state_rank = {"live": 0, "recent": 1, "stale": 2, "no_gps": 3, "offline": 4, "blocked": 5}
+    filtered.sort(
+        key=lambda x: (
+            state_rank.get(x["tracking_state"], 9),
+            -x["out_for_delivery_count"],
+            -x["active_orders_count"],
+            x["seconds_since_ping"] if x["seconds_since_ping"] is not None else 1e12,
+        )
+    )
+
+    return {"success": True, "data": filtered, "summary": summary}
+
+
+@router.get("/tracking/{driver_id}/trail")
+def get_driver_tracking_trail(
+    driver_id: str,
+    hours: int = Query(default=12, ge=1, le=168),
+    date_str: Optional[str] = Query(default=None, alias="date"),
+    limit: int = Query(default=600, ge=10, le=1500),
+    staff: StaffPrincipal = Depends(require_any_permission("drivers.read", "driver_cashboxes.read")),
+) -> dict[str, Any]:
+    if not _UUID_RE.match((driver_id or "").strip()):
+        raise HTTPException(status_code=400, detail="معرّف المندوب غير صالح")
+    db.ensure_driver_app_schema()
+    driver_row = db.query_one(
+        """
+        SELECT id::text, code, full_name, last_lat, last_lng, last_location_at
+        FROM public.delivery_drivers
+        WHERE id = %s
+        LIMIT 1
+        """,
+        (driver_id.strip(),),
+        actor_id=staff.id,
+    )
+    if not driver_row:
+        raise HTTPException(status_code=404, detail="المندوب غير موجود")
+
+    conds = ["driver_id = %s"]
+    params: list[Any] = [driver_id.strip()]
+    if date_str and date_str.strip():
+        try:
+            target_day = date.fromisoformat(date_str.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="صيغة التاريخ غير صالحة (YYYY-MM-DD)") from exc
+        conds.append("(recorded_at AT TIME ZONE 'Asia/Aden')::date = %s")
+        params.append(target_day)
+    else:
+        conds.append("recorded_at >= NOW() - make_interval(hours => %s)")
+        params.append(hours)
+
+    rows = db.query(
+        f"""
+        SELECT
+          id,
+          order_id::text AS order_id,
+          latitude,
+          longitude,
+          speed_kmh,
+          heading,
+          accuracy_m,
+          battery_pct,
+          is_mock,
+          availability_status,
+          recorded_at
+        FROM public.driver_location_logs
+        WHERE {' AND '.join(conds)}
+        ORDER BY recorded_at DESC
+        LIMIT %s
+        """,
+        (*params, limit),
+        actor_id=staff.id,
+    )
+    rows.reverse()  # chronological ascending
+
+    points: list[dict[str, Any]] = []
+    total_distance_km = 0.0
+    speeds: list[float] = []
+    mock_count = 0
+
+    stop_points: list[dict[str, Any]] = []
+    stop_anchor: dict[str, Any] | None = None
+    stop_last_dt: datetime | None = None
+
+    prev_lat: float | None = None
+    prev_lng: float | None = None
+
+    for r in rows:
+        lat = float(r["latitude"])
+        lng = float(r["longitude"])
+        dt: datetime = r["recorded_at"]
+        dt_aware = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        spd = _safe_float(r.get("speed_kmh"))
+        if spd is not None and spd > 0:
+            speeds.append(spd)
+        if r.get("is_mock"):
+            mock_count += 1
+
+        if prev_lat is not None and prev_lng is not None:
+            seg_km = _haversine_km(prev_lat, prev_lng, lat, lng)
+            if 0.005 <= seg_km <= 20.0:
+                total_distance_km += seg_km
+        prev_lat, prev_lng = lat, lng
+
+        # Stop detection: points staying within 45m for >= 3 minutes
+        if stop_anchor is None:
+            stop_anchor = {"lat": lat, "lng": lng, "started_at": dt_aware}
+            stop_last_dt = dt_aware
+        else:
+            anchor_dist_m = _haversine_km(stop_anchor["lat"], stop_anchor["lng"], lat, lng) * 1000.0
+            if anchor_dist_m <= 45.0:
+                stop_last_dt = dt_aware
+            else:
+                dur_min = (stop_last_dt - stop_anchor["started_at"]).total_seconds() / 60.0 if stop_last_dt else 0.0
+                if dur_min >= 3.0:
+                    stop_points.append(
+                        {
+                            "latitude": round(stop_anchor["lat"], 6),
+                            "longitude": round(stop_anchor["lng"], 6),
+                            "started_at": stop_anchor["started_at"].isoformat(),
+                            "ended_at": stop_last_dt.isoformat() if stop_last_dt else None,
+                            "duration_minutes": round(dur_min, 1),
+                        }
+                    )
+                stop_anchor = {"lat": lat, "lng": lng, "started_at": dt_aware}
+                stop_last_dt = dt_aware
+
+        points.append(
+            {
+                "id": int(r["id"]),
+                "order_id": r.get("order_id"),
+                "latitude": lat,
+                "longitude": lng,
+                "speed_kmh": spd,
+                "heading": _safe_float(r.get("heading")),
+                "accuracy_m": _safe_float(r.get("accuracy_m")),
+                "battery_pct": r.get("battery_pct"),
+                "is_mock": bool(r.get("is_mock")),
+                "availability_status": r.get("availability_status"),
+                "recorded_at": dt_aware.isoformat(),
+            }
+        )
+
+    if stop_anchor is not None and stop_last_dt is not None:
+        dur_min = (stop_last_dt - stop_anchor["started_at"]).total_seconds() / 60.0
+        if dur_min >= 3.0:
+            stop_points.append(
+                {
+                    "latitude": round(stop_anchor["lat"], 6),
+                    "longitude": round(stop_anchor["lng"], 6),
+                    "started_at": stop_anchor["started_at"].isoformat(),
+                    "ended_at": stop_last_dt.isoformat(),
+                    "duration_minutes": round(dur_min, 1),
+                }
+            )
+
+    return {
+        "success": True,
+        "driver": serialize_row(driver_row),
+        "points": points,
+        "stats": {
+            "total_points": len(points),
+            "total_distance_km": round(total_distance_km, 2),
+            "avg_speed_kmh": round(sum(speeds) / len(speeds), 1) if speeds else 0.0,
+            "max_speed_kmh": round(max(speeds), 1) if speeds else 0.0,
+            "stops_count": len(stop_points),
+            "mock_points_count": mock_count,
+            "first_ping_at": points[0]["recorded_at"] if points else None,
+            "last_ping_at": points[-1]["recorded_at"] if points else None,
+        },
+        "stops": stop_points,
+    }
+
+
 # ==================== DRIVERS LIST & EXECUTIVE KPI SUMMARY ====================
 @router.get("")
 def list_drivers(
@@ -588,7 +1124,8 @@ def list_drivers(
     items = serialize_rows(rows)
     summary = {
         "total_drivers": len(items),
-        "active_drivers": sum(1 for r in items if r.get("is_active")),
+        "active_drivers": sum(1 for r in items if r.get("is_active") and not r.get("is_blocked")),
+        "blocked_drivers": sum(1 for r in items if r.get("is_blocked")),
         "delivered_orders_count": sum(int(r.get("delivered_orders_count") or 0) for r in items),
         "active_orders_count": sum(int(r.get("active_orders_count") or 0) for r in items),
         "total_shipping_fees": round(sum(float(r.get("total_shipping_fees") or 0) for r in items), 2),
@@ -680,8 +1217,20 @@ def update_driver(
     payload: DriverPayload,
     staff: StaffPrincipal = Depends(require_permission("drivers.write")),
 ) -> dict:
-    db.ensure_drivers_schema()
+    db.ensure_driver_app_schema()
     clean = _validate_driver_payload(payload)
+    existing_drv = db.query_one(
+        "SELECT COALESCE(is_blocked, false) AS is_blocked FROM public.delivery_drivers WHERE id = %s",
+        (driver_id,),
+        actor_id=staff.id,
+    )
+    if not existing_drv:
+        raise HTTPException(status_code=404, detail="الموصل غير موجود")
+    if existing_drv.get("is_blocked") and clean["is_active"]:
+        raise HTTPException(
+            status_code=400,
+            detail="هذا الكابتن محظور حالياً؛ يرجى فك الحظر عنه أولاً قبل إعادة تفعيله",
+        )
     row = db.query_one(
         """
         UPDATE public.delivery_drivers
@@ -793,6 +1342,104 @@ def delete_driver(
         raise HTTPException(status_code=404, detail="الموصل غير موجود")
     db.audit(staff.id, "driver.deleted", "delivery_driver", driver_id, old_data=deleted)
     return {"success": True, "id": driver_id}
+
+
+# ==================== DRIVER BAN / BLOCK & UNBLOCK ====================
+@router.post("/{driver_id}/block")
+def block_or_unblock_driver(
+    driver_id: str,
+    payload: DriverBlockPayload,
+    staff: StaffPrincipal = Depends(require_permission("drivers.write")),
+) -> dict:
+    """Ban or unban a delivery captain — works even without a linked app account.
+
+    Blocking immediately marks the driver inactive & offline, prevents new order assignment,
+    blocks linked profile login, revokes active refresh tokens, and deactivates push tokens.
+    """
+    db.ensure_driver_app_schema()
+    clean_reason = (payload.reason or "").strip() or None
+
+    with db.transaction(actor_id=staff.id) as conn:
+        driver = conn.execute(
+            "SELECT * FROM public.delivery_drivers WHERE id = %s FOR UPDATE",
+            (driver_id,),
+        ).fetchone()
+        if not driver:
+            raise HTTPException(status_code=404, detail="الموصل غير موجود")
+
+        if payload.is_blocked:
+            updated = conn.execute(
+                """
+                UPDATE public.delivery_drivers
+                SET
+                  is_blocked = true,
+                  is_active = false,
+                  availability_status = 'offline',
+                  blocked_reason = %s,
+                  blocked_at = NOW(),
+                  blocked_by = %s,
+                  updated_at = NOW()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (clean_reason, staff.id, driver_id),
+            ).fetchone()
+            if driver.get("user_id"):
+                uid = driver["user_id"]
+                conn.execute(
+                    """
+                    UPDATE public.profiles
+                    SET is_blocked = true, blocked_reason = %s, updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (clean_reason, uid),
+                )
+                conn.execute(
+                    "UPDATE public.refresh_tokens SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
+                    (uid,),
+                )
+                conn.execute(
+                    "UPDATE public.device_tokens SET is_active = false WHERE user_id = %s",
+                    (uid,),
+                )
+            action = "driver.blocked"
+        else:
+            updated = conn.execute(
+                """
+                UPDATE public.delivery_drivers
+                SET
+                  is_blocked = false,
+                  is_active = true,
+                  blocked_reason = NULL,
+                  blocked_at = NULL,
+                  blocked_by = NULL,
+                  updated_at = NOW()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (driver_id,),
+            ).fetchone()
+            if driver.get("user_id"):
+                conn.execute(
+                    """
+                    UPDATE public.profiles
+                    SET is_blocked = false, blocked_reason = NULL, updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (driver["user_id"],),
+                )
+            action = "driver.unblocked"
+
+    out = serialize_row(updated) or {}
+    out["account_blocked"] = bool(payload.is_blocked)
+    db.audit(
+        staff.id,
+        action,
+        "delivery_driver",
+        driver_id,
+        new_data={"is_blocked": payload.is_blocked, "blocked_reason": clean_reason},
+    )
+    return {"success": True, "data": out}
 
 
 # ==================== DRIVER APP LOGIN ACCOUNT PROVISIONING ====================
@@ -1035,9 +1682,37 @@ def provision_or_update_driver_account(
                     "UPDATE public.profiles SET is_blocked = %s, updated_at = NOW() WHERE id = %s",
                     (bool(payload.is_blocked), target_uid),
                 )
+                conn.execute(
+                    """
+                    UPDATE public.delivery_drivers
+                    SET
+                      is_blocked = %s,
+                      is_active = CASE WHEN %s THEN false ELSE true END,
+                      availability_status = CASE WHEN %s THEN 'offline' ELSE availability_status END,
+                      blocked_at = CASE WHEN %s THEN COALESCE(blocked_at, NOW()) ELSE NULL END,
+                      blocked_by = CASE WHEN %s THEN %s::uuid ELSE NULL END,
+                      blocked_reason = CASE WHEN %s THEN blocked_reason ELSE NULL END,
+                      updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (
+                        bool(payload.is_blocked),
+                        bool(payload.is_blocked),
+                        bool(payload.is_blocked),
+                        bool(payload.is_blocked),
+                        bool(payload.is_blocked),
+                        staff.id,
+                        bool(payload.is_blocked),
+                        driver_id,
+                    ),
+                )
                 if payload.is_blocked:
                     conn.execute(
                         "UPDATE public.refresh_tokens SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
+                        (target_uid,),
+                    )
+                    conn.execute(
+                        "UPDATE public.device_tokens SET is_active = false WHERE user_id = %s",
                         (target_uid,),
                     )
 

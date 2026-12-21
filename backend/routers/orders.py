@@ -570,12 +570,16 @@ def update_order_delivery(
         raw_did = (payload.driver_id or "").strip()
         if raw_did:
             driver_row = db.query_one(
-                "SELECT id, full_name, phone, commission_mode, commission_value FROM public.delivery_drivers WHERE id = %s",
+                "SELECT id, full_name, phone, commission_mode, commission_value, COALESCE(is_blocked, false) AS is_blocked, blocked_reason FROM public.delivery_drivers WHERE id = %s",
                 (raw_did,),
                 actor_id=staff.id,
             )
             if not driver_row:
                 raise HTTPException(status_code=404, detail="الموصل المحدد غير موجود")
+            if driver_row.get("is_blocked") and str(existing.get("driver_id") or "") != str(driver_row["id"]):
+                reason = (driver_row.get("blocked_reason") or "").strip()
+                detail = f"لا يمكن إسناد الطلب لهذا الكابتن لأنه محظور حالياً: {reason}" if reason else "لا يمكن إسناد الطلب لهذا الكابتن لأنه محظور حالياً"
+                raise HTTPException(status_code=400, detail=detail)
             new_driver_id = driver_row["id"]
             if not (driver_name and driver_name.strip()):
                 driver_name = driver_row["full_name"]

@@ -254,6 +254,36 @@ function shanzaApp() {
     driversGovernorateFilter: '',
     driversFromDate: '',
     driversToDate: '',
+    // Live Fleet Tracking State
+    trackingDrivers: [],
+    trackingSummary: {},
+    trackingLoading: false,
+    trackingSearch: '',
+    trackingStateFilter: 'all',
+    trackingGovernorate: '',
+    trackingRefreshSec: 10,
+    trackingLastUpdated: '',
+    trackingMapLayer: 'street',
+    trackingShowDestinations: true,
+    trackingShowTrail: true,
+    trackingFullscreen: false,
+    selectedTrackedDriverId: '',
+    trackingTrailHours: 12,
+    trackingTrailPoints: [],
+    trackingTrailStops: [],
+    trackingTrailStats: {},
+    trackingTrailLoading: false,
+    trackingReplayPlaying: false,
+    trackingReplayIndex: 0,
+    _trackingPollTimer: null,
+    _trackingReplayTimer: null,
+    _trackingMap: null,
+    _trackingMapTile: null,
+    _trackingDriverMarkers: null,
+    _trackingDestLayer: null,
+    _trackingTrailLayer: null,
+    _trackingReplayMarker: null,
+    _trackingDidInitialFit: false,
     cashboxStatusFilter: 'all',
     selectedCashboxDriverId: '',
     cashboxDriverLookupQuery: '',
@@ -268,6 +298,10 @@ function shanzaApp() {
     driverAccountError: '',
     savingDriverAccount: false,
     driverAccountShowPassword: false,
+    showDriverBlockModal: false,
+    driverBlockForm: {},
+    driverBlockError: '',
+    savingDriverBlock: false,
     showDriverReportModal: false,
     driverReportLoading: false,
     activeDriverReport: null,
@@ -818,6 +852,11 @@ function shanzaApp() {
     async handleLogout() {
       clearInterval(this._supportPollTimer);
       clearInterval(this._monitorPollTimer);
+      clearInterval(this._trackingPollTimer);
+      clearInterval(this._trackingReplayTimer);
+      this._trackingPollTimer = null;
+      this._trackingReplayTimer = null;
+      this.trackingReplayPlaying = false;
       this._monitorPollTimer = null;
       await fetch('/api/auth/logout', { method: 'POST' });
       this.user = null;
@@ -834,6 +873,7 @@ function shanzaApp() {
         ['payments', () => this.can('payments.read')],
         ['reports', () => this.can('reports.read')],
         ['drivers', () => this.can('drivers.read')],
+        ['driver_tracking', () => this.can('drivers.read') || this.can('driver_cashboxes.read')],
         ['driver_cashboxes', () => this.can('driver_cashboxes.read')],
         ['shipping', () => this.can('shipping.read')],
         ['banners', () => this.can('marketing.read')],
@@ -872,6 +912,7 @@ function shanzaApp() {
         payments: 'finance',
         reports: 'finance',
         drivers: 'drivers',
+        driver_tracking: 'drivers',
         driver_cashboxes: 'drivers',
         banners: 'marketing',
         coupons: 'marketing',
@@ -910,6 +951,11 @@ function shanzaApp() {
       }
       clearInterval(this._supportPollTimer);
       clearInterval(this._monitorPollTimer);
+      clearInterval(this._trackingPollTimer);
+      clearInterval(this._trackingReplayTimer);
+      this._trackingPollTimer = null;
+      this._trackingReplayTimer = null;
+      this.trackingReplayPlaying = false;
       this._monitorPollTimer = null;
 
       try {
@@ -925,6 +971,20 @@ function shanzaApp() {
         else if (tab === 'supplier_products') await this.loadSupplierProductsTab();
         else if (tab === 'shipping') await this.loadShippingZones();
         else if (tab === 'drivers' || tab === 'driver_cashboxes') await this.loadDriversTab();
+        else if (tab === 'driver_tracking') {
+          await this.loadDriverTracking(false);
+          this.$nextTick(() => {
+            this.initDriverTrackingMap();
+            this.syncDriverTrackingMarkers();
+            if (this.selectedTrackedDriverId) {
+              this.loadTrackedDriverTrail(this.selectedTrackedDriverId);
+            } else if (!this._trackingDidInitialFit) {
+              this.fitAllTrackedDrivers();
+            }
+            setTimeout(() => { if (this._trackingMap) this._trackingMap.invalidateSize(); }, 180);
+          });
+          this.startTrackingPolling();
+        }
         else if (tab === 'banners') await this.loadBanners();
         else if (tab === 'coupons') await this.loadCoupons();
         else if (tab === 'flash_sales') await Promise.all([this.loadFlashSales(), this.loadProducts()]);
@@ -4321,6 +4381,48 @@ function shanzaApp() {
       }
     },
 
+    openDriverBlockModal(drv) {
+      if (!drv || !drv.id) return;
+      this.driverBlockError = '';
+      this.driverBlockForm = {
+        driver_id: drv.id,
+        full_name: drv.full_name || '',
+        code: drv.code || '',
+        is_blocked: Boolean(drv.is_blocked),
+        reason: drv.blocked_reason || '',
+      };
+      this.showDriverBlockModal = true;
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async submitDriverBlock() {
+      const f = this.driverBlockForm;
+      if (!f || !f.driver_id) return;
+      const targetBlocked = !f.is_blocked;
+      this.driverBlockError = '';
+      this.savingDriverBlock = true;
+      try {
+        await this.api(`/api/drivers/${f.driver_id}/block`, {
+          method: 'POST',
+          body: JSON.stringify({
+            is_blocked: targetBlocked,
+            reason: targetBlocked ? ((f.reason || '').trim() || null) : null,
+          }),
+        });
+        this.showDriverBlockModal = false;
+        this.showToast(
+          targetBlocked
+            ? 'تم حظر الكابتن وإنهاء جلساته النشطة بنجاح'
+            : 'تم فك الحظر عن الكابتن وإعادة تفعيله بنجاح'
+        );
+        await this.loadDrivers();
+      } catch (e) {
+        this.driverBlockError = e.message || 'تعذر تحديث حالة حظر الكابتن';
+      } finally {
+        this.savingDriverBlock = false;
+      }
+    },
+
     async deleteDriver(drv) {
       this.askConfirm({
         title: this.lang === 'ar' ? 'حذف موصل الطلبات' : 'Delete Driver',
@@ -5815,6 +5917,11 @@ function shanzaApp() {
 
     startMonitorPolling() {
       clearInterval(this._monitorPollTimer);
+      clearInterval(this._trackingPollTimer);
+      clearInterval(this._trackingReplayTimer);
+      this._trackingPollTimer = null;
+      this._trackingReplayTimer = null;
+      this.trackingReplayPlaying = false;
       this._monitorPollTimer = null;
       if (!this.monitorAutoRefresh) return;
       this._monitorPollTimer = setInterval(() => {
@@ -6022,6 +6129,451 @@ function shanzaApp() {
       this.passwordForm = { current_password: '', new_password: '' };
       this.showProfileModal = false;
       this.showToast(this.lang === 'ar' ? 'تم تغيير كلمة المرور بنجاح' : 'Password updated');
+    },
+
+    // ==================== 7B-LIVE. REAL-TIME FLEET TRACKING ====================
+    startTrackingPolling() {
+      clearInterval(this._trackingPollTimer);
+      this._trackingPollTimer = null;
+      const sec = Number(this.trackingRefreshSec || 0);
+      if (sec <= 0) return;
+      this._trackingPollTimer = setInterval(() => {
+        if (this.activeTab === 'driver_tracking' && this.user && !document.hidden) {
+          this.loadDriverTracking(true);
+        }
+      }, sec * 1000);
+    },
+
+    setTrackingRefreshInterval(sec) {
+      this.trackingRefreshSec = Number(sec || 0);
+      if (this.activeTab === 'driver_tracking') {
+        this.startTrackingPolling();
+      }
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    setTrackingFilter(filterKey) {
+      this.trackingStateFilter = filterKey || 'all';
+      this.loadDriverTracking(true);
+    },
+
+    async openDriverTrackingFor(drv) {
+      if (!drv?.id) return;
+      this.selectedTrackedDriverId = drv.id;
+      this._trackingDidInitialFit = true;
+      await this.setActiveTab('driver_tracking');
+      const liveMatch = (this.trackingDrivers || []).find((x) => x.id === drv.id) || drv;
+      this.$nextTick(() => {
+        this.initDriverTrackingMap();
+        this.selectTrackedDriver(liveMatch, true);
+      });
+    },
+
+    selectedTrackedDriver() {
+      if (!this.selectedTrackedDriverId) return null;
+      return (this.trackingDrivers || []).find((d) => d.id === this.selectedTrackedDriverId) || null;
+    },
+
+    async loadDriverTracking(silent = false) {
+      if (!silent) this.trackingLoading = true;
+      try {
+        const params = new URLSearchParams();
+        if (this.trackingSearch?.trim()) params.set('search', this.trackingSearch.trim());
+        if (this.trackingStateFilter && this.trackingStateFilter !== 'all') params.set('state', this.trackingStateFilter);
+        if (this.trackingGovernorate?.trim()) params.set('governorate', this.trackingGovernorate.trim());
+        const res = await this.api(`/api/drivers/tracking/live?${params.toString()}`);
+        this.trackingDrivers = res.data || [];
+        this.trackingSummary = res.summary || {};
+        const now = new Date();
+        this.trackingLastUpdated = now.toLocaleTimeString('en-GB', { hour12: false });
+
+        if (!this.selectedTrackedDriverId && this.trackingDrivers.length) {
+          const firstWithGps = this.trackingDrivers.find((d) => d.has_gps);
+          if (firstWithGps) this.selectedTrackedDriverId = firstWithGps.id;
+        }
+
+        this.$nextTick(() => {
+          if (this.activeTab === 'driver_tracking') {
+            this.initDriverTrackingMap();
+            this.syncDriverTrackingMarkers();
+            if (!this._trackingDidInitialFit && this.trackingDrivers.some((d) => d.has_gps)) {
+              this.fitAllTrackedDrivers();
+              this._trackingDidInitialFit = true;
+            }
+          }
+          lucide.createIcons();
+        });
+      } catch (e) {
+        if (!silent) this.showToast(e.message, 'error');
+      } finally {
+        if (!silent) this.trackingLoading = false;
+      }
+    },
+
+    initDriverTrackingMap() {
+      const container = document.getElementById('driverTrackingMap');
+      if (!container || typeof L === 'undefined') return;
+      if (this._trackingMap && this._trackingMap._container === container) {
+        this._trackingMap.invalidateSize();
+        return;
+      }
+      if (this._trackingMap) {
+        try { this._trackingMap.remove(); } catch (_) {}
+      }
+      const map = L.map(container, {
+        zoomControl: true,
+        attributionControl: false,
+      }).setView([15.3694, 44.1910], 7);
+      const tile = this._buildTileLayer(this.trackingMapLayer);
+      if (tile) tile.addTo(map);
+      this._trackingMap = map;
+      this._trackingMapTile = tile;
+      this._trackingDriverMarkers = L.layerGroup().addTo(map);
+      this._trackingDestLayer = L.layerGroup().addTo(map);
+      this._trackingTrailLayer = L.layerGroup().addTo(map);
+      this._trackingReplayMarker = null;
+    },
+
+    setTrackingLayer(layerKey) {
+      this.trackingMapLayer = layerKey || 'street';
+      if (!this._trackingMap || typeof L === 'undefined') return;
+      if (this._trackingMapTile) {
+        try { this._trackingMap.removeLayer(this._trackingMapTile); } catch (_) {}
+      }
+      const nextTile = this._buildTileLayer(this.trackingMapLayer);
+      if (nextTile) {
+        nextTile.addTo(this._trackingMap);
+        if (nextTile.bringToBack) nextTile.bringToBack();
+      }
+      this._trackingMapTile = nextTile;
+    },
+
+    toggleTrackingFullscreen() {
+      const card = document.getElementById('driverTrackingMapCard');
+      this.trackingFullscreen = !this.trackingFullscreen;
+      if (card) card.classList.toggle('shanza-tracking-fullscreen', this.trackingFullscreen);
+      setTimeout(() => {
+        if (this._trackingMap) this._trackingMap.invalidateSize();
+      }, 150);
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    trackingVehicleEmoji(vt) {
+      const m = { motorcycle: '🏍', car: '🚗', van: '🚐', bicycle: '🚲' };
+      return m[String(vt || '').toLowerCase()] || '🚚';
+    },
+
+    trackingStateLabel(st) {
+      const m = {
+        live: 'مباشر الآن',
+        recent: 'نشط قريباً',
+        stale: 'إشارة قديمة',
+        offline: 'غير متصل',
+        no_gps: 'بدون GPS',
+        blocked: 'محظور',
+      };
+      return m[st] || st || '—';
+    },
+
+    trackingStateColorHex(d) {
+      if (d?.is_blocked || (d?.is_mock_location && d?.has_gps)) return '#DC2626';
+      if (d?.out_for_delivery_count > 0 && (d?.tracking_state === 'live' || d?.tracking_state === 'recent')) return '#654321';
+      if (d?.tracking_state === 'live') return '#10B981';
+      if (d?.tracking_state === 'recent') return '#059669';
+      if (d?.tracking_state === 'stale') return '#D97706';
+      return '#78716C';
+    },
+
+    trackingStateColorClass(st) {
+      return {
+        live: 'bg-emerald-500',
+        recent: 'bg-emerald-600',
+        stale: 'bg-amber-500',
+        blocked: 'bg-red-600',
+        no_gps: 'bg-stone-500',
+        offline: 'bg-stone-400',
+      }[st] || 'bg-stone-500';
+    },
+
+    trackingStateBadgeClass(st) {
+      return {
+        live: 'bg-emerald-500/15 text-emerald-700',
+        recent: 'bg-emerald-500/10 text-emerald-700',
+        stale: 'bg-amber-500/15 text-amber-800',
+        blocked: 'bg-red-500/15 text-red-700',
+        no_gps: 'bg-stone-500/12 text-[var(--ts-text-secondary)]',
+        offline: 'bg-stone-500/12 text-[var(--ts-text-secondary)]',
+      }[st] || 'bg-stone-500/12 text-[var(--ts-text-secondary)]';
+    },
+
+    formatSecondsAgo(sec) {
+      if (sec === null || sec === undefined) return 'بدون إشارة';
+      const s = Math.max(0, Math.round(Number(sec)));
+      if (s < 60) return `منذ ${s}ث`;
+      const m = Math.round(s / 60);
+      if (m < 60) return `منذ ${m}د`;
+      const h = Math.round(m / 60);
+      if (h < 24) return `منذ ${h}س`;
+      const days = Math.round(h / 24);
+      return `منذ ${days} يوم`;
+    },
+
+    formatTrackingTime(iso) {
+      if (!iso) return '';
+      try {
+        return new Date(iso).toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      } catch { return ''; }
+    },
+
+    _createTrackedDriverIcon(d, selected) {
+      const color = this.trackingStateColorHex(d);
+      const isLive = d.tracking_state === 'live' && !d.is_blocked;
+      const emoji = this.trackingVehicleEmoji(d.vehicle_type);
+      const safeName = this.escapeHtml((d.full_name || d.code || '').split(' ').slice(0, 2).join(' '));
+      const badge = (d.active_orders_count || 0) > 0
+        ? `<span class="shanza-drv-badge">${Number(d.active_orders_count)}</span>`
+        : '';
+      const heading = d.last_heading != null ? Number(d.last_heading) : null;
+      const arrowHtml = heading !== null
+        ? `<span style="position:absolute;top:-11px;left:50%;transform:translateX(-50%) rotate(${heading}deg);font-size:11px;color:${color};text-shadow:0 0 3px #fff;">▲</span>`
+        : '';
+      const warnIcon = d.is_mock_location ? '⚠ ' : '';
+      return L.divIcon({
+        className: 'bg-transparent border-0',
+        iconSize: [120, 68],
+        iconAnchor: [60, 24],
+        popupAnchor: [0, -24],
+        html: `<div class="shanza-drv-marker">
+          <div class="shanza-drv-ring ${isLive ? 'shanza-drv-pulse' : ''} ${selected ? 'is-selected' : ''}"
+            style="background:${color};color:${color};border:3px solid #fff;box-shadow:0 6px 16px rgba(0,0,0,0.24);">
+            ${arrowHtml}
+            <span style="font-size:20px;line-height:1;">${emoji}</span>
+            ${badge}
+          </div>
+          <div class="shanza-drv-label" style="background:${selected ? '#654321' : 'rgba(255,255,255,0.96)'};color:${selected ? '#fff' : '#29251F'};">${warnIcon}${safeName}</div>
+        </div>`,
+      });
+    },
+
+    syncDriverTrackingMarkers() {
+      if (!this._trackingMap || !this._trackingDriverMarkers || !this._trackingDestLayer) return;
+      this._trackingDriverMarkers.clearLayers();
+      this._trackingDestLayer.clearLayers();
+
+      for (const d of this.trackingDrivers || []) {
+        if (!d.has_gps) continue;
+        const pos = [Number(d.last_lat), Number(d.last_lng)];
+        const selected = this.selectedTrackedDriverId === d.id;
+        const marker = L.marker(pos, {
+          icon: this._createTrackedDriverIcon(d, selected),
+          zIndexOffset: selected ? 900 : (d.tracking_state === 'live' ? 400 : 100),
+        });
+        marker.on('click', () => this.selectTrackedDriver(d, false));
+
+        const speedTxt = d.last_speed_kmh != null ? `${Number(d.last_speed_kmh).toFixed(1)} كم/س` : '—';
+        const accTxt = d.last_accuracy_m != null ? `±${Math.round(d.last_accuracy_m)} م` : '—';
+        const popupHtml = `<div dir="rtl" style="font-size:11.5px;line-height:1.55;min-width:190px">
+          <div style="font-weight:800;color:#29251F">${this.escapeHtml(d.full_name)} <span style="color:#654321">(${this.escapeHtml(d.code || '')})</span></div>
+          <div style="color:#666">${this.escapeHtml(this.trackingStateLabel(d.tracking_state))} • ${this.escapeHtml(this.formatSecondsAgo(d.seconds_since_ping))}</div>
+          <div>السرعة: <strong>${speedTxt}</strong> | الدقة: <strong>${accTxt}</strong></div>
+          <div>طلبات نشطة: <strong>${d.active_orders_count || 0}</strong> | اليوم: <strong>${d.today_delivered_count || 0}</strong></div>
+          ${d.is_mock_location ? '<div style="color:#DC2626;font-weight:800">⚠ تحذير: موقع GPS وهمي!</div>' : ''}
+        </div>`;
+        marker.bindPopup(popupHtml);
+        marker.addTo(this._trackingDriverMarkers);
+
+        if (selected && d.last_accuracy_m != null && Number(d.last_accuracy_m) > 5) {
+          L.circle(pos, {
+            radius: Math.min(Number(d.last_accuracy_m), 800),
+            color: this.trackingStateColorHex(d),
+            fillColor: this.trackingStateColorHex(d),
+            fillOpacity: 0.12,
+            weight: 1.2,
+          }).addTo(this._trackingDriverMarkers);
+        }
+
+        // Customer destination pins & dashed lines
+        if (this.trackingShowDestinations && (selected || d.out_for_delivery_count > 0)) {
+          for (const ord of (d.active_orders || [])) {
+            if (ord.dest_lat == null || ord.dest_lng == null) continue;
+            const dest = [Number(ord.dest_lat), Number(ord.dest_lng)];
+            const lineColor = ord.status === 'shipped' ? '#654321' : '#C39A45';
+            L.polyline([pos, dest], {
+              color: lineColor,
+              weight: selected ? 3 : 2,
+              dashArray: '7 7',
+              opacity: selected ? 0.85 : 0.45,
+            }).addTo(this._trackingDestLayer);
+
+            const destPin = L.marker(dest, { icon: this._createShanzaPinIcon() });
+            destPin.bindPopup(`<div dir="rtl" style="font-size:11px;line-height:1.5">
+              <strong>${this.escapeHtml(ord.order_number)}</strong><br>
+              العميل: ${this.escapeHtml(ord.customer_name || '')}<br>
+              ${this.escapeHtml(ord.city || '')} ${this.escapeHtml(ord.district || '')}<br>
+              ${ord.distance_km != null ? `المسافة: <strong>${ord.distance_km} كم</strong> (~${ord.eta_minutes} د)` : ''}
+            </div>`);
+            destPin.addTo(this._trackingDestLayer);
+          }
+        }
+      }
+    },
+
+    async selectTrackedDriver(drv, fly = true) {
+      if (!drv?.id) return;
+      this.selectedTrackedDriverId = drv.id;
+      this.stopTrailReplay();
+      this.syncDriverTrackingMarkers();
+      if (this._trackingMap && fly) {
+        if (drv.has_gps) {
+          this._trackingMap.flyTo([Number(drv.last_lat), Number(drv.last_lng)], Math.max(this._trackingMap.getZoom(), 15), { duration: 0.7 });
+        } else if (drv.governorate) {
+          const fallback = this.yemenGovernorateCenter(drv.governorate);
+          this._trackingMap.flyTo(fallback, 12, { duration: 0.7 });
+        }
+      }
+      await this.loadTrackedDriverTrail(drv.id);
+      this.$nextTick(() => lucide.createIcons());
+    },
+
+    async loadTrackedDriverTrail(driverId) {
+      if (!driverId) return;
+      this.trackingTrailLoading = true;
+      this.stopTrailReplay();
+      try {
+        const res = await this.api(`/api/drivers/tracking/${encodeURIComponent(driverId)}/trail?hours=${Number(this.trackingTrailHours || 12)}`);
+        this.trackingTrailPoints = res.points || [];
+        this.trackingTrailStops = res.stops || [];
+        this.trackingTrailStats = res.stats || {};
+        this.trackingReplayIndex = Math.max(0, this.trackingTrailPoints.length - 1);
+        this.syncDriverTrackingTrail();
+      } catch (e) {
+        this.trackingTrailPoints = [];
+        this.trackingTrailStops = [];
+        this.trackingTrailStats = {};
+      } finally {
+        this.trackingTrailLoading = false;
+      }
+    },
+
+    syncDriverTrackingTrail() {
+      if (!this._trackingTrailLayer) return;
+      this._trackingTrailLayer.clearLayers();
+      this._trackingReplayMarker = null;
+      if (!this.trackingShowTrail || this.trackingTrailPoints.length < 2) return;
+
+      const latlngs = this.trackingTrailPoints.map((p) => [Number(p.latitude), Number(p.longitude)]);
+      L.polyline(latlngs, {
+        color: '#654321',
+        weight: 5,
+        opacity: 0.25,
+      }).addTo(this._trackingTrailLayer);
+      L.polyline(latlngs, {
+        color: '#C39A45',
+        weight: 3,
+        opacity: 0.95,
+      }).addTo(this._trackingTrailLayer);
+
+      // Start marker (S)
+      const firstPt = this.trackingTrailPoints[0];
+      L.circleMarker([Number(firstPt.latitude), Number(firstPt.longitude)], {
+        radius: 7,
+        color: '#fff',
+        fillColor: '#10B981',
+        fillOpacity: 1,
+        weight: 2,
+      }).bindPopup(`<div dir="rtl" style="font-size:11px"><strong>بداية المسار</strong><br>${this.escapeHtml(this.formatTrackingTime(firstPt.recorded_at))}</div>`)
+        .addTo(this._trackingTrailLayer);
+
+      // Stop markers (stationary >= 3 min)
+      for (const st of this.trackingTrailStops || []) {
+        L.circleMarker([Number(st.latitude), Number(st.longitude)], {
+          radius: 7,
+          color: '#fff',
+          fillColor: '#DC2626',
+          fillOpacity: 0.9,
+          weight: 2,
+        }).bindPopup(`<div dir="rtl" style="font-size:11px"><strong>نقطة توقف</strong><br>المدة: <strong>${st.duration_minutes} دقيقة</strong><br>من: ${this.escapeHtml(this.formatTrackingTime(st.started_at))}</div>`)
+          .addTo(this._trackingTrailLayer);
+      }
+    },
+
+    stopTrailReplay() {
+      clearInterval(this._trackingReplayTimer);
+      this._trackingReplayTimer = null;
+      this.trackingReplayPlaying = false;
+    },
+
+    toggleTrailReplay() {
+      if (this.trackingReplayPlaying) {
+        this.stopTrailReplay();
+        return;
+      }
+      if (this.trackingTrailPoints.length < 2) return;
+      if (this.trackingReplayIndex >= this.trackingTrailPoints.length - 1) {
+        this.trackingReplayIndex = 0;
+      }
+      this.trackingReplayPlaying = true;
+      this.renderReplayPoint();
+      this._trackingReplayTimer = setInterval(() => {
+        if (this.trackingReplayIndex >= this.trackingTrailPoints.length - 1) {
+          this.stopTrailReplay();
+          return;
+        }
+        this.trackingReplayIndex += 1;
+        this.renderReplayPoint();
+      }, 450);
+    },
+
+    renderReplayPoint() {
+      if (!this._trackingMap || !this._trackingTrailLayer) return;
+      const pt = this.trackingTrailPoints[this.trackingReplayIndex];
+      if (!pt) return;
+      const pos = [Number(pt.latitude), Number(pt.longitude)];
+      if (!this._trackingReplayMarker) {
+        this._trackingReplayMarker = L.circleMarker(pos, {
+          radius: 10,
+          color: '#fff',
+          fillColor: '#2563EB',
+          fillOpacity: 0.96,
+          weight: 3,
+        }).addTo(this._trackingTrailLayer);
+      } else {
+        this._trackingReplayMarker.setLatLng(pos);
+      }
+      const spd = pt.speed_kmh != null ? `${Number(pt.speed_kmh).toFixed(1)} كم/س` : '—';
+      this._trackingReplayMarker.bindTooltip(`${this.formatTrackingTime(pt.recorded_at)} • ${spd}`, { direction: 'top' });
+    },
+
+    fitAllTrackedDrivers() {
+      if (!this._trackingMap) return;
+      const coords = (this.trackingDrivers || [])
+        .filter((d) => d.has_gps)
+        .map((d) => [Number(d.last_lat), Number(d.last_lng)]);
+      if (!coords.length) {
+        this._trackingMap.setView([15.3694, 44.1910], 7);
+        return;
+      }
+      if (coords.length === 1) {
+        this._trackingMap.flyTo(coords[0], 15, { duration: 0.6 });
+        return;
+      }
+      this._trackingMap.fitBounds(L.latLngBounds(coords), { padding: [55, 55], maxZoom: 15 });
+    },
+
+    fitActiveTrackedDrivers() {
+      if (!this._trackingMap) return;
+      const coords = (this.trackingDrivers || [])
+        .filter((d) => d.has_gps && (d.tracking_state === 'live' || d.tracking_state === 'recent' || d.out_for_delivery_count > 0))
+        .map((d) => [Number(d.last_lat), Number(d.last_lng)]);
+      if (!coords.length) {
+        this.fitAllTrackedDrivers();
+        return;
+      }
+      if (coords.length === 1) {
+        this._trackingMap.flyTo(coords[0], 15, { duration: 0.6 });
+        return;
+      }
+      this._trackingMap.fitBounds(L.latLngBounds(coords), { padding: [55, 55], maxZoom: 15 });
     },
   };
 }

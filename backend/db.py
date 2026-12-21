@@ -662,7 +662,20 @@ class DatabaseManager:
                             false
                           ) AS has_driver_role,
                           to_regclass('public.idx_orders_driver_status_created') IS NOT NULL AS has_orders_idx,
-                          to_regclass('public.idx_delivery_drivers_active_availability') IS NOT NULL AS has_avail_idx
+                          to_regclass('public.idx_delivery_drivers_active_availability') IS NOT NULL AS has_avail_idx,
+                          EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'delivery_drivers'
+                              AND column_name = 'is_blocked'
+                          ) AS has_block_cols,
+                          EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'delivery_drivers'
+                              AND column_name = 'last_speed_kmh'
+                          ) AS has_tracking_cols,
+                          to_regclass('public.driver_location_logs') IS NOT NULL AS has_location_logs
                         """
                     ).fetchone()
                     if not (
@@ -670,6 +683,9 @@ class DatabaseManager:
                         and check.get("has_driver_role")
                         and check.get("has_orders_idx")
                         and check.get("has_avail_idx")
+                        and check.get("has_block_cols")
+                        and check.get("has_tracking_cols")
+                        and check.get("has_location_logs")
                     ):
                         conn.execute(
                             """
@@ -688,12 +704,53 @@ class DatabaseManager:
                                   'support_agent'
                                 )
                               );
+                            ALTER TABLE public.delivery_drivers
+                              ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT false,
+                              ADD COLUMN IF NOT EXISTS blocked_reason TEXT,
+                              ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ,
+                              ADD COLUMN IF NOT EXISTS blocked_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+                              ADD COLUMN IF NOT EXISTS last_speed_kmh NUMERIC(6,2),
+                              ADD COLUMN IF NOT EXISTS last_heading NUMERIC(6,2),
+                              ADD COLUMN IF NOT EXISTS last_accuracy_m NUMERIC(8,2),
+                              ADD COLUMN IF NOT EXISTS last_battery_pct SMALLINT,
+                              ADD COLUMN IF NOT EXISTS is_mock_location BOOLEAN NOT NULL DEFAULT false;
+                            CREATE TABLE IF NOT EXISTS public.driver_location_logs (
+                              id BIGSERIAL PRIMARY KEY,
+                              driver_id UUID NOT NULL REFERENCES public.delivery_drivers(id) ON DELETE CASCADE,
+                              order_id UUID REFERENCES public.orders(id) ON DELETE SET NULL,
+                              latitude DOUBLE PRECISION NOT NULL,
+                              longitude DOUBLE PRECISION NOT NULL,
+                              speed_kmh NUMERIC(6,2),
+                              heading NUMERIC(6,2),
+                              accuracy_m NUMERIC(8,2),
+                              battery_pct SMALLINT,
+                              is_mock BOOLEAN NOT NULL DEFAULT false,
+                              availability_status TEXT,
+                              recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
                             CREATE INDEX IF NOT EXISTS idx_orders_driver_status_created
                               ON public.orders(driver_id, status, created_at DESC)
                               WHERE driver_id IS NOT NULL;
                             CREATE INDEX IF NOT EXISTS idx_delivery_drivers_active_availability
                               ON public.delivery_drivers(availability_status, is_active)
                               WHERE is_active = true;
+                            CREATE INDEX IF NOT EXISTS idx_delivery_drivers_not_blocked
+                              ON public.delivery_drivers(is_active, is_blocked)
+                              WHERE is_blocked = false;
+                            CREATE INDEX IF NOT EXISTS idx_driver_location_logs_driver_time
+                              ON public.driver_location_logs(driver_id, recorded_at DESC);
+                            CREATE INDEX IF NOT EXISTS idx_delivery_drivers_last_location
+                              ON public.delivery_drivers(last_location_at DESC)
+                              WHERE last_lat IS NOT NULL AND last_lng IS NOT NULL;
+                            ALTER TABLE public.driver_location_logs ENABLE ROW LEVEL SECURITY;
+                            DO $$
+                            BEGIN
+                              IF to_regprocedure('public.is_staff()') IS NOT NULL THEN
+                                DROP POLICY IF EXISTS "Staff read driver location logs" ON public.driver_location_logs;
+                                CREATE POLICY "Staff read driver location logs" ON public.driver_location_logs
+                                  FOR SELECT USING (public.is_staff());
+                              END IF;
+                            END $$;
                             """
                         )
                 self._driver_app_schema_ensured = True

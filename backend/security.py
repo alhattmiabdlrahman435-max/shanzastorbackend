@@ -444,6 +444,8 @@ def load_driver_profile(user_id: str) -> DriverPrincipal:
           d.commission_mode,
           d.commission_value,
           COALESCE(d.is_active, false) AS is_active,
+          COALESCE(d.is_blocked, false) AS driver_is_blocked,
+          d.blocked_reason AS driver_blocked_reason,
           d.last_lat,
           d.last_lng,
           d.last_location_at,
@@ -468,9 +470,9 @@ def load_driver_profile(user_id: str) -> DriverPrincipal:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="هذا الحساب ليس حساب كابتن توصيل",
         )
-    if row.get("is_blocked"):
-        reason = (row.get("blocked_reason") or "").strip()
-        msg = f"تم إيقاف حسابك: {reason}" if reason else "تم إيقاف حسابك من قبل الإدارة"
+    if row.get("is_blocked") or row.get("driver_is_blocked"):
+        reason = (row.get("driver_blocked_reason") or row.get("blocked_reason") or "").strip()
+        msg = f"تم حظر حسابك من قِبل الإدارة: {reason}" if reason else "تم حظر حسابك من قِبل الإدارة"
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=msg)
     if not row.get("is_active"):
         raise HTTPException(
@@ -495,7 +497,7 @@ def load_driver_profile(user_id: str) -> DriverPrincipal:
         commission_mode=row.get("commission_mode") or "inherit",
         commission_value=float(row["commission_value"]) if row.get("commission_value") is not None else None,
         is_active=bool(row.get("is_active", False)),
-        is_blocked=bool(row.get("is_blocked", False)),
+        is_blocked=bool(row.get("is_blocked", False) or row.get("driver_is_blocked", False)),
         last_lat=float(row["last_lat"]) if row.get("last_lat") is not None else None,
         last_lng=float(row["last_lng"]) if row.get("last_lng") is not None else None,
         last_location_at=row.get("last_location_at"),
